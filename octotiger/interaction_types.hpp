@@ -35,7 +35,20 @@ struct gravity_boundary_type
     gravity_boundary_type()
       : M(nullptr)
       , m(nullptr)
-      , x(nullptr) { p = std::make_shared<std::vector<std::vector<particle>>>(0); }
+      , x(nullptr)
+      , p(nullptr) {}
+    // Particle lists that accompany the boundary data: one list per boundary cell of a leaf, or a single
+    // list for a refined subgrid. Absent when the sender has no particles to pass on, which keeps runs
+    // without particles free of the allocation and of the extra message content.
+    bool has_particles() const {
+        return p != nullptr && !p->empty();
+    }
+    std::vector<std::vector<particle>>& particle_lists() {
+        if (p == nullptr) {
+            p = std::make_shared<std::vector<std::vector<particle>>>();
+        }
+        return *p;
+    }
     void allocate() {
         local_semaphore = nullptr;
         if (M == nullptr) {

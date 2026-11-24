@@ -847,7 +847,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
         std::vector<particle> p_bnd(0); // particles in exterior multipole
-        if ((*(mpoles).p).size() > 0) {
+        if (mpoles.has_particles()) {
                 p_bnd = (*(mpoles).p)[0];
         }
 
@@ -1049,7 +1049,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
         std::vector<particle> p_bnd(0); // particles in exterior multipole
-        if ((*(mpoles).p).size() > 0) {
+        if (mpoles.has_particles()) {
                 p_bnd = (*(mpoles).p)[0];
         }
 
@@ -1406,7 +1406,7 @@ if (type == DRHODT) {
 }
 	if (type == RHOM) {
                 std::vector<particle> p_bnd(0); // particles in exterior cell
-                if ((*(mpoles).p).size() > 0) {
+                if (mpoles.has_particles()) {
                         p_bnd = (*(mpoles).p)[si];
                 }
 		for (auto p : p_bnd) {
@@ -1506,7 +1506,7 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 		v4sd m0_d0 = m0 * d0;
 
                 std::vector<particle> p_bnd(0); // particles in exterior cell
-                if ((*(mpoles).p).size() > 0) {
+                if (mpoles.has_particles()) {
                         p_bnd = (*(mpoles).p)[si];
                 }
 
@@ -2074,7 +2074,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 						X[d][ci] = (*(com_ptr[0]))[iiic][d];
 					}
 				}
-                                if (is_leaf) { // find particles within the parent cell
+                                if (is_leaf && !particles.empty()) { // find particles within the parent cell
                                         space_vector b_min;
                                         space_vector b_max;
                                         for (integer d = 0; d < NDIM; ++d) {
@@ -2505,19 +2505,20 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 		const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
 		if (is_leaf) {
 			data.m->reserve(list.size());
-			data.p->resize(list.size());
-                        integer p_cnt = 0;
-                        for (auto i : list) { 
-                                const integer iii = i.second;
-                                data.m->push_back(mon[iii]);
-                                const auto p_inds = get_particles_inds(particles, iii);
-                                auto* cur_p = data.p->data();
-                                cur_p[p_cnt].reserve(p_inds.size());
-                                for (auto p_i : p_inds) {
-                                        cur_p[p_cnt].push_back(particles[p_i]);
-                                }
-                                p_cnt++;
-                        }
+			for (auto i : list) {
+				data.m->push_back(mon[i.second]);
+			}
+			if (!particles.empty()) {
+				auto &lists = data.particle_lists();
+				lists.resize(list.size());
+				integer p_cnt = 0;
+				for (auto i : list) {
+					for (auto p_i : get_particles_inds(particles, i.second)) {
+						lists[p_cnt].push_back(particles[p_i]);
+					}
+					p_cnt++;
+				}
+			}
 		} else {
 			data.M->reserve(list.size());
 			data.x->reserve(list.size());
@@ -2527,41 +2528,28 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 				data.M->push_back(M[iii]);
 				data.x->push_back((*(com_ptr[0]))[iii]);
 			}
-                        if ((opts().p_smooth == MONAGHAN_MULTI)) { //) && ((octotiger::fmm::STENCIL_WIDTH - 1) * dx <= 2.0 * opts().p_smooth_l)) {
-                                data.p->resize(1);
-                                auto* cur_p = data.p->data();
-                                cur_p[0].reserve(particles.size());
-                                for (auto p_i : particles) {
-                                        cur_p[0].push_back(p_i);
-                                }
+                        if (opts().p_smooth == MONAGHAN_MULTI && !particles.empty()) {
+				data.particle_lists().assign(1, particles);
 			}
 		}
 	} else {
 		if (is_leaf) {
 			data.m = mon_ptr;
                         if (particles.size() > 0) {
-                                const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
-                                data.p->resize(list.size());
-                                for (integer i = 0; i < list.size(); i++) {
-                                        const integer iii = list[i].second;
-                                        const auto p_inds = get_particles_inds(particles, iii);
-                                        auto* cur_p = data.p->data();
-                                        cur_p[i].reserve(p_inds.size());
-                                        for (auto p_i : p_inds) {
-                                                cur_p[i].push_back(particles[p_i]);
-                                        }
-                                }
+				const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
+				auto &lists = data.particle_lists();
+				lists.resize(list.size());
+				for (integer i = 0; i < list.size(); i++) {
+					for (auto p_i : get_particles_inds(particles, list[i].second)) {
+						lists[i].push_back(particles[p_i]);
+					}
+				}
                         }
 		} else {
 			data.M = M_ptr;
 			data.x = com_ptr[0];
-                        if ((opts().p_smooth == MONAGHAN_MULTI)) { // && ((octotiger::fmm::STENCIL_WIDTH - 1) * dx < 4.0 * opts().p_smooth_l)) {
-                                data.p->resize(1);
-                                auto* cur_p = data.p->data();
-                                cur_p[0].reserve(particles.size());
-                                for (auto p_i : particles) {
-                                        cur_p[0].push_back(p_i);
-                                }
+                        if (opts().p_smooth == MONAGHAN_MULTI && !particles.empty()) {
+				data.particle_lists().assign(1, particles);
 			}
 		}
 	}
