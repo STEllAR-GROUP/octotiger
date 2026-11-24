@@ -773,7 +773,6 @@ void grid::compute_interactions(gsolve_type type) {
 					// p1p2 interactions
 		                        for (auto s_ind : particles_s) {
 						particle& p_s = particles[s_ind];
-						printf("pp interaction\n");
                 	                        v4sd four = make_four(p_s.pos, p_f.pos);
                         	                v4sd four_partner = make_four_partner(four);
                                 	        p_s.L +=  p_f.mass * four_partner;
@@ -812,7 +811,6 @@ void grid::compute_interactions(gsolve_type type) {
                                 for (auto partner_ind : particles_in_cells) {
 					particle& p_partner = particles[partner_ind];
 					if (p_partner.id != p.id) {
-						printf("pp self interaction\n");
                                	        	v4sd four = make_four(p_partner.pos, p.pos);
                                        		v4sd four_partner = make_four_partner(four);
                                         	p_partner.L += 0.5 * p.mass * four_partner;
@@ -1112,7 +1110,6 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
                         if (has_particles == 0) {
                                 D.set_basis(dX);
                         } else {
-				printf("set basis multi in boundary multi-mono 1\n");
 				set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
                         }
                 }
@@ -1221,7 +1218,6 @@ if ((type == RHOM) && (particles.size() > 0)) {
 		if ((opts().p_smooth != MONAGHAN_MULTI)) { // || ((octotiger::fmm::STENCIL_WIDTH - 1) * dx > 2.0 * opts().p_smooth_l)) {
                         D.set_basis(dX);
                 } else {
-			printf("set basis multi in boundary multi-mono 2\n");
 			set_basis_monaghan(D, dX, opts().p_smooth_l, int_simd_vector(1));
 		}
 
@@ -1353,7 +1349,6 @@ if (type == DRHODT) {
                         if (has_particles == 0) {
                                 D.set_basis(dX);
                         } else {
-				printf("set basis multi in boundary mono-multi 1\n");
                                 set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
                         }
                 }
@@ -1445,7 +1440,6 @@ if (type == DRHODT) {
                                 if ((opts().p_smooth != MONAGHAN_MULTI)) { // || ((octotiger::fmm::STENCIL_WIDTH - 1) * dx > 2.0 * opts().p_smooth_l)) {
                                         D.set_basis(dX);
                                 } else {
-					printf("set basis multi in boundary  mono-multi 2\n"); 
 					set_basis_monaghan(D, dX, opts().p_smooth_l, int_simd_vector(1));
 				}
 

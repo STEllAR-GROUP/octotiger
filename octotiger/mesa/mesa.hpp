@@ -108,9 +108,6 @@ public:
                                         vrot_kms, dummy);
                                 P_.push_back(std::pow(10, std::atof(log10_P)) * std::pow(opts().code_to_s/file_to_g, 2) * (opts().code_to_cm / file_to_cm) / (opts().code_to_g / file_to_g));
                                 double tmp = std::pow(10, std::atof(log10_R)) / (opts().code_to_cm / file_to_g);
-                                if (hpx::get_locality_id() == 0) {
-                                        printf("rho(%e) = %e\n", tmp, std::pow(10, std::atof(log10_rho)));
-                                }
                                 r_.push_back(tmp);
                                 rho_.push_back(std::pow(10, std::atof(log10_rho)) * std::pow(opts().code_to_cm / file_to_cm, 3) / (opts().code_to_g / file_to_g));
                                 omega_.push_back(std::atof(vrot_kms) * 100 * 1000 * (opts().code_to_s / file_to_s) / (opts().code_to_cm / file_to_cm) / tmp);
@@ -121,7 +118,7 @@ public:
 		r_.resize(lines_);
                 fclose(fp);
 		if (hpx::get_locality_id() == 0) {
-			printf("closing file and exiting read, r_ size: %i, read %i lines", r_.size(), linenum);
+			printf("closing file and exiting read, r_ size: %i, read %i lines\n", r_.size(), linenum);
 		}
         }
 

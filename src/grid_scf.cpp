@@ -337,7 +337,6 @@ struct scf_parameters {
 				}
 			}
 		}
-		printf( "R1: %e from eos: %e, R2: %e, from eos: %e, c1_x %e, c2_x %e, l1_x %e\n", R1, struct_eos1->get_R0(), R2, struct_eos2->get_R0(), c1_x, c2_x, l1_x);
 	}
 };
 
@@ -491,7 +490,6 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 					p.mass = p.mass * (1.0 - w0) + w0 * this_struct_eos.get_p_mass();
 					p.vel[XDIM] = -omega * p.pos[YDIM];
 					p.vel[YDIM] = omega * (p.pos[XDIM] - com);
-					printf("updating particle %i, %e, loc: (%e, %e, %e), vel: (%e, %e, %e)\n", p.id, p.mass, p.pos[XDIM], p.pos[YDIM], p.pos[ZDIM], p.vel[XDIM], p.vel[YDIM], p.vel[ZDIM]);	
 				}
 			}
 		}
@@ -545,11 +543,6 @@ void node_server::run_scf(std::string const &data_dir) {
 			f2_p = 1.0; //(scf_options::M2 - (diags.m[1] - pmass2)) * INVERSE(pmass2);
 			//params.struct_eos2->set_p_mass(scf_options::M2 - (diags.m[1] - pmass2));
 		}
-		printf("M1: %e, M2: %e, R1: %e, R2: %e, com1: (%e, %e, %e), com2: (%e, %e, %e), grid_com: (%e, %e, %e), rho1: %e, rho2: %e\n", diags.m[0], diags.m[1], params.struct_eos1->get_R0(), params.struct_eos2->get_R0(),
-			diags.com[0][0], diags.com[0][1], diags.com[0][2], 
-			diags.com[1][0], diags.com[1][1], diags.com[1][2],
-			diags.grid_com[0], diags.grid_com[1], diags.grid_com[2], 
-			diags.rho_max[0], diags.rho_max[1]);
 		real f = (scf_options::M1 + scf_options::M2) * INVERSE(diags.m[0] + diags.m[1]);
 		f = (f + 1.0) / 2.0;
                 //solve_gravity(false, false);
@@ -613,7 +606,6 @@ void node_server::run_scf(std::string const &data_dir) {
 		l2_phi = l2_phi_pair.second;
 		l3_phi = l3_phi_pair.second;
 
-		printf("grid com: (%e, %e, %e), com2: (%e, %e, %e)\n", diags.grid_com[0], diags.grid_com[1], diags.grid_com[2], axis.second[0], axis.second[1], axis.second[2]);
 		params.struct_eos2->set_d0(rho2);
 		if (opts().eos == WD) {
 			params.struct_eos1->set_wd_T0(0.0, opts().atomic_mass[0], opts().atomic_number[0]);
@@ -668,8 +660,6 @@ void node_server::run_scf(std::string const &data_dir) {
 				params.struct_eos1->set_h0(c_1 - phi_1);
 			}
 		}
-		printf("eos2 - old h0: %e, new h0: %e, c_2: %e, phi_2: %e, phi_l1: %e\n", params.struct_eos2->h0(), c_2 - phi_2, c_2, phi_2, l1_phi);
-		printf("eos1 - old h0: %e, new h0: %e, c_1: %e, phi_1: %e, phi_l1: %e\n", params.struct_eos1->h0(), c_1 - phi_1, c_1, phi_1, l1_phi);
 		params.struct_eos2->set_h0(c_2 - phi_2);
 		//	printf( "---------\n");
 		auto e1 = params.struct_eos1;
@@ -764,7 +754,6 @@ void node_server::run_scf(std::string const &data_dir) {
 			set_AB(e2->A, e2->B());
 		}
 //		printf( "%e %e\n", grid::get_A(), grid::get_B());
-		printf( "before scf update, rho1_x: %e, rho2_x: %e, l1_x: %e, c1: %e, c2: %e, omega: %e\n", rho1_max.first, rho2_max.first, l1_x, c_1, c_2, omega);
 		scf_update(com, omega, c_1, c_2, rho1_max.first, rho2_max.first, l1_x, *e1, *e2);
 		solve_gravity(false, false);
 		w0 = std::min(w0max, w0 * POWER(w0max / w0init, 1.0 / iter2max));

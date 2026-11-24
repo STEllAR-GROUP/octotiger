@@ -180,9 +180,6 @@ std::pair< std::function<double(double)>, std::function<double(double)> > build_
 		}
 		h[i + 1] += (4.0 / 6.0) * dp_drho1 / rho1 * drho;
 		h[i + 1] += (1.0 / 6.0) * dp_drho2 / rho2 * drho;
-                if (hpx::get_locality_id() == 0) {
-			printf("rho[%i] = %e, P[%i] = %e, h[%i] = %e\n",i, rho0, i, P[i], i, h[i]);
-		}
 		ME_prof += real(4) * real(M_PI) * rho0 * r[i] * r[i] * (r[i] - r[i+1]);
 	}
 	const double h_max = h[rho.size() - 1];
@@ -202,16 +199,6 @@ std::pair< std::function<double(double)>, std::function<double(double)> > build_
 	auto f2 = [P_of_rho_table](double rho) {
                 return (*P_of_rho_table)(rho);
         };
-
-        if (hpx::get_locality_id() == 0) {
-                printf("TESTING!!\n==================\n");
-		for (auto cur_h = h[1] / 10.0; cur_h < h[1]; cur_h += h[1] / 10.0) {
-			printf("rho_from_h[h=%e] = %e\n", cur_h, f1(cur_h));
-		}
-                for (std::size_t i = 0; i < rho.size() - 1; i++) {
-                        printf("h[%i] = %e, rho_from_h[%i] = %e, rho[%i] = %e\n", i, h[i], i, f1(h[i]), i, rho[i]);
-                }
-        }
 
 	std::pair< std::function<double(double)>, std::function<double(double)> > fs;
 	fs.first = f1;

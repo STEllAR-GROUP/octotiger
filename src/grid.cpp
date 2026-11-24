@@ -76,7 +76,6 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 }
 
 void grid::set_particles(std::vector<std::vector<real>> p) {
-	printf("particles size before: %i\n", particles.size());
         for (integer i = 0;  i < p[0].size(); i++) {
 		space_vector part_pos;
                 space_vector part_vel;
@@ -93,7 +92,6 @@ void grid::set_particles(std::vector<std::vector<real>> p) {
                 //particle part = particle(p[NDIM][i] * 0.0 / opts().code_to_g, part_pos, part_vel, p[NDIM + 1][i], 1);
 		particles.push_back(part);
         }
-        printf("particles size after: %i\n", particles.size());
 }
 
 void grid::static_init() {
@@ -1814,7 +1812,6 @@ void grid::rho_move(real x) {
                 const integer k_part = p.containing_cell_index[ZDIM];
                 const std::array<integer, NDIM> p_in_cell = { int(i_part), int(j_part), int(k_part) };
                 p.update_cell_indexes(p_in_cell, p.containing_parent_cell_index);
-		printf("shifting particle %i, with mass %e, from (%e, %e, %e) to (%e, %e, %e), by %e, to (%i, %i, %i), xmin (%e, %e, %e), dx: %e\n", p.id, p.mass, p.pos[0]+x, p.pos[1], p.pos[2], p.pos[0], p.pos[1], p.pos[2], x, i_part, j_part, k_part, xmin[0], xmin[1], xmin[2], dx);
 	}
 }
 /*
@@ -1852,7 +1849,6 @@ space_vector grid::center_of_mass() const {
                         for (auto &dim : geo::dimension::full_set()) {
                         	this_com[dim] += p.mass * p.pos[dim];
                         }
-			printf("adding mass of particle %i, %e\n", p.id, p.mass);			
 		}
 	}
 	if (m != ZERO) {
@@ -1860,7 +1856,6 @@ space_vector grid::center_of_mass() const {
 			this_com[dim] /= m;
 		}
 	}
-	printf( "performing diagnostics - m_com: (%e %e %e), m_tot: %e\n", (real)this_com[0], (real)this_com[1], (real)this_com[2], m);
 	return this_com;
 }
 

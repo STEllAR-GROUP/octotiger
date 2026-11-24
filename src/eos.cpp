@@ -832,7 +832,6 @@ void struct_eos::update_R0() {
                         tmp.initialize(m, r, cm, cr, h, hdot, p_smooth_l*1e6);
                 }
         }
-	printf("updating my radius with: %e\n", r);
 	my_radius = r;
 }
 
