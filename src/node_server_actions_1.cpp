@@ -323,6 +323,10 @@ void node_server::solve_gravity(bool ene, bool aonly) {
 		}
 	}
 	if (opts().particles) {
+		// Refined nodes work with copies of their descendants' particles: the softened multipole terms of
+		// MONAGHAN_MULTI need them. After a restart or a regrid those copies do not exist yet, so refresh
+		// them before solving. This is a no-op for particles that are already where they belong.
+		particle_bounds();
 		if (ene) {
 			grid_ptr->egas_to_etot_particles(); // needed for conservation of energy while regridding due to a change in the particle potential
 		}
