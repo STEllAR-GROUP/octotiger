@@ -655,7 +655,7 @@ void node_server::refined_step() {
 				compute_fmm(RHOM, false);
 			} else {
 				compute_fmm(DRHODT, false);
-                                compute_fmm(RHO, false);
+				compute_fmm(RHO, true);
 			}
 		}
 		rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();

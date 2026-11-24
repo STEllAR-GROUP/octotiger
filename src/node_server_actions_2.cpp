@@ -94,7 +94,9 @@ void node_server::enforce_bc() {
 		}
 	}
 	all_hydro_bounds();
-	particle_bounds();
+	if (opts().particles) {
+		particle_bounds();
+	}
 	for (auto &f : futs) {
 		GET(f);
 	}
@@ -334,9 +336,14 @@ diagnostics_t node_server::diagnostics() {
 			for (integer i = 0; i != 3; ++i) {
 				fprintf(fp, "%.13e ", (double) diags.lsum[i]);
 			}
-                        for (integer i = 0; i != 3; ++i) {
-                                fprintf(fp, "f[%i] %.13e ", i, (double) diags.fsum[i] / diags.fsum_abs[i]);
-                        }
+			if (opts().particles) {
+				// Net gravitational force on gas and particles relative to the summed force magnitudes,
+				// per dimension. Zero when momentum exchange is exact.
+				for (integer i = 0; i != 3; ++i) {
+					double const fabs_sum = (double) diags.fsum_abs[i];
+					fprintf(fp, "%.13e ", fabs_sum > 0.0 ? (double) diags.fsum[i] / fabs_sum : 0.0);
+				}
+			}
 			fprintf(fp, "\n");
 			fclose(fp);
 

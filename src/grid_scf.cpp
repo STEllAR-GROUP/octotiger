@@ -203,7 +203,9 @@ void node_server::rho_move(real x) {
 		grid_ptr->rho_move(std::max(w0 * x / 2.0, -dx_min / 10.0));
 	}
 	all_hydro_bounds();
-	particle_bounds();
+	if (opts().particles) {
+		particle_bounds();
+	}
 	if (is_refined) {
 		for (auto &f : futs) {
 			GET(f);
