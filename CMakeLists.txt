@@ -214,6 +214,7 @@ FetchContent_MakeAvailable(svesimd)
 set(source_files
     src/compute_factor.cpp
     src/eos.cpp
+    src/mesa/mesa.cpp
     src/geometry.cpp
     src/grid_amr.cpp
     src/grid.cpp
@@ -229,6 +230,7 @@ set(source_files
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
     src/node_server_actions_3.cpp
+    src/particles.cpp
     src/physcon.cpp
     src/problem.cpp
     src/test_problems/wd_equilibrium.cpp
@@ -297,6 +299,8 @@ set(header_files
     octotiger/node_location.hpp
     octotiger/node_registry.hpp
     octotiger/node_server.hpp
+    octotiger/particle_gravity.hpp
+    octotiger/particles.hpp
     octotiger/physcon.hpp
     octotiger/problem.hpp
     octotiger/profiler.hpp
@@ -310,6 +314,7 @@ set(header_files
     octotiger/state.hpp
     octotiger/struct_eos.hpp
     octotiger/taylor.hpp
+    octotiger/mesa/mesa.hpp
     octotiger/util.hpp
     octotiger/common_kernel/helper.hpp
     octotiger/common_kernel/interaction_constants.hpp

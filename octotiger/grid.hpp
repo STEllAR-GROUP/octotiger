@@ -22,6 +22,7 @@
 #include "octotiger/io/silo.hpp"
 // #include "octotiger/simd_legacy.hpp"
 #include "octotiger/space_vector.hpp"
+#include "octotiger/particles.hpp"
 //#include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/safe_real.hpp"
 
@@ -100,9 +101,9 @@ using line_of_centers_t = std::vector<std::pair<real,std::vector<real>>>;
 
 void output_line_of_centers(FILE *fp, const line_of_centers_t &loc);
 
-void line_of_centers_analyze(const line_of_centers_t &loc, real omega, std::pair<real, real> &rho1_max,
-		std::pair<real, real> &rho2_max, std::pair<real, real> &l1_phi, std::pair<real, real> &l2_phi,
-		std::pair<real, real> &l3_phi, real &rho1_phi, real &rho2_phi);
+void line_of_centers_analyze(const line_of_centers_t& loc, real omega, std::pair<real, real>& rho1_max,
+		std::pair<real, real>& rho2_max, std::pair<real, real>& l1_phi, std::pair<real, real>& l2_phi,
+		std::pair<real, real>& l3_phi, real& rho1_phi, real& rho2_phi, real R_phi = 0.0);
 
 using xpoint_type = real;
 using zone_int_type = int;
@@ -158,7 +159,10 @@ private:
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	std::vector<expansion> L;
 	std::vector<space_vector> L_c;
+	std::vector<particle> particles;
+	std::vector<particle> particles0; // for RK3 update
 	std::vector<real> dphi_dt;
+	std::vector<real> phi_part;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -209,6 +213,10 @@ public:
 	std::vector<space_vector>& get_L_c() {
 		return L_c;
 	}
+
+        std::vector<particle>& get_particles() {
+                return particles;
+        }
 
 	std::array<real, NDIM> get_xmin() {
 		return xmin;
@@ -272,6 +280,8 @@ public:
 	std::vector<real> get_outflows_raw() {
 		return U_out;
 	}
+	void set_particles(std::vector<std::vector<real>> p);
+	std::vector<particle> get_restrict_particles() const;
 	void set_root(bool flag = true) {
 		is_root = flag;
 	}
@@ -293,7 +303,9 @@ public:
 	std::vector<real> get_flux_check(const geo::face&);
 	void set_flux_check(const std::vector<real>&, const geo::face&);
 	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
-	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only);
+	void set_particle_boundary(const std::vector<particle>&, const geo::direction&, const bool set_p0 = false);
+	std::vector<real> get_hydro_boundary(const geo::direction& face, bool energy_only);
+	std::vector<particle> get_particle_boundary(const geo::direction& face, const bool get_p0 = false);
 	scf_data_t scf_params();
 	real scf_update(real, real, real, real, real, real, real, struct_eos, struct_eos);
 	std::pair<std::vector<real>, std::vector<real> > field_range() const;
@@ -302,26 +314,30 @@ public:
 	std::vector<real> get_restrict() const;
 	std::vector<real> get_flux_restrict(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub,
 			const geo::dimension&) const;
-	std::vector<real> get_prolong(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub);
+	std::vector<real> get_prolong(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);
+	std::vector<particle> get_prolong_particles(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);
 	void clear_amr();
 	void set_hydro_amr_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
 	void complete_hydro_amr_boundary(bool energy_only);
-	std::vector<real> get_subset(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub,
-			bool energy_only);
-	void set_prolong(const std::vector<real>&, std::vector<real>&&);
+	std::vector<real> get_subset(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub, bool energy_only);
+	void set_prolong(const std::vector<real>&, std::vector<real>&&, std::vector<particle>&&);
 	void set_restrict(const std::vector<real>&, const geo::octant&);
-	void set_flux_restrict(const std::vector<real>&, const std::array<integer, NDIM> &lb,
-			const std::array<integer, NDIM> &ub, const geo::dimension&);
+	void set_flux_restrict(const std::vector<real>&, const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub,
+			const geo::dimension&);
+        void set_restrict_particles(std::vector<particle>&, const geo::octant&);
+        void empty_particles();
 	space_vector center_of_mass() const;
 	bool refine_me(integer lev, integer last_ngrids) const;
 	void compute_dudt();
 	void egas_to_etot();
 	void etot_to_egas();
+        void egas_to_etot_particles();
+        void etot_to_egas_particles();
 	void dual_energy_update();
 	void solve_gravity(gsolve_type = RHO);
 	multipole_pass_type compute_multipoles(gsolve_type, const multipole_pass_type* = nullptr);
 	void compute_interactions(gsolve_type);
-	void rho_mult(real f0, real f1);
+	void rho_mult(real f0, real f1, real f_p0, real f_p1);
 	void rho_move(real x);
 	expansion_pass_type compute_expansions(gsolve_type, const expansion_pass_type* = nullptr);
 	expansion_pass_type compute_expansions_soa(gsolve_type, const expansion_pass_type* = nullptr);
@@ -367,6 +383,7 @@ public:
 	void compute_sources(real t, real);
 	void set_physical_boundaries(const geo::face&, real t);
 	void next_u(integer rk, real t, real dt);
+	void next_particles(integer rk, real t, real dt);
 	template<class Archive>
 	void load(Archive &arc, const unsigned);
 	static real convert_gravity_units(int);
@@ -413,6 +430,7 @@ void grid::load(Archive &arc, const unsigned) {
 	arc >> xmin;
 	allocate();
 	arc >> U;
+	arc >> particles;
 	if (rad_grid_ptr != nullptr) {
 		arc >> *rad_grid_ptr;
 		rad_grid_ptr->set_dx(dx);
@@ -438,6 +456,7 @@ void grid::save(Archive &arc, const unsigned) const {
 	arc << dx;
 	arc << xmin;
 	arc << U;
+	arc << particles;
 	if (rad_grid_ptr != nullptr) {
 		arc << *rad_grid_ptr;
 	}

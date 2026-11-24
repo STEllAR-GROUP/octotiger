@@ -227,6 +227,17 @@ bool refine_blast(integer level, integer max_level, real x, real y, real z, std:
 	return rc;
 }
 
+bool refine_test_sphere_center(integer level, integer max_level, real x, real y, real z, std::vector<real> const &U,
+		std::array<std::vector<real>, NDIM> const &dudx) {
+	x -= opts().solid_sphere_xcenter;
+	y -= opts().solid_sphere_ycenter;
+	z -= opts().solid_sphere_zcenter;
+	if (x * x + y * y + z * z < opts().solid_sphere_radius) {
+		return level < max_level;
+	}
+	return false;
+}
+
 bool refine_test_center(integer level, integer max_level, real x, real y, real z, std::vector<real> const &U,
 		std::array<std::vector<real>, NDIM> const &dudx) {
 	if (x * x + y * y + z * z < ssr0) {
@@ -239,7 +250,7 @@ bool refine_test(integer level, integer max_level, real x, real y, real z, std::
 		std::array<std::vector<real>, NDIM> const &dudx) {
 	bool rc = false;
 	real dx = (opts().xscale / INX) / real(1 << level);
-	if (level < max_level / 2) {
+	if (opts().min_level + level - 1 < max_level / 2) {
 		return std::sqrt(x * x + y * y + z * z) < 10.0 * dx;
 	}
 	int test_level = max_level;
@@ -251,8 +262,11 @@ bool refine_test(integer level, integer max_level, real x, real y, real z, std::
 			test_level -= 1;
 		}
 	}
+	real den_floor = opts().refinement_floor;
 	if (!majority_donor) {
 		test_level -= opts().donor_refine;
+	} else if (opts().refinement_floor_donor > 0.0) {
+		den_floor = opts().refinement_floor_donor;
 	}
 	if (!majority_accretor) {
 		test_level -= opts().accretor_refine;
@@ -261,7 +275,6 @@ bool refine_test(integer level, integer max_level, real x, real y, real z, std::
 	if( grad_rho > 0.0 ) {
 		test_level--;
 	}
-	real den_floor = opts().refinement_floor;
 	for (integer this_test_level = test_level; this_test_level >= 1; --this_test_level) {
 		if (U[rho_i] > den_floor) {
 			rc = rc || (level < this_test_level);
@@ -395,17 +408,17 @@ std::vector<real> solid_sphere_analytic_phi(real x, real y, real z, real xshift)
 
 std::vector<real> double_solid_sphere(real x0, real y0, real z0, real dx) {
 	std::vector<real> u(opts().n_fields, real(0));
-	auto u1 = solid_sphere(x0, y0, z0, dx, dxs);
-	auto u2 = solid_sphere(x0, y0, z0, dx, dys);
+	auto u1 = solid_sphere(x0, y0, z0, dx, opts().solid_sphere_radius);
+	auto u2 = solid_sphere(x0, y0, z0, dx, opts().second_solid_sphere_radius);	
 	for (integer f = 0; f != opts().n_fields; ++f) {
 		u[f] = u1[f] + u2[f];
 	}
 	return u;
 }
 
-std::vector<real> solid_sphere(real x0, real y0, real z0, real dx, real xshift) {
+std::vector<real> solid_sphere(real x0, real y0, real z0, real dx, real radius) {
 	const integer N = 25;
-	const real r0 = opts().solid_sphere_radius;
+	const real r0 = radius;
 	const real M = opts().solid_sphere_mass;
 	const real V = 4.0 / 3.0 * M_PI * r0 * r0 * r0;
 	const real drho = M / real(N * N * N) / V;
@@ -472,6 +485,73 @@ std::vector<real> star(real x, real y, real z, real) {
 	const real fgamma = grid::get_fgamma();
 	const real rho_out = opts().star_rho_out;
 	std::vector<real> u(opts().n_fields, real(0));
+	if ((opts().p_smooth == MONAGHAN) || (opts().p_smooth == MONAGHAN_MULTI)) { // particle with smoothing length
+		if (opts().mesa_filename == "") { // bipolytrope with nc=3 and core size as of the smoothing length
+                	const real r = std::sqrt(x * x + y * y + z * z);
+                	static struct_eos eos(opts().star_rho_center, opts().star_rmax, 3.0, opts().star_n, 2.0 * opts().p_smooth_l / opts().star_rmax, 1.0, opts().star_alpha);
+                	const real rho = std::max(eos.density_at(r, 0.01), rho_out);
+                	const real ei = eos.pressure(rho) / (fgamma - 1.0);
+                	u[rho_i] = rho;
+                	u[egas_i] = ei;
+                	u[tau_i] = std::pow(ei, 1.0 / fgamma);
+                	u[spc_i] = rho;
+			return u;
+		} else { // single star with a core particle and a prescribed envelope from file
+			const real rmax = opts().star_rmax;
+			real x1, x2, vel1, vel2;
+			if (opts().sec_sep > 0.0) {
+				const real sep = opts().sec_sep;
+				const real mtot = opts().sec_mass + opts().sec_sep_mass_in;
+				const real vkep = std::sqrt(mtot / sep);
+			        const real m_in_div_m2 = opts().sec_sep_mass_in / opts().sec_mass;
+				x1 = -sep * opts().sec_mass / mtot;
+				x2 = sep * opts().sec_sep_mass_in / mtot;
+				vel1 = -vkep * opts().sec_mass / mtot;
+				vel2 = vkep * opts().sec_sep_mass_in / mtot;
+				/*if (x > 0.95 * opts().xscale) {
+					printf("binary ini - x1: %e, x2: %e, v1: %e, v2: %e, v1 (km/s): %e, v2 *km/s): %e\n", x1, x2, vel1, vel2, vel1 * opts().code_to_cm / opts().code_to_s / 1e5, vel2 * opts().code_to_cm / opts().code_to_s / 1e5);
+				 }*/
+			} else {
+				x1 = opts().star_xcenter;
+				vel1 = 0.0;
+			}
+			const real r = std::sqrt((x - x1 ) * (x - x1) + y * y + z * z);
+			const real egas_out = opts().star_egas_out;
+			if (r > rmax) {
+				u[spc_vac_i] = rho_out;
+				u[egas_i] = egas_out;
+			} else {				
+	                        static struct_eos eos(opts().star_rho_center, opts().star_alpha, opts().mesa_filename);
+                                real rho = std::max(eos.density_at(r, 0.01), rho_out);
+				real ei = std::max(egas_out, eos.pressure(rho) / (fgamma - 1.0));
+	                        u[egas_i] = ei;
+        	                u[tau_i] = std::pow(ei, 1.0 / fgamma);
+				if (r < 2.0 * opts().p_smooth_l) {
+                	        	u[spc_ac_i] = rho;
+				} else {
+					u[spc_ae_i] = rho;
+				}
+				u[sy_i] = rho * vel1;
+                        	if (opts().sec_sep > 0.0) {
+                                	const real r2 = std::sqrt((x - x2) * (x - x2) + y * y + z * z);
+                                	if (r2 < opts().sec_rad) {
+						u[spc_ac_i] = 0.0;
+						u[spc_ae_i] = 0.0;
+                                        	static struct_eos eos2(opts().sec_mass, opts().sec_rad, opts().sec_n, opts().sec_n, 0.99, 1.0);
+	                                        const real rho2 = std::max(eos2.density_at(r2, 0.01), rho_out);
+        	                                const real ei2 = std::max(egas_out, eos2.pressure(rho2) / (fgamma - 1.0));
+                	                        u[sy_i] = rho2 * vel2;
+                        	                u[egas_i] = ei2;
+	                                        u[spc_dc_i] = rho2;
+					}
+                	         }
+			}
+                	u[tau_i] = std::pow(u[egas_i], 1.0 / fgamma);
+                	u[rho_i] = u[spc_i] + u[spc_i + 1] + u[spc_i + 2] + u[spc_i + 3] + u[spc_i + 4];
+			u[egas_i] += (u[sx_i] * u[sx_i] + u[sy_i] * u[sy_i] + u[sz_i] * u[sz_i]) / u[rho_i] / 2.0;
+			return u;
+		}
+	}
 	if (opts().eos == WD) {
 		const real r = std::sqrt(x * x + y * y + z * z);
 		auto const &model = octotiger::test_problems::one_solar_mass_wd();
@@ -552,10 +632,14 @@ std::vector<real> moving_star(real x, real y, real z, real dx) {
 		u[sy_i] = u[rho_i] * vy;
 		u[sz_i] = u[rho_i] * vz;
 		u[egas_i] += (u[sx_i] * u[sx_i] + u[sy_i] * u[sy_i] + u[sz_i] * u[sz_i]) / u[rho_i] / 2.0;
-		u[spc_i + 1] = ZERO;
+		if (opts().mesa_filename == "") {
+			u[spc_i + 1] = ZERO;
+		}
 	} else {
-		u[spc_i] = ZERO;
-		u[spc_i + 1] = u[rho_i];
+		if (opts().mesa_filename == "") {
+			u[spc_i] = ZERO;
+			u[spc_i + 1] = u[rho_i];
+		}
 	}
 	return u;
 }

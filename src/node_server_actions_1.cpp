@@ -126,7 +126,7 @@ node_count_type node_server::regrid_gather(bool rebalance_only) {
 future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, integer ci) {
 	return hpx::async(hpx::annotated_function([ci, this](hpx::id_type const locality) {
 
-		return hpx::new_<node_server>(locality, my_location.get_child(ci), me, current_time, rotational_time, step_num, hcycle, rcycle, gcycle).then([this, ci](future<hpx::id_type> &&child_idf) {
+		return hpx::new_<node_server>(locality, my_location.get_child(ci), me, current_time, rotational_time, step_num, hcycle, rcycle, gcycle, pcycle).then([this, ci](future<hpx::id_type> &&child_idf) {
 		hpx::id_type child_id = child_idf.get();
 		node_client child = child_id;
 		{
@@ -144,11 +144,13 @@ future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, int
 			}
 			if (current_time > ZERO || opts().restart_filename != "") {
 				std::vector<real> prolong;
+				std::vector<particle> particles_in_new;
 				{
 					std::unique_lock < hpx::spinlock > lk(prolong_mtx);
 					prolong = grid_ptr->get_prolong(lb, ub);
+					particles_in_new = grid_ptr->get_prolong_particles(lb, ub);
 				}
-				GET(child.set_grid(std::move(prolong), std::move(outflows)));
+				GET(child.set_grid(std::move(prolong), std::move(outflows), std::move(particles_in_new)));
 			}
 		}
 		if (opts().radiation) {
@@ -294,12 +296,12 @@ void node_server::set_aunt(const hpx::id_type &aunt, const geo::face &face) {
 using set_grid_action_type = node_server::set_grid_action;
 HPX_REGISTER_ACTION(set_grid_action_type);
 
-future<void> node_client::set_grid(std::vector<real> &&g, std::vector<real> &&o) const {
-	return hpx::async<typename node_server::set_grid_action>(get_unmanaged_gid(), std::move(g), std::move(o));
+future<void> node_client::set_grid(std::vector<real> &&g, std::vector<real> &&o, std::vector<particle> &&p) const {
+	return hpx::async<typename node_server::set_grid_action>(get_unmanaged_gid(), std::move(g), std::move(o), std::move(p));
 }
 
-void node_server::set_grid(const std::vector<real> &data, std::vector<real> &&outflows) {
-	grid_ptr->set_prolong(data, std::move(outflows));
+void node_server::set_grid(const std::vector<real> &data, std::vector<real> &&outflows, std::vector<particle> &&parts) {
+	grid_ptr->set_prolong(data, std::move(outflows), std::move(parts));
 }
 
 using solve_gravity_action_type = node_server::solve_gravity_action;
@@ -316,12 +318,21 @@ void node_server::solve_gravity(bool ene, bool aonly) {
 	std::array<future<void>, NCHILD> child_futs;
 	if (is_refined) {
 		integer index = 0;
-		;
 		for (auto &child : children) {
 			child_futs[index++] = child.solve_gravity(ene, aonly);
 		}
 	}
-	compute_fmm(RHO, ene, aonly);
+	if (opts().particles) {
+		if (ene) {
+			grid_ptr->egas_to_etot_particles(); // needed for conservation of energy while regridding due to a change in the particle potential
+		}
+		compute_fmm(RHOM, false, aonly);
+		if (ene) {
+			grid_ptr->etot_to_egas_particles();
+		}
+	} else {
+		compute_fmm(RHO, ene, aonly);
+	}
 	if (is_refined) {
 		//	wait_all_and_propagate_exceptions(child_futs);
 		for (auto &f : child_futs) {
