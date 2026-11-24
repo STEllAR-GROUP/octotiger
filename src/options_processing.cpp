@@ -274,6 +274,20 @@ bool options::process_options(int argc, char *argv[]) {
 			abort();
 		}
 	}
+	if (opts().particles) {
+		// The particle interactions are implemented in the legacy host gravity kernels only. The other
+		// kernels would ignore the particles, so reject them instead of computing wrong forces.
+		bool const legacy_gravity = opts().monopole_host_kernel_type == interaction_host_kernel_type::LEGACY
+				&& opts().multipole_host_kernel_type == interaction_host_kernel_type::LEGACY
+				&& opts().monopole_device_kernel_type == interaction_device_kernel_type::OFF
+				&& opts().multipole_device_kernel_type == interaction_device_kernel_type::OFF;
+		if (!legacy_gravity) {
+			std::cerr << "Error: particles are currently supported by the LEGACY gravity host kernels only.\n"
+					"Run with --monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY "
+					"--monopole_device_kernel_type=OFF --multipole_device_kernel_type=OFF" << std::endl;
+			abort();
+		}
+	}
   opts().detected_intel_compiler = false;
 
 #ifdef __VERSION__

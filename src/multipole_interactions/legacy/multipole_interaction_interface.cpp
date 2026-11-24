@@ -85,7 +85,7 @@ namespace fmm {
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::array<real, NDIM> xbase, const bool use_root_stencil) {
-            if (type == RHO)
+            if (is_density_solve(type))
                 cpu_launch_counter()++;
             else
                 cpu_launch_counter_non_rho()++;
@@ -120,7 +120,7 @@ namespace fmm {
                 if (!use_root_stencil) {
 #ifdef HPX_HAVE_APEX
                     std::string kernel_name = "kernel multipole-rho vc";
-                    if (type != RHO)
+                    if (!is_density_solve(type))
                         kernel_name = "kernel multipole-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
@@ -133,7 +133,7 @@ namespace fmm {
                 } else {
 #ifdef HPX_HAVE_APEX
                     std::string kernel_name = "kernel multipole-root-rho vc";
-                    if (type != RHO)
+                    if (!is_density_solve(type))
                         kernel_name = "kernel multipole-root-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
@@ -144,7 +144,7 @@ namespace fmm {
                     apex::stop(multipole_timer);
 #endif
                 }
-                if (type == RHO) {
+                if (is_density_solve(type)) {
                     angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
                 }
                 octotiger::fmm::multipole_vc_cpu_subgrids_launched++;
@@ -156,7 +156,7 @@ namespace fmm {
             } else if (m2m_type == interaction_host_kernel_type::LEGACY) {
 #ifdef HPX_HAVE_APEX
                 std::string kernel_name = "kernel multipole-rho legacy";
-                if (type != RHO)
+                if (!is_density_solve(type))
                     kernel_name = "kernel multipole-non-rho legacy";
                 auto multipole_timer = apex::start(kernel_name);
 #endif

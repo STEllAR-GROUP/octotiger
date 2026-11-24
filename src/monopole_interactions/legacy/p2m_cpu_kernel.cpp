@@ -109,7 +109,7 @@ namespace fmm {
 
                             // calculate position of the monopole
 
-                            if (type == RHO) {
+                            if (is_density_solve(type)) {
                                 this->blocked_interaction_rho(local_expansions_SoA,
                                     center_of_masses_SoA, potential_expansions_SoA,
                                     angular_corrections_SoA, cell_index, cell_flat_index,
@@ -729,7 +729,7 @@ namespace fmm {
                         // -> maps to the same for some SIMD lanes
                         cell_index_coarse.transform_coarse();
 
-                        if (type == RHO) {
+                        if (is_density_solve(type)) {
                             neighbor_interaction_rho<buffer_size>(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
                                 center_of_masses_SoA, center_of_masses_inner_cells_SoA,

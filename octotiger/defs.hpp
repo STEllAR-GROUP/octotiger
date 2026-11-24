@@ -70,9 +70,16 @@ using integer = long long int;
 
 //using byte = unsigned char;
 
+// RHO solves for the potential of the gas density, RHOM for the potential of the gas density and the
+// particles, and DRHODT for the time derivative of the potential.
 enum gsolve_type {
 	RHO, DRHODT, RHOM
 };
+
+// True for the solves that produce a potential and its angular-momentum correction (RHO and RHOM).
+constexpr bool is_density_solve(gsolve_type const type) {
+	return type == RHO || type == RHOM;
+}
 
 
 //#define USE_ROTATING_FRAME

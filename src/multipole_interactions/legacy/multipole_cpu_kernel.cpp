@@ -62,7 +62,7 @@ namespace fmm {
                             // -> maps to the same for some SIMD lanes
                             cell_index_coarse.transform_coarse();
 
-                            if (type == RHO) {
+                            if (is_density_solve(type)) {
                                 this->blocked_interaction_rho(local_expansions_SoA,
                                     center_of_masses_SoA, potential_expansions_SoA,
                                     angular_corrections_SoA, mons, cell_index, cell_flat_index,
@@ -110,7 +110,7 @@ namespace fmm {
                         // -> maps to the same for some SIMD lanes
                         cell_index_coarse.transform_coarse();
 
-                        if (type == RHO) {
+                        if (is_density_solve(type)) {
                             this->non_blocked_interaction_rho(local_expansions_SoA,
                                 center_of_masses_SoA, potential_expansions_SoA,
                                 angular_corrections_SoA, mons, cell_index, cell_flat_index,
@@ -144,7 +144,7 @@ namespace fmm {
                         const int64_t cell_flat_index_unpadded =
                             to_inner_flat_index_not_padded(cell_index_unpadded);
 
-                        if (type == RHO) {
+                        if (is_density_solve(type)) {
                             this->non_blocked_root_interaction_rho(local_expansions_SoA,
                                 center_of_masses_SoA, potential_expansions_SoA,
                                 angular_corrections_SoA, cell_index, cell_flat_index,
