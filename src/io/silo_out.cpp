@@ -251,11 +251,10 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 			DBSetDir(db, "/");
 
                         if (parts.size() > 0) {
-				char dir_name_p[strlen(dir_name) + 1];
-				strcpy(dir_name_p, dir_name);
-				strcat(dir_name_p, "p");
-                                DBMkDir(db, dir_name_p);
-                                DBSetDir(db, dir_name_p);
+				// The particles of a subgrid are stored in a sibling directory named <mesh name>p.
+				std::string const dir_name_p = mesh_vars.mesh_name + "p";
+				DBMkDir(db, dir_name_p.c_str());
+				DBSetDir(db, dir_name_p.c_str());
                                 const auto pnum = parts.size();
                                 std::vector<std::vector<real>> X_parts(NDIM);
                                 std::vector<std::vector<real>> V_parts(NDIM);
