@@ -296,6 +296,17 @@ bool options::process_options(int argc, char *argv[]) {
 				<< " requires particles_smoothing_length > 0." << std::endl;
 		abort();
 	}
+	if (opts().particles && (opts().p_smooth == RUFFERT || opts().p_smooth == MONAGHAN)) {
+		// These kernels soften the direct cell and particle pairs only, which reach about one cell width
+		// divided by theta. Beyond that the multipole terms use the Newtonian kernel.
+		real const dx_min = 2.0 * opts().xscale / real(INX) / real(1 << opts().max_level);
+		if (2.0 * opts().p_smooth_l > dx_min / opts().theta) {
+			std::cerr << "WARNING: particles_smoothing_length = " << opts().p_smooth_l << " reaches beyond the directly "
+					"summed neighbours of the finest cells (about " << dx_min / opts().theta << "). Forces inside the "
+					"softened range will be inaccurate; use particles_smoothing=MONAGHAN_MULTI or a shorter length."
+					<< std::endl;
+		}
+	}
 	if (opts().particles) {
 		// The particle interactions are implemented in the legacy host gravity kernels only. The other
 		// kernels would ignore the particles, so reject them instead of computing wrong forces.
