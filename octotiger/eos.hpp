@@ -98,7 +98,12 @@ public:
 	OCTOTIGER_EXPORT void initialize(real&, real&, real&, real&, real&, real&, real);
 
 public:
+	// Stellar radius: the cached value when one was recorded, otherwise compute_R0().
 	real get_R0() const;
+	// Stellar radius obtained by integrating the current structure model.
+	real compute_R0() const;
+	// True for models that contain a softened core particle (profile-envelope or particle bipolytrope).
+	bool has_core_particle() const;
 	void update_R0();
 	real get_p_mass() const;
 	real get_RC() const;

@@ -196,11 +196,18 @@ void node_server::rho_move(real x) {
 			futs[index++] = child.rho_move(x);
 		}
 	}
-	const auto dx_min = 2.0 * opts().xscale / INX / (1 << opts().max_level);
-	if (x >= 0.0) {
-		grid_ptr->rho_move(std::min(w0 * x / 2.0, dx_min / 10.0));
+	if (opts().particles) {
+		// Limit the shift to a tenth of the finest cell in either direction, so that a core particle
+		// cannot skip a cell.
+		const auto dx_min = 2.0 * opts().xscale / INX / (1 << opts().max_level);
+		if (x >= 0.0) {
+			grid_ptr->rho_move(std::min(w0 * x / 2.0, dx_min / 10.0));
+		} else {
+			grid_ptr->rho_move(std::max(w0 * x / 2.0, -dx_min / 10.0));
+		}
 	} else {
-		grid_ptr->rho_move(std::max(w0 * x / 2.0, -dx_min / 10.0));
+		const auto dx_min = 2.0 * opts().xscale / H_NX / (1 << opts().max_level);
+		grid_ptr->rho_move(std::min(w0 * x / 2.0, dx_min / 10.0));
 	}
 	all_hydro_bounds();
 	if (opts().particles) {
@@ -346,6 +353,8 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 		abort();
 	}
 	real rho_floor = opts().scf_rho_floor;
+	bool const core_particles = struct_eos_1.has_core_particle() || struct_eos_2.has_core_particle();
+	real const eint_floor = core_particles ? opts().star_egas_out : 0.0;
 	real rho_int = 10.0 * rho_floor;
 	rho_int = SQRT(rho_int * rho_floor);
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
@@ -435,7 +444,7 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 					zbar *= abar / rho;
 					eint = this_struct_eos.energy(rho);
 				} else {
-					eint = std::max(opts().star_egas_out, this_struct_eos.pressure(rho) / (fgamma - 1.0));
+					eint = std::max(eint_floor, this_struct_eos.pressure(rho) / (fgamma - 1.0));
 				}
 				ASSERT_NONAN(eint);
 				if (opts().v1309) {
@@ -516,6 +525,9 @@ void node_server::run_scf(std::string const &data_dir) {
 		auto diags = diagnostics();
 		real pmass1 = params.struct_eos1->get_p_mass(); 
 		real pmass2 = params.struct_eos2->get_p_mass();
+		// With core particles the potential and the diagnostics are refreshed after the densities are
+		// rescaled and again after the shift; without them master's iteration order is kept.
+		bool const core_particles = params.struct_eos1->has_core_particle() || params.struct_eos2->has_core_particle();
 		real f1, f2, f1_p, f2_p;
 		if (pmass1 == 0.0) {
 			f1 = scf_options::M1 * INVERSE(diags.m[0]);
@@ -530,7 +542,7 @@ void node_server::run_scf(std::string const &data_dir) {
 			f2_p = 1.0;
 		} else {
 			f2 = (scf_options::M2 - pmass2) * INVERSE(diags.m[1] - pmass2);
-			f1_p = 1.0; //(scf_options::M2 - (diags.m[1] - pmass2)) * INVERSE(pmass2);
+			f2_p = 1.0; //(scf_options::M2 - (diags.m[1] - pmass2)) * INVERSE(pmass2);
 			//params.struct_eos2->set_p_mass(scf_options::M2 - (diags.m[1] - pmass2));
 		}
 		printf("M1: %e, M2: %e, R1: %e, R2: %e, com1: (%e, %e, %e), com2: (%e, %e, %e), grid_com: (%e, %e, %e), rho1: %e, rho2: %e\n", diags.m[0], diags.m[1], params.struct_eos1->get_R0(), params.struct_eos2->get_R0(),
@@ -543,15 +555,15 @@ void node_server::run_scf(std::string const &data_dir) {
                 //solve_gravity(false, false);
                 //diags = diagnostics();
 		rho_mult(f1, f2, f1_p, f2_p);
-		printf("after density multiplication: %e, %e, %e, %e\n", f1, f2, f1_p, f2_p);
-		solve_gravity(false, false);
+		if (core_particles) {
+			solve_gravity(false, false);
+		}
 		diags = diagnostics();
-		printf("after diangostics before density movement. com_x: %e\n", diags.grid_com[0]);
 		rho_move(diags.grid_com[0]);
-		printf("after density movement. com_x: %e\n", diags.grid_com[0]);
-		solve_gravity(false, false);
-		diags = diagnostics();
-		printf("after diagnostics. com_x: %e\n", diags.grid_com[0]);
+		if (core_particles) {
+			solve_gravity(false, false);
+			diags = diagnostics();
+		}
 		real iorb = diags.z_mom_orb;
 		real is1 = diags.z_moment[0];
 		real is2 = diags.z_moment[1];
@@ -564,13 +576,15 @@ void node_server::run_scf(std::string const &data_dir) {
 			jorb0 = jorb;
 		}
 		real spin_ratio = (j1 + j2) * INVERSE(jorb);
-		//solve_gravity(false, false);
+		if (!core_particles) {
+			solve_gravity(false, false);
+		}
 		auto axis = grid_ptr->find_axis();
 		auto loc = line_of_centers(axis);
 
 		real l1_x, c1_x, c2_x; //, l2_x, l3_x;
 
-		real com = diags.grid_com[0]; //axis.second[0];
+		real com = core_particles ? diags.grid_com[0] : axis.second[0];
 		real new_omega;
 		new_omega = jorb0 * INVERSE(iorb);
 		omega = new_omega;
@@ -719,7 +733,9 @@ void node_server::run_scf(std::string const &data_dir) {
 			e1f = e1->get_frac();
 			e2f = e2->get_frac();
 		}
-		params.struct_eos2->update_R0(); // important in the case of regridding
+		if (core_particles) {
+			params.struct_eos2->update_R0(); // important in the case of regridding
+		}
 		real amin, jmin, mu;
 		mu = M1 * M2 * INVERSE(M1 + M2);
 		amin = SQRT(3.0 * (is1 + is2) * INVERSE( mu ));
@@ -772,14 +788,20 @@ std::vector<real> scf_binary(real x, real y, real z, real dx) {
 	}
 	std::shared_ptr<struct_eos> this_struct_eos;
 	real r, ei;
-	int M = opts().interp_points;
+	// Without core particles keep master's sampling: 5^3 points per cell and the radii of the initial models.
+	static bool const core_particles = params.struct_eos1->has_core_particle() || params.struct_eos2->has_core_particle();
+	static real const R01 = params.struct_eos1->compute_R0();
+	static real const R02 = params.struct_eos2->compute_R0();
+	int const M = core_particles ? int(opts().interp_points) : 5;
+	real R0;
 	if (x < params.l1_x) {
 		this_struct_eos = params.struct_eos1;
+		R0 = core_particles ? this_struct_eos->get_R0() : R01;
 	} else {
 		this_struct_eos = params.struct_eos2;
+		R0 = core_particles ? this_struct_eos->get_R0() : R02;
 	}
 	real rho = 0;
-	const real R0 = this_struct_eos->get_R0();
 	int nsamp = 0;
 	for (double x0 = x - dx / 2.0 + dx / 2.0 / M; x0 < x + dx / 2.0; x0 += dx / M) {
 		for (double y0 = y - dx / 2.0 + dx / 2.0 / M; y0 < y + dx / 2.0; y0 += dx / M) {
@@ -807,7 +829,8 @@ std::vector<real> scf_binary(real x, real y, real z, real dx) {
 		ei = this_struct_eos->pressure(rho) / (fgamma - 1.0);
 	}
 	u[rho_i] = rho;
-	const real rho0 = rho - opts().scf_rho_floor;
+	// With core particles the floor density is tracked as vacuum, as scf_update() does.
+	const real rho0 = core_particles ? rho - opts().scf_rho_floor : rho;
 	if (opts().eos == WD) {
 		u[spc_ac_i] = rho > this_struct_eos->wd_core_cut ? (x > params.l1_x ? 0.0 : rho) : 0.0;
 		u[spc_dc_i] = rho > this_struct_eos->wd_core_cut ? (x > params.l1_x ? rho : 0.0) : 0.0;
@@ -819,8 +842,12 @@ std::vector<real> scf_binary(real x, real y, real z, real dx) {
 		u[spc_ae_i] = rho <= this_struct_eos->dE() ? (x > params.l1_x ? 0.0 : rho0) : 0.0;
 		u[spc_de_i] = rho <= this_struct_eos->dE() ? (x > params.l1_x ? rho0 : 0.0) : 0.0;
 	}
-	u[spc_vac_i] = opts().scf_rho_floor;
-	u[egas_i] = ei + 0.5 * rho * (x * x + y * y) * params.omega * params.omega;
+	if (core_particles) {
+		u[spc_vac_i] = opts().scf_rho_floor;
+		u[egas_i] = ei + 0.5 * rho * (x * x + y * y) * params.omega * params.omega;
+	} else {
+		u[egas_i] = ei + 0.5 * (x * x + y * y) * params.omega * params.omega;
+	}
 	u[sx_i] = -y * params.omega * rho;
 	u[sy_i] = +x * params.omega * rho;
 	u[sz_i] = 0.0;

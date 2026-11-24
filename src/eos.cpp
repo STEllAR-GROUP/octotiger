@@ -663,7 +663,7 @@ void struct_eos::initialize(real &mass, real &radius, real &core_mass) {
 		const real dhdot2 = dhdot_dr(h + dh1, hdot + dhdot1, r + dr) * dr;
 		const real dm2 = 4.0 * M_PI * d * sqr(r + dr) * dr;
 		if (enthalpy_to_density(h + dh1) >= dC()) {
-			core_mass += dm2 / 2.0;
+			core_mass += dm1 / 2.0;
 		}
 		h += (dh1 + dh2) / 2.0;
 		hdot += (dhdot1 + dhdot2) / 2.0;
@@ -794,7 +794,11 @@ real struct_eos::B() const {
 real struct_eos::get_R0() const {
 	if (my_radius > 0.0) {
 		return my_radius;
-	}	
+	}
+	return compute_R0();
+}
+
+real struct_eos::compute_R0() const {
 	if (opts().eos == WD) {
 		real m, r;
 		struct_eos tmp = *this;
@@ -843,17 +847,24 @@ real struct_eos::get_p_mass() const {
 	return (*this).p_mass;
 }
 
+bool struct_eos::has_core_particle() const {
+	return p_mass > 0.0 || p_smooth_l > 0.0 || !filename.empty();
+}
+
 real struct_eos::density_at(real R, real dr) {
 	real r;
 	real h = h0();
 	real hdot = 0.0;
 	int N = std::min(std::max(int(R / dr + 1.0), 2),10);
-	if (p_smooth_l > 0.0) {
-		N = std::max(10 * int(R / p_smooth_l), 5);
-	} else {
-		N = 20;
+	if (has_core_particle()) {
+		// Models with a softened core particle need the softening length resolved.
+		if (p_smooth_l > 0.0) {
+			N = std::max(10 * int(R / p_smooth_l), 5);
+		} else {
+			N = 20;
+		}
+		N *= 5;
 	}
-	N *= 5;
 	dr = R / real(N);
 	for (integer i = 0; i < N; ++i) {
 		r = i * dr;
