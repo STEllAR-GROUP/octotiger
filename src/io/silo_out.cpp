@@ -261,10 +261,12 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				std::vector<std::vector<real>> G_parts(NDIM);
                                 std::vector<real> M_parts(pnum);
                                 std::vector<real> ID_parts(pnum);
+                                std::vector<real> TYPE_parts(pnum);
 				std::vector<real> POT_parts(pnum);
                                 for (int i = 0; i < pnum; i++) {
                                 	M_parts[i] = parts[i].mass * opts().code_to_g;
                                         ID_parts[i] = parts[i].id;
+                                        TYPE_parts[i] = parts[i].part_type;
 					POT_parts[i] = parts[i].pot * opts().code_to_cm * opts().code_to_cm / opts().code_to_s / opts().code_to_s;
                                  }
                                 for (int d = 0; d < NDIM; d++) {
@@ -304,6 +306,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
                                 DBAddOption(optlist_pointvar, DBOPT_HIDE_FROM_GUI, &one);
                                 DBPutPointvar1(db, "p_mass", "pointmesh", M_parts.data(), pnum, DB_DOUBLE, optlist_pointvar);
                                 DBPutPointvar1(db, "p_id", "pointmesh", ID_parts.data(), pnum, DB_DOUBLE, optlist_pointvar);
+                                DBPutPointvar1(db, "p_type", "pointmesh", TYPE_parts.data(), pnum, DB_DOUBLE, optlist_pointvar);
 				DBPutPointvar1(db, "p_pot", "pointmesh", POT_parts.data(), pnum, DB_DOUBLE, optlist_pointvar);
                                 DBPutPointvar1(db, "p_vx", "pointmesh", V_parts[0].data(), pnum, DB_DOUBLE, optlist_pointvar);
                                 DBPutPointvar1(db, "p_vy", "pointmesh", V_parts[1].data(), pnum, DB_DOUBLE, optlist_pointvar);
@@ -340,7 +343,7 @@ void output_stage4(std::string fname, int cycle) {
 		float ftime = dtime;
 		std::vector<std::pair<int, node_location>> node_locs;
 		std::vector<char*> mesh_names;
-                std::vector<std::vector<char*>> mesh_names_with_particles(10); // 10 fields: pointmesh, mass, id, pot, vx, vy, vz, gx, gy, gz 
+                std::vector<std::vector<char*>> mesh_names_with_particles(11); // 11 fields: pointmesh, mass, id, pot, vx, vy, vz, gx, gy, gz, type
                 std::vector<int> parts_count;
                 int total_parts_count = 0;
 		std::vector<std::vector<char*>> field_names(nfields);
@@ -383,6 +386,7 @@ void output_stage4(std::string fname, int cycle) {
                                 str_names.push_back(prefix + "p/p_gx");
                                 str_names.push_back(prefix + "p/p_gy");
                                 str_names.push_back(prefix + "p/p_gz");
+                                str_names.push_back(prefix + "p/p_type");
                                 for (int part_f = 0; part_f < str_names.size(); part_f++) {
 	                                const auto cname = str_names[part_f];
                                         char* name_copy = new char[cname.size() + 1];
@@ -491,6 +495,7 @@ void output_stage4(std::string fname, int cycle) {
                         DBPutMultivar(db, "p_gx", mesh_num, mesh_names_with_particles[7].data(), nullptr, optlist);
                         DBPutMultivar(db, "p_gy", mesh_num, mesh_names_with_particles[8].data(), nullptr, optlist);
                         DBPutMultivar(db, "p_gz", mesh_num, mesh_names_with_particles[9].data(), nullptr, optlist);
+                        DBPutMultivar(db, "p_type", mesh_num, mesh_names_with_particles[10].data(), nullptr, optlist);
                         DBFreeOptlist(optlist);
                 }
 
@@ -526,6 +531,15 @@ void output_stage4(std::string fname, int cycle) {
 		fi(db, "node_count", integer(nnodes));
 		fi(db, "leaf_count", integer(node_list_.silo_leaves.size()));
 		fi(db, "particle_count", integer(total_parts_count));
+		if (opts().particles) {
+			// Particle settings a restart needs in order to continue with the same physics.
+			fi(db, "particles", integer(1));
+			fi(db, "particles_self_interact", integer(opts().part_self_interact));
+			fi(db, "particles_smoothing", integer(opts().p_smooth));
+			fi(db, "particles_evolution_type", integer(opts().p_evol));
+			fr(db, "particles_smoothing_length", opts().p_smooth_l);
+			fr(db, "particles_smoothing_multi_f", opts().p_smooth_multi_f);
+		}
 		write_silo_var<integer>()(db, "timestamp", timestamp);
 		write_silo_var<integer>()(db, "epoch", silo_epoch());
 		write_silo_var<integer>()(db, "locality_count", localities.size());

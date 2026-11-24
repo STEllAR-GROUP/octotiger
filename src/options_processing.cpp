@@ -6,6 +6,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/grid.hpp"
 #include "octotiger/options.hpp"
+#include "octotiger/particles.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
@@ -273,6 +274,27 @@ bool options::process_options(int argc, char *argv[]) {
 					"positions and velocities" << std::endl;
 			abort();
 		}
+	}
+	if (!opts().Part_T.empty()) {
+		// particle_type is optional. Only gravitating, moving point masses are implemented.
+		bool supported = opts().Part_T.size() == opts().Part_M.size();
+		for (auto const t : opts().Part_T) {
+			supported = supported && (t == real(particle_type_gravitating));
+		}
+		if (!supported) {
+			std::cerr << "Error: particle_type must be omitted or given once per particle, and the only "
+					"supported value is " << particle_type_gravitating << " (gravitating point mass)." << std::endl;
+			abort();
+		}
+	}
+	if (opts().particles && !opts().gravity) {
+		std::cerr << "Error: particles require gravity=on." << std::endl;
+		abort();
+	}
+	if (opts().particles && opts().p_smooth != EXACT && !(opts().p_smooth_l > 0.0)) {
+		std::cerr << "Error: particles_smoothing=" << to_string(opts().p_smooth)
+				<< " requires particles_smoothing_length > 0." << std::endl;
+		abort();
 	}
 	if (opts().particles) {
 		// The particle interactions are implemented in the legacy host gravity kernels only. The other

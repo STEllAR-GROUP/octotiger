@@ -108,6 +108,15 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().radiation = ri(db, "radiation");
 			opts().refinement_floor = rr(db, "refinement_floor");
 			opts().xscale = rr(db, "xscale");
+			if (DBInqVarExists(db, "particles")) {
+				// Written by runs with particles: continue with the particle physics of the checkpoint.
+				opts().particles = ri(db, "particles") != 0;
+				opts().part_self_interact = ri(db, "particles_self_interact") != 0;
+				opts().p_smooth = particles_smoothing_type(ri(db, "particles_smoothing"));
+				opts().p_evol = particles_evol_type(ri(db, "particles_evolution_type"));
+				opts().p_smooth_l = rr(db, "particles_smoothing_length");
+				opts().p_smooth_multi_f = rr(db, "particles_smoothing_multi_f");
+			}
 			opts().atomic_number.resize(opts().n_species);
 			opts().atomic_mass.resize(opts().n_species);
 			opts().X.resize(opts().n_species);
@@ -233,6 +242,14 @@ node_server::node_server(const node_location &loc) :
                                         auto pointvar = DBGetPointvar(db, str_names[f - ndims].c_str());
                                         load.particle_vars[f].resize(nels);
                                         std::memcpy(load.particle_vars[f].data(), pointvar->vals[0], sizeof(real) * nels);
+                                        DBFreePointvar(pointvar);
+                                }
+                                // The particle type is absent from checkpoints written by the original particle branch.
+                                const auto type_name = suffix + std::string("p/p_type");
+                                if (DBInqVarExists(db, type_name.c_str())) {
+                                        auto pointvar = DBGetPointvar(db, type_name.c_str());
+                                        load.particle_vars.emplace_back(nels);
+                                        std::memcpy(load.particle_vars.back().data(), pointvar->vals[0], sizeof(real) * nels);
                                         DBFreePointvar(pointvar);
                                 }
                         }

@@ -76,22 +76,18 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 }
 
 void grid::set_particles(std::vector<std::vector<real>> p) {
-        for (integer i = 0;  i < p[0].size(); i++) {
+	// Layout written by the Silo output: positions, mass, id, velocities and optionally the type, in cgs.
+	bool const has_type = p.size() > NDIM + 5;
+	for (integer i = 0; i < p[0].size(); i++) {
 		space_vector part_pos;
-                space_vector part_vel;
-                for (int d = 0; d < NDIM; d++) {
-                        part_pos[d] = p[d][i] / opts().code_to_cm;
-                        part_vel[d] = p[NDIM + 2 + d][i] * opts().code_to_s / opts().code_to_cm; 
-                }
-                particle part = particle(p[NDIM][i] / opts().code_to_g, part_pos, part_vel, p[NDIM + 1][i], 1);
-                /*const integer i_part = std::min(int((part.pos[XDIM] - xmin[XDIM]) / dx), INX - 1);
-                const integer j_part = std::min(int((part.pos[YDIM] - xmin[YDIM]) / dx), INX - 1);
-                const integer k_part = std::min(int((part.pos[ZDIM] - xmin[ZDIM]) / dx), INX - 1);
-                const std::array<integer, NDIM> p_in_cell = { int(i_part), int(j_part), int(k_part) };
-		part.update_cell_indexes(p_in_cell, p_in_cell); */
-                //particle part = particle(p[NDIM][i] * 0.0 / opts().code_to_g, part_pos, part_vel, p[NDIM + 1][i], 1);
-		particles.push_back(part);
-        }
+		space_vector part_vel;
+		for (int d = 0; d < NDIM; d++) {
+			part_pos[d] = p[d][i] / opts().code_to_cm;
+			part_vel[d] = p[NDIM + 2 + d][i] * opts().code_to_s / opts().code_to_cm;
+		}
+		integer const type = has_type ? integer(p[NDIM + 5][i]) : particle_type_gravitating;
+		particles.push_back(particle(p[NDIM][i] / opts().code_to_g, part_pos, part_vel, integer(p[NDIM + 1][i]), type));
+	}
 }
 
 void grid::static_init() {

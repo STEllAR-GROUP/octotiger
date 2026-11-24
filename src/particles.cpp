@@ -15,7 +15,7 @@ std::vector<particle> load_particles() {
 	                        part_pos[ZDIM] = opts().Part_Z[part_i];
                         }
                 }
-                particles.push_back(particle(opts().Part_M[part_i], part_pos, part_i, 1));
+                particles.push_back(particle(opts().Part_M[part_i], part_pos, part_i, particle_type_gravitating));
         }
 	return particles;
 }
@@ -34,7 +34,7 @@ std::vector<particle> load_particles(space_vector bmin, space_vector bmax) {
 				part_vel[ZDIM] = opts().Part_VZ[part_i];
                         }
                 }
-                particle p = particle(opts().Part_M[part_i], part_pos, part_vel, part_i, 1); 
+                particle p = particle(opts().Part_M[part_i], part_pos, part_vel, part_i, particle_type_gravitating);
                 if (p.is_in_boundary(bmin, bmax)) { 
                         particles.push_back(p);
                 }

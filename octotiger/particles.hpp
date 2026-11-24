@@ -6,6 +6,9 @@
 #include "octotiger/space_vector.hpp"
 #include "octotiger/real.hpp"
 
+// The only particle type implemented: a point mass that gravitates and moves under gravity.
+constexpr integer particle_type_gravitating = 1;
+
 struct particle {
 	space_vector pos;
 	space_vector vel;
