@@ -102,8 +102,8 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().eos = eos_type(ri(db, "eos"));
 			opts().gravity = ri(db, "gravity");
 			opts().hydro = ri(db, "hydro");
-			//opts().omega = rr(db, "omega") * opts().code_to_s;
-			//opts().output_dt = rr(db, "output_frequency");
+			opts().omega = rr(db, "omega") * opts().code_to_s;
+			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
 			opts().radiation = ri(db, "radiation");
 			opts().refinement_floor = rr(db, "refinement_floor");
@@ -304,7 +304,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 	std::vector<integer> positions;
 	std::vector<hpx::future<void>> futs;
 	int node_count;
-	int particle_count;
+	int particle_count = 0;
 	if (db != nullptr) {
 		DBmultimesh *master_mesh = GET(hpx::threads::run_as_os_thread([&]() {
 			return DBGetMultimesh(db, "quadmesh");
@@ -312,15 +312,8 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 		const int chunk_size = std::ceil(real(master_mesh->nblocks) / real(sz));
 		hpx::threads::run_as_os_thread([&]() {
 			const read_silo_var<integer> ri;
-/*                        try {
-				if (DBReadVar(db, "particle_count", &particle_count)) {
-				    particle_count = 0;
-				}
-                        }
-                        catch (...) {
-                                particle_count = 0;
-                        } */
-			particle_count = ri(db, "particle_count");
+			// Checkpoints written before particle support have no particle record.
+			particle_count = DBInqVarExists(db, "particle_count") ? int(ri(db, "particle_count")) : 0;
 			node_count = ri(db, "node_count");
 			node_list.resize(node_count);
 			positions.resize(node_count);
