@@ -50,10 +50,10 @@ std::vector<particle> load_particles(std::vector<particle> particles, space_vect
         }
         return particles_in_b;
 }
-std::vector<integer> get_particles_inds(std::vector<particle> particles, integer cell_index) {
+std::vector<integer> get_particles_inds(std::vector<particle> const &particles, integer cell_index) {
         std::vector<integer> inds;
         for (integer i = 0; i < particles.size(); i++) {
-                const particle p = particles[i];
+                particle const &p = particles[i];
                 const auto p_inds = p.containing_cell_index;
                 const integer pindex = gindex(p_inds[XDIM], p_inds[YDIM], p_inds[ZDIM]);
                 if (pindex == cell_index) {

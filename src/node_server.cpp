@@ -444,51 +444,29 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 }
 
 void node_server::collect_particle_boundaries() {
-        for (auto const &dir : geo::direction::full_set()) {
-		std::vector<particle> parts0(0);
-		if (opts().p_evol == RK3) {
-			parts0 = grid_ptr->get_particle_boundary(dir, true);
+	// Hand every particle that left this subgrid to the neighbor it entered. Neighbors at the same level
+	// only; a particle entering a coarser region is passed on by the parent, which holds a copy.
+	for (auto const &dir : geo::direction::full_set()) {
+		auto parts = grid_ptr->get_particle_boundary(dir);
+		if (!neighbors[dir].empty()) {
+			neighbors[dir].send_particle_boundary(std::move(parts), dir.flip(), pcycle);
 		}
-                auto parts = grid_ptr->get_particle_boundary(dir);
-                if (!neighbors[dir].empty()) { // neighbors at the same level only, does not include neighbor at a coarser level
-                        //for (auto p : parts) {
-                        //        auto xmin = grid_ptr->get_xmin();
-                                //printf("sending level %i, dir %i, particles n: %i grid (%e, %e, %e), p id: %i\n", my_location.level(), dir, parts.size(), xmin[0], xmin[1], xmin[2], p.id);
-                        //}
-                        neighbors[dir].send_particle_boundary(std::move(parts), dir.flip(), pcycle, std::move(parts0));
-                }
-        }
-        for (auto const &dir : geo::direction::full_set()) {
-                std::vector<particle> parts(0);
-		std::vector<particle> p0(0);
-                if (!neighbors[dir].empty()) {
-                        auto tmp = GET(sibling_particle_channels[dir].get_future(pcycle));
-                        parts = tmp.data;
-                        grid_ptr->set_particle_boundary(parts, tmp.direction);
-			if (opts().p_evol == RK3) {
-				p0 = tmp.p0;
-				grid_ptr->set_particle_boundary(p0, tmp.direction, true);
-			}
-                }
-          //      for (auto p : parts) {
-	//		printf("getting boundary dir = %i, level %i, particles %i, p id: %i\n", dir, my_location.level(), parts.size(), p.id);
-          //      }
-                if (is_refined) {
-                        send_particle_amr_boundaries(parts, dir, p0);
-                }
-                if ((neighbors[dir].empty()) && (my_location.level() != 0)) {
-                        auto tmp = GET(sibling_particle_channels[dir].get_future(pcycle));
-                        auto parts = tmp.data;
-                   //     for (auto p : parts) {
-                   //             printf("getting nephew dir = %i, level %i, particles %i, p id: %i\n", dir, my_location.level(), parts.size(), p.id);
-                   //     }
-                        grid_ptr->set_particle_boundary(parts, tmp.direction);
-                        if (opts().p_evol == RK3) {
-                                auto p0 = tmp.p0;
-                                grid_ptr->set_particle_boundary(p0, tmp.direction, true);
-                        }
-                }
-        }
+	}
+	for (auto const &dir : geo::direction::full_set()) {
+		std::vector<particle> parts;
+		if (!neighbors[dir].empty()) {
+			auto tmp = GET(sibling_particle_channels[dir].get_future(pcycle));
+			parts = std::move(tmp.data);
+			grid_ptr->set_particle_boundary(parts, tmp.direction);
+		}
+		if (is_refined) {
+			send_particle_amr_boundaries(parts, dir);
+		}
+		if ((neighbors[dir].empty()) && (my_location.level() != 0)) {
+			auto tmp = GET(sibling_particle_channels[dir].get_future(pcycle));
+			grid_ptr->set_particle_boundary(tmp.data, tmp.direction);
+		}
+	}
 }
 
 void node_server::send_hydro_amr_boundaries(bool energy_only) {
@@ -523,48 +501,29 @@ void node_server::send_hydro_amr_boundaries(bool energy_only) {
   }, "all_hydro_bounds::send_hydro_amr_boundaries")();
 }
 
-void node_server::send_particle_amr_boundaries(std::vector<particle> parts, const geo::direction& dir, std::vector<particle> parts0) {
+void node_server::send_particle_amr_boundaries(std::vector<particle> const &parts, const geo::direction &dir) {
 	constexpr auto full_set = geo::octant::full_set();
-        for (auto &ci : full_set) {
+	for (auto &ci : full_set) {
 		const auto &flags = amr_flags[ci];
-                if (flags[dir]) {
-			std::array<integer, NDIM> lb = {2 * H_BW, 2 * H_BW, 2 * H_BW};
-                        std::array<integer, NDIM> ub;
-                        lb[XDIM] += (1 & (ci >> 0)) * (INX);
-                        lb[YDIM] += (1 & (ci >> 1)) * (INX);
-                        lb[ZDIM] += (1 & (ci >> 2)) * (INX);
-                        for (integer d = 0; d != NDIM; ++d) {
-                                ub[d] = lb[d] + (INX);
-                        }
+		if (flags[dir]) {
+			std::array<integer, NDIM> lb = { 2 * H_BW, 2 * H_BW, 2 * H_BW };
+			std::array<integer, NDIM> ub;
+			lb[XDIM] += (1 & (ci >> 0)) * (INX);
+			lb[YDIM] += (1 & (ci >> 1)) * (INX);
+			lb[ZDIM] += (1 & (ci >> 2)) * (INX);
+			for (integer d = 0; d != NDIM; ++d) {
+				ub[d] = lb[d] + (INX);
+			}
 			space_vector bmin, bmax;
 			integer const lind = hindex(lb[XDIM] / 2, lb[YDIM] / 2, lb[ZDIM] / 2);
 			integer const uind = hindex(ub[XDIM] / 2, ub[YDIM] / 2, ub[ZDIM] / 2);
-			auto const tmp_X = grid_ptr->get_X();
+			auto const &tmp_X = grid_ptr->get_X();
 			for (integer i = 0; i < NDIM; i++) {
 				bmin[i] = tmp_X[i][lind] - 0.5 * dx;
 				bmax[i] = tmp_X[i][uind] - 0.5 * dx;
-                        }
-                        std::vector<particle> tmp = load_particles(parts, bmin, bmax);
-			std::vector<particle> tmp0(0);
-			if (opts().p_evol == RK3) {
-                        	for (particle p : tmp) {
-					bool found = false;
-					for (particle p0 : parts0) {
-						if (p0.id == p.id) {
-							tmp0.push_back(p0);
-							found = true;
-							break;
-						}
-					}
-                        		if (!found) {
-                                		printf("could not find p0 of particle %i (%e, %e, %e)  %e in grid (%e, %e, %e)\n", p.id, p.pos[0], p.pos[1], p.pos[2], p.mass, xmin[0], xmin[1], xmin[2]);
-                                		abort();
-                        		}
-                       //         printf("sending to nephew %i at dir %i, %i particles out of %i, p id %i\n", ci, dir, tmp.size(), parts.size(), p.id);
-				}
 			}
-                        children[ci].send_particle_amr_boundary(std::move(tmp), dir, pcycle, std::move(tmp0));
-                }
+			children[ci].send_particle_amr_boundary(load_particles(parts, bmin, bmax), dir, pcycle);
+		}
 	}
 }
 

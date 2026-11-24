@@ -9,6 +9,11 @@
 struct particle {
 	space_vector pos;
 	space_vector vel;
+	// Position and velocity at the beginning of the current time step. The RK3 integrator combines them
+	// with the stage values. They are part of the particle so that they follow it through every transfer
+	// between subgrids, refinement levels and localities.
+	space_vector pos0;
+	space_vector vel0;
 	real mass;
 	expansion L; //expansion coefficient
 	space_vector L_c; // AM correction
@@ -27,6 +32,8 @@ struct particle {
 		for (integer d = 0; d < NDIM; ++d) {
 			(*this).pos[d] = x[d];
 			(*this).vel[d] = 0.0;
+			(*this).pos0[d] = x[d];
+			(*this).vel0[d] = 0.0;
 		}
 		(*this).part_type = ptype;
 		(*this).id = pid;
@@ -37,6 +44,8 @@ struct particle {
                 for (integer d = 0; d < NDIM; ++d) {
                         (*this).pos[d] = x[d];
                         (*this).vel[d] = v[d];
+                        (*this).pos0[d] = x[d];
+                        (*this).vel0[d] = v[d];
 		}
 		(*this).part_type = ptype;
 	//	printf("created particle m: %e=%e, pos: (%e,%e,%e)=(%e,%e,%e)\n", (*this).mass, m, (*this).pos[0], (*this).pos[1], (*this).pos[2], x[0], x[1], x[2]);
@@ -46,6 +55,8 @@ struct particle {
                 for (integer d = 0; d < NDIM; ++d) {
                         (*this).pos[d] = x[d];
                         (*this).vel[d] = v[d];
+                        (*this).pos0[d] = x[d];
+                        (*this).vel0[d] = v[d];
                 }
                 (*this).part_type = ptype;
                 (*this).id = pid;
@@ -72,6 +83,12 @@ struct particle {
 		}
 		return false;
 	}
+	void store_step_begin() {
+		for (integer d = 0; d < NDIM; ++d) {
+			pos0[d] = pos[d];
+			vel0[d] = vel[d];
+		}
+	}
 	void update_cell_indexes(std::array<integer, NDIM> cell, std::array<integer, NDIM> parent_cell) {
 		for (integer d = 0; d < NDIM; ++d) {
                         (*this).containing_cell_index[d] = cell[d];
@@ -90,6 +107,9 @@ struct particle {
                 arc & vel;
                 arc & mass;
 		arc & id;
+		arc & part_type;
+		arc & pos0;
+		arc & vel0;
                 arc & L;
 		arc & L_c;
 		arc & containing_cell_index;
@@ -101,6 +121,6 @@ struct particle {
 OCTOTIGER_EXPORT std::vector<particle> load_particles();
 OCTOTIGER_EXPORT std::vector<particle> load_particles(space_vector bmin, space_vector bmax);
 OCTOTIGER_EXPORT std::vector<particle> load_particles(std::vector<particle> particles, space_vector bmin, space_vector bmax);
-OCTOTIGER_EXPORT std::vector<integer> get_particles_inds(std::vector<particle> particles, integer cell_index);
+OCTOTIGER_EXPORT std::vector<integer> get_particles_inds(std::vector<particle> const &particles, integer cell_index);
 
 #endif /* PARTICLES_HPP_ */
