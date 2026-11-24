@@ -64,6 +64,11 @@ particles in the same cell. By default these are left out.
   of the gas.
 * `RK3`: the same strong-stability-preserving third-order scheme as the gas.
 
+Particles must be evolved on a non-rotating grid (`omega=0`). The particle update has no rotating-frame terms: on a
+rotating grid the gas is advected relative to the frame and its momentum is rotated, but a particle is moved with
+its inertial velocity as if the grid stood still. The time step is the hydrodynamic one; there is no limit yet that
+accounts for the particle speed or acceleration.
+
 With particles the gas energy is updated with the work done by gravity. The total energy is then no longer conserved
 to rounding error as it is without particles; how well it is conserved depends on the time step.
 
@@ -106,6 +111,8 @@ particles.
 ## Not yet supported or not yet tested
 
 * Vc, Kokkos, CUDA, HIP and SYCL gravity kernels with particles.
+* A rotating grid. Binaries built by SCF rotate with the orbit, and a restart restores that rotation from the
+  checkpoint, so evolving such a model with core particles gives wrong particle motion.
 * Runs on more than one locality.
 * Particles crossing refinement boundaries during an evolution, and regridding while particles move.
 * The stellar models with a core particle listed above.
