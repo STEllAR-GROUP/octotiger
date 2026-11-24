@@ -83,6 +83,7 @@ bool options::process_options(int argc, char *argv[]) {
         ("solid_sphere_radius", po::value<real>(&(opts().solid_sphere_radius))->default_value(1.0 / 3.0), "radius of the sphere")     //
         ("solid_sphere_mass", po::value<real>(&(opts().solid_sphere_mass))->default_value(1.0), "total mass enclosed inside the sphere")     //
         ("solid_sphere_rho_min", po::value<real>(&(opts().solid_sphere_rho_min))->default_value(1.0e-12), "minimal density outside (and within) the sphere")     //
+	("second_solid_sphere_radius", po::value<real>(&(opts().second_solid_sphere_radius))->default_value(0.01 / 3), "radius of a second sphere in the double solid sphere problem")     //
         ("star_xcenter", po::value<real>(&(opts().star_xcenter))->default_value(0.0), "x-position of the star center")     //
         ("star_ycenter", po::value<real>(&(opts().star_ycenter))->default_value(0.0), "y-position of the star center")     //
         ("star_zcenter", po::value<real>(&(opts().star_zcenter))->default_value(0.0), "z-position of the star center")     //
@@ -93,6 +94,11 @@ bool options::process_options(int argc, char *argv[]) {
         ("star_rho_center", po::value<real>(&(opts().star_rho_center))->default_value(1.0), "density at the center of the star")     //
         ("star_rho_out", po::value<real>(&(opts().star_rho_out))->default_value(1.0e-10), "density outside the star")     //
 	("star_egas_out", po::value<real>(&(opts().star_egas_out))->default_value(1.0e-10), "gas energy outside the star")     //
+        ("star_sec_sep", po::value<real>(&(opts().sec_sep))->default_value(0.0), "primary-secondary orbital separation")     //
+        ("star_sec_sep_M_in", po::value<real>(&(opts().sec_sep_mass_in))->default_value(0.0), "primary mass interior to the orbital separation")     //
+        ("star_sec_M", po::value<real>(&(opts().sec_mass))->default_value(0.0), "secondary mass")     //
+        ("star_sec_R", po::value<real>(&(opts().sec_rad))->default_value(0.0), "secondary size")     //
+        ("star_sec_n", po::value<real>(&(opts().sec_n))->default_value(0.0), "secondary polytropic index")     //
         ("moving_star_xvelocity", po::value<real>(&(opts().moving_star_xvelocity))->default_value(1.0), "velocity of the star in the x-direction")     //
         ("moving_star_yvelocity", po::value<real>(&(opts().moving_star_yvelocity))->default_value(1.0), "velocity of the star in the y-direction")     //
         ("moving_star_zvelocity", po::value<real>(&(opts().moving_star_zvelocity))->default_value(1.0), "velocity of the star in the z-direction")     //
@@ -101,6 +107,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("driving_time", po::value<real>(&(opts().driving_time))->default_value(0.0), "A.M. driving rate time")                 //
 	("entropy_driving_time", po::value<real>(&(opts().entropy_driving_time))->default_value(0.0), "entropy driving rate time")                 //
 	("entropy_driving_rate", po::value<real>(&(opts().entropy_driving_rate))->default_value(0.0), "entropy loss driving rate")      //
+	("relaxation_period", po::value<real>(&(opts().damping_period))->default_value(0.0), "relaxing the star by damping the velocities, usually set to be the star's free-fall time")      //
 	("future_wait_time", po::value<integer>(&(opts().future_wait_time))->default_value(-1), "")      //
 	("silo_offset_x", po::value<integer>(&(opts().silo_offset_x))->default_value(0), "")      //
 	("silo_offset_y", po::value<integer>(&(opts().silo_offset_y))->default_value(0), "")      //
@@ -116,6 +123,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("donor_refine", po::value<integer>(&(opts().donor_refine))->default_value(0), "number of extra levels for donor")      //
 	("ngrids", po::value<integer>(&(opts().ngrids))->default_value(-1), "fix numbger of grids")                             //
 	("refinement_floor", po::value<real>(&(opts().refinement_floor))->default_value(1.0e-3), "density refinement floor")      //
+	("refinement_floor_donor", po::value<real>(&(opts().refinement_floor_donor))->default_value(0.0), "density refinement floor for the donor star (for 0.0 the general 'refinement floor' will be used")      //
 	("theta", po::value<real>(&(opts().theta))->default_value(0.5), "controls nearness determination for FMM, must be between 1/3 and 1/2")               //
 	("eos", po::value<eos_type>(&(opts().eos))->default_value(IDEAL), "gas equation of state")                              //
         ("ipr_nr_tol", po::value<real>(&(opts().ipr_nr_tol))->default_value(1.48e-08), "Newton-Raphson tolerance for solving ideal gas plus radiation eos")                              //
@@ -146,6 +154,8 @@ bool options::process_options(int argc, char *argv[]) {
 	("disable_diagnostics", po::value<bool>(&(opts().disable_diagnostics))->default_value(false), "disable diagnostics") //
 	("problem", po::value<problem_type>(&(opts().problem))->default_value(NONE), "problem type")                            //
 	("restart_filename", po::value<std::string>(&(opts().restart_filename))->default_value(""), "restart filename")         //
+	("mesa_filename", po::value<std::string>(&(opts().mesa_filename))->default_value(""), "stellar profile filename (MESA/Kepler text profile)")         //
+	("interp_points", po::value<integer>(&(opts().interp_points))->default_value(1), "number of interpolation points from the 1d model")      //
 	("stop_time", po::value<real>(&(opts().stop_time))->default_value(std::numeric_limits<real>::max()), "time to end simulation") //
 	("stop_step", po::value<integer>(&(opts().stop_step))->default_value(std::numeric_limits<integer>::max() - 1), "number of timesteps to run")          //
 	("min_level", po::value<integer>(&(opts().min_level))->default_value(1), "minimum number of refinement levels")         //
@@ -181,6 +191,20 @@ bool options::process_options(int argc, char *argv[]) {
 	("atomic_number", po::value<std::vector<real>>(&(opts().atomic_number))->multitoken(), "atomic numbers") //
 	("X", po::value<std::vector<real>>(&(opts().X))->multitoken(), "X - hydrogen mass fraction") //
 	("Z", po::value<std::vector<real>>(&(opts().Z))->multitoken(), "Z - metallicity") //
+	("particle_x", po::value<std::vector<real>>(&(opts().Part_X))->multitoken(), "particles x-positions") //
+	("particle_y", po::value<std::vector<real>>(&(opts().Part_Y))->multitoken(), "particles y-positions") //
+	("particle_z", po::value<std::vector<real>>(&(opts().Part_Z))->multitoken(), "particles z-positions") //
+	("particle_vx", po::value<std::vector<real>>(&(opts().Part_VX))->multitoken(), "particle x-velocity") //
+	("particle_vy", po::value<std::vector<real>>(&(opts().Part_VY))->multitoken(), "particle y-velocity") //
+	("particle_vz", po::value<std::vector<real>>(&(opts().Part_VZ))->multitoken(), "particle z-velocity") //
+	("particle_mass", po::value<std::vector<real>>(&(opts().Part_M))->multitoken(), "particles masses") //
+	("particle_type", po::value<std::vector<real>>(&(opts().Part_T))->multitoken(), "particles types") //
+	("particles_self_interact", po::value<bool>(&(opts().part_self_interact))->default_value(false), "allow inter-cell cell-particle and particle-particle interactions") //
+	("particles", po::value<bool>(&(opts().particles))->default_value(false), "particles on/off") //
+	("particles_smoothing", po::value<particles_smoothing_type>(&(opts().p_smooth))->default_value(EXACT), "EXACT (no smoothing; default), RUFFERT, MONAGHAN, or MONAGHAN_MULTI")   //
+	("particles_smoothing_length", po::value<real>(&(opts().p_smooth_l))->default_value(0.0), "particles smoothing length")   //
+	("particles_smoothing_multi_f", po::value<real>(&(opts().p_smooth_multi_f))->default_value(1.0), "multiplier of the smoothing length used by MONAGHAN_MULTI")   //
+	("particles_evolution_type", po::value<particles_evol_type>(&(opts().p_evol))->default_value(RUTH), "RUTH (Ruth 1983 third-order symplectic; default) or RK3")   //
 	("code_to_g", po::value<real>(&(opts().code_to_g))->default_value(1), "code units to grams") //
 	("code_to_cm", po::value<real>(&(opts().code_to_cm))->default_value(1), "code units to centimeters") //
 	("code_to_s", po::value<real>(&(opts().code_to_s))->default_value(1), "code units to seconds") //
@@ -241,6 +265,15 @@ bool options::process_options(int argc, char *argv[]) {
 			"the angular-momentum hydro correction has been removed." << std::endl;
 		opts().correct_am_hydro = false;
 	}
+	{
+		size_t const n_part = opts().Part_M.size();
+		if (n_part != opts().Part_X.size() || n_part != opts().Part_Y.size() || n_part != opts().Part_Z.size()
+				|| n_part != opts().Part_VX.size() || n_part != opts().Part_VY.size() || n_part != opts().Part_VZ.size()) {
+			std::cerr << "Number of particles is inconsistent. Please provide the same number of particle masses, "
+					"positions and velocities" << std::endl;
+			abort();
+		}
+	}
   opts().detected_intel_compiler = false;
 
 #ifdef __VERSION__
@@ -273,6 +306,23 @@ bool options::process_options(int argc, char *argv[]) {
 			std::cout << std::to_string(r) << ',';
 		}
 		std::cout << '\n';
+		{
+			auto const show_list = [](char const *name, std::vector<real> const &values) {
+				std::cout << name << '=';
+				for (auto const r : values) {
+					std::cout << std::to_string(r) << ',';
+				}
+				std::cout << '\n';
+			};
+			show_list("particle_x", Part_X);
+			show_list("particle_y", Part_Y);
+			show_list("particle_z", Part_Z);
+			show_list("particle_vx", Part_VX);
+			show_list("particle_vy", Part_VY);
+			show_list("particle_vz", Part_VZ);
+			show_list("particle_mass", Part_M);
+			show_list("particle_type", Part_T);
+		}
 		const auto num_loc = hpx::find_all_localities().size();
 		if (silo_num_groups > num_loc) {
 			printf("Number of SILO file groups cannot be greater than number of localities. Setting silo_num_groupds to %li\n", num_loc);
@@ -320,6 +370,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(rad_implicit);
 		SHOW(radiation);
 		SHOW(refinement_floor);
+		SHOW(refinement_floor_donor);
 		SHOW(reflect_bc);
 		SHOW(restart_filename);
 		SHOW(rotating_star_amr);
