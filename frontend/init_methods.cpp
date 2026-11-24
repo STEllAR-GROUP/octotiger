@@ -62,6 +62,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/grid_fmm.hpp"
 #include "octotiger/grid_scf.hpp"
+#include "octotiger/mesa/mesa.hpp"
 #include "octotiger/node_client.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
@@ -435,7 +436,11 @@ void init_problem(void) {
             initialize_wd_star();
         }
         set_problem(star);
-        set_refine_test(refine_test_moving_star);
+        if ((opts().p_smooth == MONAGHAN) || (opts().p_smooth == MONAGHAN_MULTI)) {
+            set_refine_test(mesa_refine_test);
+        } else {
+            set_refine_test(refine_test_moving_star);
+        }
     } else if (opts().problem == ROTATING_STAR) {
         grid::set_fgamma(5.0 / 3.0);
         set_problem(rotating_star);
@@ -448,7 +453,15 @@ void init_problem(void) {
         }
         //		grid::set_analytic_func(moving_star_analytic);
         set_problem(moving_star);
-        set_refine_test(refine_test_moving_star);
+        if ((opts().p_smooth == MONAGHAN) || (opts().p_smooth == MONAGHAN_MULTI)) {
+            set_refine_test(mesa_refine_test);
+        } else {
+            set_refine_test(refine_test_moving_star);
+        }
+    } else if (opts().problem == MESA_STAR) {
+        grid::set_fgamma(5.0 / 3.0);
+        set_problem(mesa_star);
+        set_refine_test(mesa_refine_test);
     } else if (opts().problem == ADVECTION) {
         grid::set_fgamma(5.0 / 3.0);
         set_analytic(advection_test_analytic);
@@ -473,6 +486,12 @@ void init_problem(void) {
         set_refine_test(refine_test_center);
         set_problem(init_func_type(
             [](real x, real y, real z, real dx) { return solid_sphere(x, y, z, dx, opts().solid_sphere_radius); }));
+    } else if (opts().problem == DOUBLE_SOLID_SPHERE) {
+        set_analytic(
+            [](real x, real y, real z, real dx) { return double_solid_sphere(x, y, z, dx); });
+        set_refine_test(refine_test_sphere_center);
+        set_problem(init_func_type(
+            [](real x, real y, real z, real dx) { return double_solid_sphere(x, y, z, dx); }));
     } else {
         std::cerr << "Error: No problem specified\n";
         std::terminate();
