@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdlib>
 #include <ctime>
-#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
@@ -58,13 +57,6 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     }
 
     const auto name = phys::get_test_type_string(problem);
-    if (!create && !compare) {
-        for (char field_name : {'U', 'Q', 'F'}) {
-            for (int step : {1, -1}) {
-                compare |= std::filesystem::exists(unitiger_io::reference_filename(name, field_name, step));
-            }
-        }
-    }
     auto reference = [&](int step, const hydro::recon_type<D>& Q) {
         if (create) {
             computer.outputU(U, step, name);
@@ -142,17 +134,21 @@ int main(int argc, char* argv[]) {
         namespace po = boost::program_options;
         std::string problem;
         double stop_time;
-        po::options_description options("Unitiger single-grid hydrodynamics");
+        po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");
+        po::positional_options_description positional;
+        positional.add("problem", 1);
         po::variables_map args;
-        po::store(po::parse_command_line(argc, argv, options), args);
+        po::store(po::command_line_parser(argc, argv).options(options).positional(positional)
+            .style(po::command_line_style::default_style & ~po::command_line_style::allow_guessing)
+            .run(), args);
         if (args.count("help")) {
-            std::cout << options << '\n';
+            std::cout << "Usage: unitiger [PROBLEM] [options]\n\n" << options << '\n';
             return EXIT_SUCCESS;
         }
         po::notify(args);
@@ -173,7 +169,7 @@ int main(int argc, char* argv[]) {
             else if (problem == "contact") test = phys::CONTACT;
             else if (problem == "kh") test = phys::KH;
             else if (problem == "blast") test = phys::BLAST;
-            else throw std::invalid_argument("Unknown Unitiger problem: " + problem);
+            else throw std::invalid_argument("Unknown Unitiger problem: " + problem + " (see --help for supported names)");
             run_test<2, 64>(test, stop_time, create, compare);
         }
     } catch (const std::exception& e) {
