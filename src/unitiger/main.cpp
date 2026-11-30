@@ -18,6 +18,7 @@
 
 #include "octotiger/debug.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
+#include "octotiger/unitiger/mms_study.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
@@ -138,6 +139,7 @@ int main(int argc, char* argv[]) {
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
+            ("mms", "Measure manufactured-solution convergence on 8, 16, 32 and 64 cubed grids (also: unitiger mms)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");
@@ -158,6 +160,16 @@ int main(int argc, char* argv[]) {
         const bool create = args.count("create"), compare = args.count("compare");
         if (create && compare) {
             throw std::invalid_argument("Choose one of --create and --compare");
+        }
+        if (args.count("mms") || problem == "mms") {
+            if (!args["problem"].defaulted() && problem != "mms") {
+                throw std::invalid_argument("--mms cannot be combined with another problem");
+            }
+            if (create || compare || !args["stop-time"].defaulted()) {
+                throw std::invalid_argument("MMS sets its final time from 48 coarse steps and uses its own analytic reference");
+            }
+            unitiger_mms::run_study();
+            return EXIT_SUCCESS;
         }
         std::srand(123);
         if (problem == "sod") {

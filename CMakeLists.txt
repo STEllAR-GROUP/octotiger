@@ -136,6 +136,7 @@ unset(OCTOTIGER_CXX_DRIVER)
 find_package(HPX REQUIRED NO_CMAKE_PACKAGE_REGISTRY 1.8.1)
 find_package(CPPuddle REQUIRED)
 find_package(Silo REQUIRED)
+find_package(FFTW3 REQUIRED)
 find_package(Boost COMPONENTS filesystem program_options REQUIRED)
 add_library(octotiger_stacktrace STATIC src/stack_trace.cpp)
 target_include_directories(octotiger_stacktrace PUBLIC "${PROJECT_SOURCE_DIR}")
@@ -671,9 +672,12 @@ endif()
 add_hpx_executable(
   unitiger
   DEPENDENCIES
-    Silo::silo hydrolib octolib Boost::program_options
+    Silo::silo hydrolib octolib Boost::program_options FFTW3::fftw3
   SOURCES
     src/unitiger/main.cpp
+    src/unitiger/mms_profile.cpp
+    src/unitiger/mms_solver.cpp
+    src/unitiger/mms_study.cpp
   HEADERS
     ${hydro_header_files}
 )
@@ -1083,6 +1087,18 @@ if(OCTOTIGER_WITH_DOCU)
 endif()
 
 find_package(Git)
+# Capture exactly the sources in this Unitiger binary, including commits made
+# since configuration. The header changes only when the revision changes.
+add_custom_target(unitiger_revision
+  COMMAND "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DOUTPUT=${PROJECT_BINARY_DIR}/unitiger_revision.hpp"
+    -P "${PROJECT_SOURCE_DIR}/cmake/UnitigerRevision.cmake"
+  BYPRODUCTS "${PROJECT_BINARY_DIR}/unitiger_revision.hpp"
+  VERBATIM)
+add_dependencies(unitiger unitiger_revision)
+target_include_directories(unitiger PRIVATE "${PROJECT_BINARY_DIR}")
+
 if(GIT_FOUND)
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" "log" "--pretty=%H" "-1"

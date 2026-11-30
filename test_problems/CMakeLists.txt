@@ -6,6 +6,13 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 
+add_executable(unitiger_mms_profile_test
+    unitiger_mms.cpp ${PROJECT_SOURCE_DIR}/src/unitiger/mms_profile.cpp)
+target_include_directories(unitiger_mms_profile_test PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(unitiger_mms_profile_test PRIVATE FFTW3::fftw3)
+add_test(NAME tests.unitiger.mms_profile COMMAND unitiger_mms_profile_test)
+set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     set(unitiger_problems kepler sod contact kh)

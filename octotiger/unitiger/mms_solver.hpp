@@ -1,0 +1,30 @@
+// Copyright (c) 2026 AUTHORS
+// Distributed under the Boost Software License, Version 1.0.
+
+#pragma once
+
+#include <array>
+
+namespace unitiger_mms {
+
+struct error_norms {
+    double l1, l2, relative_l1, relative_l2;
+};
+
+struct grid_result {
+    int n, steps;
+    double final_time;
+    // Single-thread wall time for time stepping, including forcing and ghost fills.
+    double seconds;
+    // Subtotal for PPM reconstruction and the HLL flux computation.
+    double hydro_seconds;
+    // Density, momentum x/y/z, momentum vector, and total gas energy. L1 and L2
+    // are volume integrals (L2 takes the square root); relative norms divide by
+    // the corresponding exact norm. Vector norms use the pointwise Euclidean norm.
+    std::array<error_norms, 6> errors;
+};
+
+// The 8^3 run takes 48 untrimmed CFL steps. Pass its final_time to finer grids.
+grid_result run_grid(int n, double final_time = 0.0);
+
+} // namespace unitiger_mms

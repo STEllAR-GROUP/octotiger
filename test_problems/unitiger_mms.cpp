@@ -1,0 +1,145 @@
+// Copyright (c) 2026 AUTHORS
+// Distributed under the Boost Software License, Version 1.0.
+
+#include "octotiger/unitiger/mms_profile.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+
+namespace {
+
+constexpr int fields = 15;
+constexpr double time0 = 0.173;
+using state = std::array<double, fields>;
+
+std::unique_ptr<double[]> buffer(int size) {
+    std::unique_ptr<double[]> data(new double[size]);
+#ifndef NDEBUG
+    std::fill_n(data.get(), size, std::numeric_limits<double>::signaling_NaN());
+#endif
+    return data;
+}
+
+// A coarse cell average must equal the mean over its eight fine children,
+// for both the manufactured state and the volume-integrated forcing.
+void check_restriction() {
+    constexpr int n = 8, m = 2*n;
+    unitiger_mms::profile coarse(n), fine(m);
+    auto a = buffer(n*n*n), b = buffer(m*m*m);
+    for (auto evaluate : {&unitiger_mms::profile::state, &unitiger_mms::profile::source}) {
+        for (int f = 0; f < fields; ++f) {
+            (coarse.*evaluate)(time0, f, a.get());
+            (fine.*evaluate)(time0 + 1.0, f, b.get()); // one full time period
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) {
+                    for (int k = 0; k < n; ++k) {
+                        double sum = 0;
+                        for (int di = 0; di < 2; ++di)
+                            for (int dj = 0; dj < 2; ++dj)
+                                for (int dk = 0; dk < 2; ++dk)
+                                    sum += b[((2*i+di)*m + 2*j+dj)*m + 2*k+dk];
+                        const double coarse_value = a[(i*n+j)*n+k];
+                        if (!(std::abs(coarse_value - sum/8) < 1e-11)) {
+                            throw std::runtime_error("Inconsistent cell average or time periodicity");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Independent Euler flux in direction d, including the passive fields and
+// pressure torque in the angular-momentum flux. Use the local cell-average
+// state as a point value; the resulting truncation error vanishes with dx.
+double flux(const state& u, int d, int f, const std::array<double, 3>& x) {
+    const double velocity = u[4+d]/u[0];
+    double value = u[f]*velocity;
+    const double kinetic = (u[4]*u[4] + u[5]*u[5] + u[6]*u[6]) / (2*u[0]);
+    const double pressure = 0.4 * (u[1] - kinetic);
+    if (f == 1) value += velocity*pressure;
+    if (f == 4+d) value += pressure;
+    if (f >= 7 && f < 10) {
+        const int axis = f-7, j = (axis+1)%3, k = (axis+2)%3;
+        if (d == k) value += x[j]*pressure;
+        if (d == j) value -= x[k]*pressure;
+    }
+    return value;
+}
+
+std::array<double, fields> residual(int n) {
+    const int count = n*n*n;
+    unitiger_mms::profile manufactured(n);
+    std::unique_ptr<state[]> u(new state[count]);
+#ifndef NDEBUG
+    for (int i = 0; i < count; ++i) u[i].fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    auto a = buffer(count), b = buffer(count), source = buffer(count);
+    for (int f = 0; f < fields; ++f) {
+        manufactured.state(time0, f, a.get());
+        for (int i = 0; i < count; ++i) u[i][f] = a[i];
+    }
+    for (int i = 0; i < count; ++i) {
+        const auto& cell = u[i];
+        const double internal = cell[1] - (cell[4]*cell[4] + cell[5]*cell[5] + cell[6]*cell[6]) / (2*cell[0]);
+        if (!(cell[0] > 0 && internal > 0 && cell[2] > 0))
+            throw std::runtime_error("Nonphysical manufactured thermodynamic state");
+        double density = 0;
+        for (int f = 10; f < fields; ++f) {
+            if (!(cell[f] > 0)) throw std::runtime_error("Nonpositive species density");
+            density += cell[f];
+        }
+        if (!(std::abs(density - cell[0]) < 1e-12))
+            throw std::runtime_error("Species densities do not sum to density");
+    }
+    std::array<double, fields> rms;
+    constexpr double dt = 1e-5;
+    for (int f = 0; f < fields; ++f) {
+        manufactured.state(time0-dt, f, a.get());
+        manufactured.state(time0+dt, f, b.get());
+        manufactured.source(time0, f, source.get());
+        double error = 0, scale = 0;
+        for (int i = 0; i < n; ++i) {
+            for (int j = 0; j < n; ++j) {
+                for (int k = 0; k < n; ++k) {
+                    const int cell = (i*n+j)*n+k;
+                    const std::array<int,3> ijk{i,j,k};
+                    const std::array<double,3> x{(i+.5)/n-.5,(j+.5)/n-.5,(k+.5)/n-.5};
+                    const double ut = (b[cell]-a[cell]) / (2*dt);
+                    double divergence = 0;
+                    for (int d = 0; d < 3; ++d) {
+                        auto shifted_flux = [&](int offset) {
+                            auto p = ijk;
+                            p[d] = (p[d]+n+offset)%n;
+                            // The pressure-torque lever arm is transverse to d.
+                            return flux(u[(p[0]*n+p[1])*n+p[2]], d, f, x);
+                        };
+                        divergence += (n/12.0)*(8*(shifted_flux(1)-shifted_flux(-1))
+                            - (shifted_flux(2)-shifted_flux(-2)));
+                    }
+                    const double diff = ut + divergence - source[cell];
+                    error += diff*diff;
+                    scale += source[cell]*source[cell] + ut*ut + divergence*divergence;
+                }
+            }
+        }
+        rms[f] = std::sqrt(error/scale);
+    }
+    return rms;
+}
+
+} // namespace
+
+int main() {
+    check_restriction();
+    auto coarse = residual(16), fine = residual(32);
+    for (int f = 0; f < fields; ++f) {
+        std::printf("Field %2d relative equation residual: %.3e -> %.3e\n", f, coarse[f], fine[f]);
+        if (!(fine[f] < 1e-3 && fine[f] < 0.5*coarse[f] + 1e-8)) return 1;
+    }
+}
