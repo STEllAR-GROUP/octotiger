@@ -168,15 +168,20 @@ HPX_PLAIN_ACTION(load_open, load_open_action);
 
 node_server::node_server(const node_location &loc) :
 		my_location(loc) {
-	const auto &localities = opts().all_localities;
 	initialize(0.0, 0.0);
 	step_num = gcycle = hcycle = rcycle = pcycle = 0;
+	reconstruct_tree();
+}
 
+void node_server::reconstruct_tree() {
+	auto const &loc = my_location;
+	auto const &localities = opts().all_localities;
 	auto iter = node_dir_.find(loc.to_id());
 	assert(iter != node_dir_.end());
 
 	if (!iter->second.load) {
 //		printf("Creating %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
+		is_refined = true;
 		std::atomic<int> nc(0);
 		std::vector<hpx::future<void>> futs;
 		for (int ci = 0; ci < NCHILD; ci++) {
@@ -184,7 +189,6 @@ node_server::node_server(const node_location &loc) :
 				auto cloc = loc.get_child(ci);
 				auto iter = node_dir_.find(cloc.to_id());
 				if (iter != node_dir_.end()) {
-					is_refined = true;
 					children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
 					nc++;
 				}
@@ -393,22 +397,6 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 
 	const auto tstop = time(NULL);
 	printf( "Read took %li seconds\n", tstop - tstart);
-}
-
-void node_server::reconstruct_tree() {
-	std::vector<hpx::future<void>> futs;
-	is_refined = true;
-	for (integer ci = 0; ci < NCHILD; ci++) {
-		futs.push_back(hpx::async([this, ci]() {
-			auto cloc = my_location.get_child(ci);
-			auto iter = node_dir_.find(cloc.to_id());
-			children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-		})
-		);
-	}
-	hpx::when_all(futs).get();
-	current_time = silo_output_time();
-	rotational_time = silo_output_rotation_time();
 }
 
 silo_var_t::silo_var_t(const std::string &name, std::size_t nx) :
