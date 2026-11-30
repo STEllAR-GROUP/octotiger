@@ -1,16 +1,17 @@
 #pragma once
 
 
+#include "octotiger/config/export_definitions.hpp"
 #include "octotiger/stellar_eos/stellar_eos.hpp"
 
-class helm_eos: public stellar_eos {
+class OCTOTIGER_EXPORT helm_eos: public stellar_eos {
 private:
 
 	typedef struct {
 		double p, e, cs, cv, abar, zbar, rho, T, s;
 	} eos_t;
 
-	double erg_to_code, dyne_to_code;
+	double erg_to_code = 1.0, dyne_to_code = 1.0;
 
 	static constexpr int IMAX = 1081;
 	static constexpr int JMAX = 401;
@@ -23,7 +24,7 @@ private:
 	static constexpr double dstp = (dhi - dlo) / double(IMAX - 1);
 	static constexpr double dstpi = 1.0 / dstp;
 
-	std::array<double, IMAX> d, dd_sav, dd2_sav, ddi_sav, dd2i_sav, dd3i_sav;
+	std::array<double, IMAX> d, dd_sav, dd2_sav, ddi_sav;
 	std::array<double, JMAX> t, dt_sav, dt2_sav, dti_sav, dt2i_sav, dt3i_sav;
 	std::array<std::array<double, JMAX>, IMAX> f, fd, ft, fdd, ftt, fdt, fddt, fdtt, fddtt;
 
@@ -32,7 +33,6 @@ private:
 	void read_helm_table();
 
 	void eos_to_code(eos_t *eos);
-	void eos_from_code(eos_t *eos);
 
 public:
 	helm_eos();

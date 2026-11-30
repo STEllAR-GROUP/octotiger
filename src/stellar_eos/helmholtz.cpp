@@ -1,8 +1,13 @@
-#include "octotiger/stellar_eos/helmholtz_eos.hpp"
-
 #include <algorithm>
-#include <cstdio>
+#include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <stdexcept>
+
+#include "octotiger/stellar_eos/helmholtz_eos.hpp"
 
 double helm_eos::pressure_from_energy(double rho, double ene, double abar, double zbar) {
 	eos_t eos;
@@ -37,13 +42,79 @@ double helm_eos::T_from_energy(double rho, double ene, double abar, double zbar)
 	return eos.T;
 }
 
+namespace {
+
+constexpr double kTemperatureFloor = 3000.0;  // Minimum gas temperature in kelvin.
+
+struct PressureDerivativePoint {
+    double value;             // dP_e/dD at fixed T [cm^2/s^2], D = rho * Ye [g/cm^3].
+    double densitySlope;      // d(value)/dD [cm^5/(g s^2)].
+    double temperatureSlope;  // d(value)/dT [cm^2/(s^2 K)].
+    double mixedSlope;        // d^2(value)/(dD dT) [cm^5/(g s^2 K)].
+};
+
+constexpr int kPressureDensities = 541;
+constexpr int kPressureTemperatures = 201;
+constexpr int kPressureStride = 2;  // Free-energy grid intervals per pressure grid interval.
+constexpr PressureDerivativePoint kPressureDerivatives[kPressureTemperatures][kPressureDensities] = {
+#include "helmholtz_pressure_table.inc"
+};
+
+struct CubicHermiteWeights {
+    double left;        // Weight of the value at the lower end of the interval.
+    double right;       // Weight of the value at the upper end of the interval.
+    double leftSlope;   // Weight of the lower-end derivative, in coordinate units.
+    double rightSlope;  // Weight of the upper-end derivative, in coordinate units.
+
+    double interpolate(double v0, double v1, double slope0, double slope1) const {
+        return left * v0 + right * v1 + leftSlope * slope0 + rightSlope * slope1;
+    }
+};
+
+CubicHermiteWeights cubicWeights(double coordinate, double lower, double upper) {
+    double const width = upper - lower;
+    double const x = std::max(0.0, std::min(1.0, (coordinate - lower) / width));
+    double const y = 1.0 - x;
+    return {y * y * (1.0 + 2.0 * x), x * x * (1.0 + 2.0 * y),
+            width * x * y * y, -width * y * x * x};
+}
+
+// Timmes's helmeos interpolates dP_e/dD independently of the free energy to preserve
+// isothermal compressibility when pairs dominate. See Timmes & Swesty (2000), ApJS 126, 501.
+template<size_t DensityNodes, size_t TemperatureNodes>
+double electronPressureDerivative(double electronDensity, double temperature, int densityCell,
+        int temperatureCell, std::array<double, DensityNodes> const &densityGrid,
+        std::array<double, TemperatureNodes> const &temperatureGrid) {
+    static_assert(DensityNodes == kPressureStride * (kPressureDensities - 1) + 1,
+            "free energy and pressure grids must have coincident density nodes");
+    static_assert(TemperatureNodes == kPressureStride * (kPressureTemperatures - 1) + 1,
+            "free energy and pressure grids must have coincident temperature nodes");
+    int const i = densityCell / kPressureStride;
+    int const j = temperatureCell / kPressureStride;
+    auto const d = cubicWeights(electronDensity, densityGrid[kPressureStride * i],
+            densityGrid[kPressureStride * (i + 1)]);
+    auto const t = cubicWeights(temperature, temperatureGrid[kPressureStride * j],
+            temperatureGrid[kPressureStride * (j + 1)]);
+    auto const &p00 = kPressureDerivatives[j][i];
+    auto const &p10 = kPressureDerivatives[j][i + 1];
+    auto const &p01 = kPressureDerivatives[j + 1][i];
+    auto const &p11 = kPressureDerivatives[j + 1][i + 1];
+    return t.interpolate(
+            d.interpolate(p00.value, p10.value, p00.densitySlope, p10.densitySlope),
+            d.interpolate(p01.value, p11.value, p01.densitySlope, p11.densitySlope),
+            d.interpolate(p00.temperatureSlope, p10.temperatureSlope, p00.mixedSlope, p10.mixedSlope),
+            d.interpolate(p01.temperatureSlope, p11.temperatureSlope, p01.mixedSlope, p11.mixedSlope));
+}
+
+}  // namespace
+
 helm_eos::helm_eos() {
 	read_helm_table();
 }
 
 void helm_eos::read_helm_table() {
 	int i, j;
-	double tsav, dsav, dth, dt2, dti, dt2i, dt3i, dd, dd2, ddi, dd2i, dd3i;
+	double tsav, dsav, dth, dt2, dti, dt2i, dt3i, dd, dd2, ddi;
 	FILE *fp;
 	fp = fopen("helmholtz.table.dat", "rt");
 	if (fp == NULL) {
@@ -84,13 +155,9 @@ void helm_eos::read_helm_table() {
 		dd = d[i + 1] - d[i];
 		dd2 = dd * dd;
 		ddi = 1.0 / dd;
-		dd2i = 1.0 / dd2;
-		dd3i = dd2i * ddi;
 		dd_sav[i] = dd;
 		dd2_sav[i] = dd2;
 		ddi_sav[i] = ddi;
-		dd2i_sav[i] = dd2i;
-		dd3i_sav[i] = dd3i;
 	}
 }
 
@@ -107,16 +174,6 @@ void helm_eos::eos_to_code(eos_t *eos) {
 	eos->e /= erg_to_code / g_to_code;
 	eos->cs /= cm_to_code / s_to_code;
 	eos->cv /= erg_to_code / g_to_code;
-	eos->rho /= g_to_code / pow(cm_to_code, 3);
-}
-
-void helm_eos::eos_from_code(eos_t *eos) {
-
-	eos->p *= dyne_to_code / pow(cm_to_code, 2);
-	eos->e *= erg_to_code / g_to_code;
-	eos->cs *= cm_to_code / s_to_code;
-	eos->cv *= erg_to_code / g_to_code;
-	eos->rho *= g_to_code / pow(cm_to_code, 3);
 }
 
 void helm_eos::helmholtz_eos(eos_t *eos) {
@@ -176,10 +233,8 @@ void helm_eos::helmholtz_eos(eos_t *eos) {
 				+ fi[31] * w1md * w2mt + fi[32] * w2d * w2t + fi[33] * w2md * w2t + fi[34] * w2d * w2mt + fi[35] * w2md * w2mt;
 	};
 
-	eos_from_code(eos);
-
-	const auto &den = eos->rho;
-	const auto temp = std::max(eos->T, 3e3);
+	double const den = eos->rho * (g_to_code / pow(cm_to_code, 3));
+	auto const temp = std::max(eos->T, kTemperatureFloor);
 	const auto &abar = eos->abar;
 	const auto &zbar = eos->zbar;
 
@@ -281,24 +336,16 @@ void helm_eos::helmholtz_eos(eos_t *eos) {
 	const auto dsi0md = -dpsi0(mxd) * ddi_sav[iat];
 	const auto dsi1md = dpsi1(mxd);
 	const auto dsi2md = -dpsi2(mxd) * dd_sav[iat];
-	const auto ddsi0d = ddpsi0(xd) * dd2i_sav[iat];
-	const auto ddsi1d = ddpsi1(xd) * ddi_sav[iat];
-	const auto ddsi2d = ddpsi2(xd);
-	const auto ddsi0md = ddpsi0(mxd) * dd2i_sav[iat];
-	const auto ddsi1md = -ddpsi1(mxd) * ddi_sav[iat];
-	const auto ddsi2md = ddpsi2(mxd);
 
 	const auto df_d = h5(si0t, si1t, si2t, si0mt, si1mt, si2mt, dsi0d, dsi1d, dsi2d, dsi0md, dsi1md, dsi2md);
-	const auto df_dd = h5(si0t, si1t, si2t, si0mt, si1mt, si2mt, ddsi0d, ddsi1d, ddsi2d, ddsi0md, ddsi1md, ddsi2md);
 	const auto df_dt = h5(dsi0t, dsi1t, dsi2t, dsi0mt, dsi1mt, dsi2mt, dsi0d, dsi1d, dsi2d, dsi0md, dsi1md, dsi2md);
 	auto x = din * din;
 	const auto pele = x * df_d;
-	const auto dpepdd = ye * (x * df_dd + 2.0 * din * df_d);
+	auto const dpepdd = std::max(ye * electronPressureDerivative(din, temp, iat, jat, d, t), 1.0e-30);
 	const auto dpepdt = x * df_dt;
 	const auto free = h5(si0t, si1t, si2t, si0mt, si1mt, si2mt, si0d, si1d, si2d, si0md, si1md, si2md);
 	const auto df_t = h5(dsi0t, dsi1t, dsi2t, dsi0mt, dsi1mt, dsi2mt, si0d, si1d, si2d, si0md, si1md, si2md);
 	const auto df_tt = h5(ddsi0t, ddsi1t, ddsi2t, ddsi0mt, ddsi1mt, ddsi2mt, si0d, si1d, si2d, si0md, si1md, si2md);
-	x = ye * ye;
 	const auto sele = -df_t * ye;
 	const auto dsepdt = -df_tt * ye;
 	const auto eele = ye * free + temp * sele;
@@ -308,7 +355,8 @@ void helm_eos::helmholtz_eos(eos_t *eos) {
 	eos->cv = deiondt + deepdt;
 	const auto dpgasdd = dpiondd + dpepdd;
 	const auto dpgasdt = dpiondt + dpepdt;
-	x = (eos->p * deni * deni) * (dpgasdt / eos->cv) + dpgasdd;
+	double const pressureSlopePerDensity = dpgasdt * deni;
+	x = dpgasdd + temp * pressureSlopePerDensity * pressureSlopePerDensity / eos->cv;
 	if (x < 0.0) {
 		eos->cs = 0.0;
 	} else {
@@ -319,49 +367,56 @@ void helm_eos::helmholtz_eos(eos_t *eos) {
 }
 
 void helm_eos::compute_T(eos_t *eos) {
-
-	const double table_tmin = 3000;
-	const double e0 = eos->e;
-	eos->T = table_tmin;
-	int iters = 0;
+	double const target = eos->e;
+	double lower = kTemperatureFloor;
+	double upper = t.back();
+	eos->T = lower;
 	helmholtz_eos(eos);
-	iters++;
-	double ed = eos->e * eos->rho;
-	double pd = eos->p;
-	double cs = eos->cs;
-	const auto c0 = amu / kb;
-	eos->T = (2.0 / 3.0) * (e0 - ed / eos->rho) * eos->abar / (eos->zbar + 1) * c0 + table_tmin;
-	double tmin = table_tmin;
-	double tmax = 1e+15;
-	if (eos->T <= table_tmin) {
-		eos->p = pd;
-		eos->cs = cs;
-	} else {
-		double f;
-		do {
-			helmholtz_eos(eos);
-			f = eos->e - e0;
-			if (f < 0) {
-				tmin = eos->T;
-			} else {
-				tmax = eos->T;
-			}
-			auto dT = -f / eos->cv;
-			if (iters > 90) {
-				printf("%i %e %e %e %e %e\n", iters, f / e0, eos->T, eos->cv, eos->rho, dT);
-			}
-			double oldT = eos->T;
-			double newT = eos->T + dT;
-			constexpr auto a = 0.9;
-			newT = std::min(newT, (1 - a) * oldT + a * tmax);
-			newT = std::max(newT, (1 - a) * oldT + a * tmin);
-			eos->T = newT;
-			iters++;
-			if (iters > 1000) {
-				printf("Helmholtz solver failed to converge\n");
-				abort();
-			}
-		} while (std::abs(f / e0) >= 1.0e-6);
+	if (target <= eos->e) {
+		return;
 	}
+
+	double const guess = lower + (2.0 / 3.0) * (target - eos->e) * (amu / kb)
+		* eos->abar / (eos->zbar + 1.0);
+	eos->T = std::min(guess, upper);
+	double lastStep = upper - lower;
+	for (int iteration = 0; iteration < 160; ++iteration) {
+		helmholtz_eos(eos);
+		double const residual = eos->e - target;
+		constexpr double relativeTolerance = 1.0e-9;
+		double const tolerance = relativeTolerance * eos->T;
+		if (residual < 0.0 && upper == t.back() && upper - eos->T <= tolerance) {
+			if (eos->T < upper) {
+				eos->T = upper;
+				continue;
+			}
+			if (target <= eos->e * (1.0 + 2.0 * std::numeric_limits<double>::epsilon())) {
+				return;
+			}
+			throw std::out_of_range("Helmholtz energy exceeds the upper table boundary");
+		}
+		if (residual == 0.0 || (eos->cv > 0.0 && std::abs(residual) <= eos->cv * tolerance)) {
+			return;
+		}
+		if (residual < 0.0) {
+			lower = eos->T;
+		} else {
+			upper = eos->T;
+		}
+		if (upper - lower <= tolerance) {
+			return;
+		}
+		double next = std::sqrt(lower * upper);
+		if (eos->cv > 0.0) {
+			double const step = residual / eos->cv;
+			double const trial = eos->T - step;
+			if (trial > lower && trial < upper && std::abs(step) < 0.5 * lastStep) {
+				next = trial;
+			}
+		}
+		lastStep = std::abs(next - eos->T);
+		eos->T = next;
+	}
+	throw std::runtime_error("Helmholtz temperature inversion failed to converge");
 }
 
