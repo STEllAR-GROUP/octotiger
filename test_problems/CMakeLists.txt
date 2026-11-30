@@ -8,7 +8,11 @@ add_subdirectory(fmm)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    foreach(problem kepler sod)
+    set(unitiger_problems kepler sod contact kh)
+    if(OCTOTIGER_WITH_BLAST_TEST)
+        list(APPEND unitiger_problems blast)
+    endif()
+    foreach(problem IN LISTS unitiger_problems)
         add_test(NAME "tests.unitiger.${problem}"
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unitiger.py"
                 "$<TARGET_FILE:unitiger>" "${problem}")

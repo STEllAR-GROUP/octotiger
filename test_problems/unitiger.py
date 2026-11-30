@@ -8,15 +8,15 @@ import sys
 import tempfile
 
 
-def run(binary, directory, problem, *args, success=True):
+def run(binary, directory, *args, error=None):
     result = subprocess.run(
-        [binary, "--problem", problem, "--stop-time", "0.001", *args],
+        [binary, *args, "--stop-time", "0.001"],
         cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
-    if success != (result.returncode == 0):
-        raise RuntimeError(f"Unitiger {problem} {args} exited {result.returncode}\n{result.stdout}")
-    if not success and "reference" not in result.stdout.lower():
-        raise RuntimeError(f"Expected a reference diagnostic\n{result.stdout}")
+    if (result.returncode == 0) != (error is None):
+        raise RuntimeError(f"Unitiger {args} exited {result.returncode}\n{result.stdout}")
+    if error is not None and error.lower() not in result.stdout.lower():
+        raise RuntimeError(f"Expected {error!r} in Unitiger diagnostic\n{result.stdout}")
 
 
 def check_evolution(directory, problem):
@@ -40,22 +40,31 @@ def check_evolution(directory, problem):
 def main(binary, problem):
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
-        if problem == "kepler":
+        if problem != "sod":
             run(binary, directory, problem)
-            check_evolution(directory, problem)
+            if problem == "kepler":
+                check_evolution(directory, problem)
+            # A silently ignored positional name used to run Kepler successfully.
+            named = directory / "named"
+            named.mkdir()
+            run(binary, named, "--problem", problem)
+            if (named / "mags.dat").read_bytes() != (directory / "mags.dat").read_bytes():
+                raise RuntimeError(f"Positional {problem} and --problem {problem} fields differ")
             return
 
-        run(binary, directory, problem, "-C")
+        run(binary, directory, "unknown-case", error="unknown-case")
+        run(binary, directory, "--problem", "unknown-case", error="unknown-case")
+        run(binary, directory, "sod", "-C")
         check_evolution(directory, problem)
-        run(binary, directory, problem, "--compare")
-        run(binary, directory, problem)  # Discover existing references.
+        run(binary, directory, "--problem", "sod", "--compare")
         first_state = directory / "SOD_U_test_1.data"
         saved_state = first_state.rename(first_state.with_suffix(".saved"))
-        run(binary, directory, problem, "--compare", success=False)
+        run(binary, directory, "sod", "--compare", error="reference")
         saved_state.rename(first_state)
         with (directory / "SOD_F_test_final.data").open("ab") as reference:
             reference.write(b"x")
-        run(binary, directory, problem, "--compare", success=False)
+        run(binary, directory, "sod")
+        run(binary, directory, "sod", "--compare", error="reference")
 
 
 if __name__ == "__main__":
