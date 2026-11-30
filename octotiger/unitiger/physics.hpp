@@ -12,8 +12,8 @@
 
 template<int NDIM>
 struct physics {
-	static constexpr char const *field_names3[] = { "rho", "egas", "tau", "pot", "sx", "sy", "sz", "zx", "zy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
-	static constexpr char const *field_names2[] = { "rho", "egas", "tau", "pot", "sx", "sy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
+	static constexpr char const *field_names3[] = { "rho", "egas", "tau", "pot", "sx", "sy", "sz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
+	static constexpr char const *field_names2[] = { "rho", "egas", "tau", "pot", "sx", "sy", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
 	static constexpr char const *field_names1[] = { "rho", "egas", "tau", "pot", "sx", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
 	static constexpr int rho_i = 0;
 	static constexpr int egas_i = 1;
@@ -22,12 +22,7 @@ struct physics {
 	static constexpr int sx_i = 4;
 	static constexpr int sy_i = 5;
 	static constexpr int sz_i = 6;
-	static constexpr int lx_i = 4 + NDIM;
-	static constexpr int ly_i = 5 + NDIM;
-	static constexpr int lz_i = 6 + NDIM;
-    // std::pow is not constexpr in device code! Workaround with ternary operator:
-	//static constexpr int spc_i = 4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2));
-    static constexpr int spc_i = 4 + NDIM + (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0));
+	static constexpr int spc_i = 4 + NDIM;
 	static safe_real de_switch_1;
 	static safe_real de_switch_2;
 
@@ -196,8 +191,7 @@ template<int NDIM>
 safe_real physics<NDIM>::de_switch_2 = 1e-1;
 
 template<int NDIM>
-//int physics<NDIM>::nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + physics<NDIM>::n_species_;
-int physics<NDIM>::nf_ = (4 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) )) + physics<NDIM>::n_species_;
+int physics<NDIM>::nf_ = physics<NDIM>::spc_i + physics<NDIM>::n_species_;
 
 template<int NDIM>
 int physics<NDIM>::n_species_ = 5;

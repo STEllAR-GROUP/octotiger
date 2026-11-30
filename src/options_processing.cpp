@@ -216,7 +216,7 @@ bool options::process_options(int argc, char *argv[]) {
         if (opts().problem == MOVING_STAR || opts().problem == ROTATING_STAR) {
                 opts().n_species = std::max(int(2), int(opts().n_species));
 	}
-	n_fields = n_species + 10;
+	n_fields = n_species + spc_i;
 	if (!opts().restart_filename.empty()) {
 		FILE *fp = fopen(opts().restart_filename.c_str(), "rb");
 		if (fp == NULL) {
@@ -237,7 +237,7 @@ bool options::process_options(int argc, char *argv[]) {
 		abort();
 	}
 	if (opts().correct_am_hydro) {
-		std::cerr << "WARNING: correct_am_hydro is obsolete and ignored; "
+		std::cerr << "WARNING: correct_am_hydro is obsolete and has no effect; "
 			"the angular-momentum hydro correction has been removed." << std::endl;
 		opts().correct_am_hydro = false;
 	}
