@@ -22,7 +22,7 @@ constexpr double MARSHAK_OPAC = 1.0e+2;
 
 //#define OCTOTIGER_FLUX_CHECK
 
-constexpr real rho_floor = 1.0e-12;
+constexpr real rho_floor_old = 1.0e-12;
 constexpr int REFINE_BW = 2;
 
 //#define FIND_AXIS_V2
@@ -92,7 +92,7 @@ constexpr real DEFAULT_OMEGA = 0.0;
 
 #include "hydro_defs.hpp"
 
-constexpr integer R_BW = 2;
+constexpr integer R_BW = 3;
 
 constexpr integer HS_NX = (2 * H_BW + INX/2);
 constexpr integer G_NX = INX;

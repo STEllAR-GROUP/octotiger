@@ -40,7 +40,7 @@ int file_copy(const char* fin, const char* fout);
 
 
 template<class... Args>
-int lprintf( const char* log, const char* str, Args&&...args) {
+int lprint( const char* log, const char* str, Args&&...args) {
     // run output on separate thread
     auto f = hpx::threads::run_as_os_thread([&]() -> int
     {

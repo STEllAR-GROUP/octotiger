@@ -147,11 +147,12 @@ struct options {
 		po::store(po::parse_command_line(argc, argv, command_opts), vm);
 		po::notify(vm);
 
-		FILE *fp = fopen(input.c_str(), "rb");
 		if (help) {
 			std::cout << command_opts << "\n";
 			return -1;
-		} else if (fp == NULL) {
+		}
+		FILE *fp = fopen(input.c_str(), "rb");
+		if (fp == NULL) {
 			printf("Unable to open %s\n", input.c_str());
 			return -1;
 		} else {
@@ -171,10 +172,6 @@ int main(int argc, char *argv[]) {
 
 		while (!feof(fp)) {
 			const char* b = fgets(buffer, 100000, fp);
-			if( b == 0) {
-				printf( "UNable to read file\n");
-				abort();
-			}
 			bool done = false;
 			char *ptr = buffer;
 			double t;
@@ -214,6 +211,7 @@ int main(int argc, char *argv[]) {
 		auto Ps = 4.0 * opts.pmax * opts.pmin / (opts.pmax - opts.pmin);
 		printf("sinc period      = %e\n", Pc);
 		printf("Blackmann period = %e\n", Ps);
+		const auto P = 2.0 * M_PI / v1[0][2];
 
 		printf("Window is +/- %.12e orbits\n", Pc / 2.0);
 

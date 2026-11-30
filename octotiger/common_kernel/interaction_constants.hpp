@@ -41,10 +41,11 @@ namespace fmm {
 
     constexpr uint64_t STENCIL_SIZE = 1074; //obsolete
     constexpr uint64_t STENCIL_BLOCKING = 16;
-    constexpr int STENCIL_INX = 2 * STENCIL_WIDTH_HELPER + 1;
+    constexpr int STENCIL_INX = 2 * STENCIL_WIDTH + 1;
     constexpr int STENCIL_MIN = -STENCIL_WIDTH;
     constexpr int STENCIL_MAX = STENCIL_WIDTH;
     constexpr int FULL_STENCIL_SIZE = STENCIL_INX * STENCIL_INX * STENCIL_INX;
+    static_assert(STENCIL_WIDTH < INX, "Chosen subgrid size too small for chosen OCTOTIGER_THETA_MINIMUM");
 
     constexpr uint64_t INNER_CELLS_PADDING_DEPTH = INX;
     constexpr uint64_t PADDING_OFFSET = INNER_CELLS_PADDING_DEPTH - STENCIL_MAX;
@@ -64,6 +65,27 @@ namespace fmm {
     constexpr size_t NUMBER_POT_EXPANSIONS_SMALL = 4 * (INNER_CELLS + SOA_PADDING);
     constexpr size_t NUMBER_ANG_CORRECTIONS = 3 * (INNER_CELLS + SOA_PADDING);
     constexpr size_t NUMBER_FACTORS = 20;
+
+    constexpr int NUMBER_P2P_BLOCKS = STENCIL_MAX - STENCIL_MIN + 1;
+    constexpr int NUMBER_MULTIPOLE_BLOCKS = STENCIL_MAX - STENCIL_MIN + 1;
+    // Number of tasks when using the Kokkos HPX backend for multipoles
+    // Allowed values 1 4 8 64
+    constexpr int NUMBER_MULTIPOLE_TASKS = OCTOTIGER_KOKKOS_MULTIPOLE_TASKS;
+    // constexpr sqrt of NUMBER_MULTIPOLE_TASKS
+    constexpr int NUMBER_MULTIPOLE_TASKS_X = (NUMBER_MULTIPOLE_TASKS == 1) ? 1 : 
+      ((NUMBER_MULTIPOLE_TASKS == 4) ? 2 :
+      ((NUMBER_MULTIPOLE_TASKS == 16) ? 4 : 8));
+    constexpr int NUMBER_MULTIPOLE_TASKS_Y = NUMBER_MULTIPOLE_TASKS_X;
+
+    // Number of tasks when using the Kokkos HPX backend for monopoles
+    // Allowed values 1 4 8 64
+    constexpr int NUMBER_MONOPOLE_TASKS = OCTOTIGER_KOKKOS_MONOPOLE_TASKS;
+    // constexpr sqrt of NUMBER_MONOPOLE_TASKS
+    constexpr int NUMBER_MONOPOLE_TASKS_X = (NUMBER_MONOPOLE_TASKS == 1) ? 1 : 
+      ((NUMBER_MONOPOLE_TASKS == 4) ? 2 :
+      ((NUMBER_MONOPOLE_TASKS == 16) ? 4 : 8));
+    constexpr int NUMBER_MONOPOLE_TASKS_Y = NUMBER_MONOPOLE_TASKS_X;
+
 
     constexpr uint64_t P2P_CHUNKSIZE = 128;
     constexpr uint64_t P2P_CHUNK_STENCIL_SIZE = P2P_CHUNKSIZE + 1;

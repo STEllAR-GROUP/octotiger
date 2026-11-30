@@ -88,4 +88,3 @@ double segretain_eos::T_from_energy(double rho, double e, double abar, double zb
 	e = std::max(e, Edeg);
 	return (fgamma - 1) * (e - Edeg) * abar * amu / (rho * kb * (zbar + 1));
 }
-

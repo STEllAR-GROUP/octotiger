@@ -3,14 +3,20 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include <fenv.h>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <string>
+#include <unordered_map>
+
+#include <hpx/include/runtime.hpp>
+#include <hpx/collectives/broadcast_direct.hpp>
+#include <hpx/synchronization/once.hpp>
+#include <hpx/modules/threading_base.hpp>
+
 #include "octotiger/radiation/rad_grid.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
-#include "octotiger/stellar_eos/ideal_eos.hpp"
-#include "octotiger/stellar_eos/segretain_eos.hpp"
-#include "octotiger/stellar_eos/helmholtz_eos.hpp"
-
-#include <fenv.h>
-
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/grid.hpp"
@@ -19,21 +25,35 @@
 #include "octotiger/problem.hpp"
 #include "octotiger/profiler.hpp"
 #include "octotiger/io/silo.hpp"
+#include "octotiger/stellar_eos/helmholtz_composition.hpp"
+#include "octotiger/stellar_eos/helmholtz_eos.hpp"
 #include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/test_problems/amr/amr.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 #include "octotiger/unitiger/hydro_impl/flux.hpp"
+#include "octotiger/unitiger/hydro_impl/flux_kernel_interface.hpp"
+#include "octotiger/unitiger/hydro_impl/reconstruct_kernel_interface.hpp"
+#include "octotiger/unitiger/hydro_impl/hydro_kernel_interface.hpp"
+//#include "octotiger/unitiger/hydro_impl/hydro_cuda_interface.hpp"
 
-#include <hpx/include/runtime.hpp>
-#include <hpx/collectives/broadcast.hpp>
-#include <hpx/synchronization/once.hpp>
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
 
-#include <array>
-#include <cassert>
-#include <cmath>
-#include <string>
-#include <unordered_map>
+namespace {
+helm_eos::State helmholtzState(std::vector<std::vector<safe_real>> const &u, integer cell,
+        double kinetic, double gamma, double threshold) {
+    double const rho = u[rho_i][cell];
+    double const energy = helmholtz_internal_energy(u[egas_i][cell], kinetic, u[tau_i][cell],
+            gamma, threshold);
+    auto const composition = helmholtz_composition(rho, [&](integer s) { return u[spc_i + s][cell]; });
+    return get_helmholtz_eos().state_from_energy(rho, energy, composition.first, composition.second);
+}
+
+double kineticEnergy(std::vector<std::vector<safe_real>> const &u, integer cell) {
+    double const sx = u[sx_i][cell], sy = u[sy_i][cell], sz = u[sz_i][cell];
+    return (sx * sx + sy * sy + sz * sz) / (2.0 * u[rho_i][cell]);
+}
+}
 
 std::vector<int> grid::field_bw;
 std::vector<int> grid::energy_bw;
@@ -79,7 +99,7 @@ void grid::static_init() {
 	}
 
 	str_to_index_hydro[std::string("egas")] = egas_i;
-	str_to_index_hydro[std::string("ein")] = ein_i;
+	str_to_index_hydro[std::string("tau")] = tau_i;
 	for (integer s = 0; s < opts().n_species; s++) {
 		str_to_index_hydro[std::string("rho_") + std::to_string(s + 1)] = spc_i + s;
 	}
@@ -105,7 +125,7 @@ void grid::static_init() {
 }
 
 std::vector<std::string> grid::get_field_names() {
-	std::vector < std::string > rc = get_hydro_field_names();
+	std::vector<std::string> rc = get_hydro_field_names();
 	if (opts().gravity) {
 		for (auto i : str_to_index_gravity) {
 			rc.push_back(i.first);
@@ -121,14 +141,15 @@ std::vector<std::string> grid::get_field_names() {
 		rc.push_back("locality");
 		rc.push_back("idle_rate");
 	}
-	rc.push_back("T");
-	rc.push_back("P");
-	rc.push_back("cs");
+    if (opts().eos == HELMHOLTZ) {
+        rc.insert(rc.end(), {"T", "P", "cs"});
+    }
+//	rc.push_back("roche_lobe");
 	return rc;
 }
 
 std::vector<std::string> grid::get_hydro_field_names() {
-	std::vector < std::string > rc;
+	std::vector<std::string> rc;
 //	if (opts().hydro) {
 	for (auto i : str_to_index_hydro) {
 		rc.push_back(i.first);
@@ -140,10 +161,9 @@ std::vector<std::string> grid::get_hydro_field_names() {
 void grid::set(const std::string name, real *data, int version) {
 	PROFILE();
 	auto iter = str_to_index_hydro.find(name);
-	real unit = convert_hydro_units(iter->second);
-
 	if (iter != str_to_index_hydro.end()) {
-		int f = iter->second;
+		int const f = iter->second;
+		real unit = convert_hydro_units(f);
 		int jjj = 0;
 
 		/* Correct for bugfix across versions */
@@ -189,8 +209,10 @@ real grid::convert_hydro_units(int i) {
 			val *= g / (s * s * cm);
 		} else if ((i >= lx_i && i <= lz_i)) {
 			val *= g / (s * cm);
-		} else if (i == ein_i) {
-			val *= g / (s * s * cm);
+		} else if (i == tau_i) {
+			if (opts().eos != IPR) { // for IPR eos, tau is actually the temperature
+				val *= POWER(g / (s * s * cm), 1.0 / fgamma);
+			}
 		} else {
 			printf("Asked to convert units for unknown field %i\n", i);
 			abort();
@@ -203,6 +225,7 @@ real grid::convert_gravity_units(int i) {
 	real val = 1.0;
 	const real cm = opts().code_to_cm;
 	const real s = opts().code_to_s;
+	const real g = opts().code_to_g;
 	if (i == phi_i) {
 		val *= cm * cm / s / s;
 	} else {
@@ -213,7 +236,7 @@ real grid::convert_gravity_units(int i) {
 
 std::vector<grid::roche_type> grid::get_roche_lobe() const {
 	int jjj = 0;
-	std::vector < grid::roche_type > this_s(INX * INX * INX);
+	std::vector<grid::roche_type> this_s(INX * INX * INX);
 	for (int i = 0; i < INX; i++) {
 		for (int j = 0; j < INX; j++) {
 			for (int k = 0; k < INX; k++) {
@@ -234,8 +257,12 @@ std::string grid::hydro_units_name(const std::string &nm) {
 		return "g / (cm s)^2 ";
 	} else if (f == egas_i || (f >= lx_i && f <= lz_i)) {
 		return "g / (cm s^2)";
-	} else if (f == ein_i) {
-		return "(g / cm) / s^2";
+	} else if (f == tau_i) {
+		if (opts().eos == IPR) { // for IPR eos, tau is actually the temperature
+			return "cm / cm";
+		} else {
+			return "(g / cm)^(3/5) / s^(6/5)";
+		}
 	}
 	return "<unknown>";
 }
@@ -250,13 +277,12 @@ std::string grid::gravity_units_name(const std::string &nm) {
 }
 
 std::vector<silo_var_t> grid::var_data() const {
-	std::vector < silo_var_t > s;
+	std::vector<silo_var_t> s;
 	real unit;
 //	if (opts().hydro) {
 	const auto &x0 = opts().silo_offset_x;
 	const auto &y0 = opts().silo_offset_y;
 	const auto &z0 = opts().silo_offset_z;
-
 	for (auto l : str_to_index_hydro) {
 		unit = convert_hydro_units(l.second);
 		const int f = l.second;
@@ -270,6 +296,9 @@ std::vector<silo_var_t> grid::var_data() const {
 					const int iii = hindex(k + H_BW - x0, j + H_BW - y0, i + H_BW - z0);
 					this_s(jjj) = U[f][iii] * unit;
 					this_s.set_range(this_s(jjj));
+					if (fabs(this_s(jjj)) > 1e100) {
+						printf("%e\n", this_s(jjj));
+					}
 					jjj++;
 				}
 			}
@@ -339,48 +368,44 @@ std::vector<silo_var_t> grid::var_data() const {
 		}
 	}
 
-	if (opts().eos == HELMHOLTZ) {
-		silo_var_t this_t("T");
-		silo_var_t this_p("P");
-		silo_var_t this_cs("cs");
-		int jjj = 0;
-		for (int i = 0; i < INX; i++) {
-			for (int j = 0; j < INX; j++) {
-				for (int k = 0; k < INX; k++) {
-					const int iii = hindex(k + H_BW - x0, j + H_BW - y0, i + H_BW - z0);
-					double abar = 0.0, zbar = 0.0;
-					for (int s = 0; s < opts().n_species; s++) {
-						abar += U[spc_i + s][iii] / opts().atomic_mass[s];
-						zbar += U[spc_i + s][iii] * opts().atomic_number[s] / opts().atomic_mass[s];
-					}
-					abar = U[rho_i][iii] / abar;
-					zbar *= abar / U[rho_i][iii];
-					const auto ek = (std::pow(U[sx_i][iii], 2) + std::pow(U[sy_i][iii], 2) + std::pow(U[sz_i][iii], 2)) / 2.0
-							* (1.0 / U[rho_i][iii]);
-					auto ein = U[egas_i][iii] - ek;
-					if (ein < de_switch1 * U[egas_i][iii]) {
-						ein = U[ein_i][iii];
-					}
-					const auto T = eos->T_from_energy(U[rho_i][iii], ein, abar, zbar);
-					const auto tmp = eos->pressure_and_soundspeed(U[rho_i][iii], ein, abar, zbar);
-					const real cm = opts().code_to_cm;
-					const real s = opts().code_to_s;
-					const real g = opts().code_to_g;
-					this_t(jjj) = T;
-					this_t.set_range(this_t(jjj));
-					this_p(jjj) = tmp.first * g / s / s / cm;
-					this_p.set_range(this_p(jjj));
-					this_cs(jjj) = tmp.second * cm / s;
-					this_cs.set_range(this_cs(jjj));
-					jjj++;
-				}
-			}
-		}
-		s.push_back(std::move(this_t));
-		s.push_back(std::move(this_p));
-		s.push_back(std::move(this_cs));
-	}
-
+//	{
+//
+//		int jjj = 0;
+//		silo_var_t this_s("roche_lobe");
+//		for (int i = 0; i < INX; i++) {
+//			for (int j = 0; j < INX; j++) {
+//				for (int k = 0; k < INX; k++) {
+//					this_s(jjj) = 	roche_lobe[h0index(i,j,k)];
+//					this_s.set_range(this_s(jjj));
+//					jjj++;
+//				}
+//			}
+//		}
+//		s.push_back(std::move(this_s));
+//	}
+    if (opts().eos == HELMHOLTZ) {
+        silo_var_t temperature("T"), pressure("P"), soundSpeed("cs");
+        double const pressureUnit = opts().code_to_g / (opts().code_to_cm * opts().code_to_s * opts().code_to_s);
+        double const speedUnit = opts().code_to_cm / opts().code_to_s;
+        int output = 0;
+        for (int i = 0; i < INX; ++i) {
+            for (int j = 0; j < INX; ++j) {
+                for (int k = 0; k < INX; ++k, ++output) {
+                    int const cell = hindex(k + H_BW - x0, j + H_BW - y0, i + H_BW - z0);
+                    auto const state = helmholtzState(U, cell, kineticEnergy(U, cell), fgamma, opts().dual_energy_sw1);
+                    temperature(output) = state.temperature;
+                    pressure(output) = state.pressure * pressureUnit;
+                    soundSpeed(output) = state.soundSpeed * speedUnit;
+                    temperature.set_range(temperature(output));
+                    pressure.set_range(pressure(output));
+                    soundSpeed.set_range(soundSpeed(output));
+                }
+            }
+        }
+        s.push_back(std::move(temperature));
+        s.push_back(std::move(pressure));
+        s.push_back(std::move(soundSpeed));
+    }
 	return std::move(s);
 }
 
@@ -408,18 +433,73 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				for (integer l = H_BW; l != H_NX - H_BW; ++l) {
 					const integer iii = hindex(j, k, l);
+					if (std::abs(X[YDIM][iii]) < dx && std::abs(X[ZDIM][iii]) < dx) {
+						rc.xline.push_back(std::make_pair(X[XDIM][iii], std::vector<real>()));
+						for (int fi = 0; fi < opts().n_fields; fi++) {
+							rc.xline.back().second.push_back(U[fi][iii]);
+						}
+						if (opts().radiation) {
+							for (int fi = 0; fi < NRF; fi++) {
+								auto tmp = rad_grid_ptr->get_field(fi, j - H_BW + R_BW, k - H_BW + R_BW, l - H_BW + R_BW);
+								rc.xline.back().second.push_back(tmp);
+								//			PRINT( "!!!!!!!!!!!1\n");
+							}
+						}
+						if (std::abs(X[XDIM][iii]) < dx) {
+							specie_state_t<> species;
+							for( int si = spc_i; si < opts().n_fields; si++) {
+								species[si-spc_i] = U[si][iii];
+							}
+							real mmw;
+							real X;
+							real Z;
+							mean_ion_weight(species, mmw, X, Z);
+							rc.Trad0 = rad_grid_ptr->get_field(0, j-H_BW+R_BW, k-H_BW+R_BW, l-H_BW+R_BW);
+							rc.Trad0 /= 4.0 * physcon().sigma / physcon().c;
+							rc.Trad0 = pow(rc.Trad0, 0.25);
+							if (opts().eos == HELMHOLTZ) {
+								rc.Tgas0 = helmholtzState(U, iii, kineticEnergy(U, iii), fgamma,
+									opts().dual_energy_sw1).temperature;
+							} else {
+								rc.Tgas0 = POWER(U[tau_i][iii], fgamma) / U[rho_i][iii] / physcon().kb
+									* (physcon().mh * mmw) * (fgamma - 1.0);
+							}
+
+						}
+					}
 					const integer iiig = gindex(j - H_BW, k - H_BW, l - H_BW);
 					real ek = ZERO;
 					ek += HALF * pow(U[sx_i][iii], 2) * INVERSE(U[rho_i][iii]);
 					ek += HALF * pow(U[sy_i][iii], 2) * INVERSE(U[rho_i][iii]);
 					ek += HALF * pow(U[sz_i][iii], 2) * INVERSE(U[rho_i][iii]);
 					real ei;
-					ei = U[egas_i][iii] - ek;
-					real et = U[egas_i][iii];
-					if (ei < de_switch2 * et) {
-						ei = U[ein_i][iii];
+					if (opts().eos == WD) {
+						ei = U[egas_i][iii] - ek - ztwd_energy(U[rho_i][iii]);
+					} else {
+						ei = U[egas_i][iii] - ek;
 					}
-					real p = (fgamma - 1.0) * ei;
+					real et = U[egas_i][iii];
+					real p;
+					if (opts().eos == HELMHOLTZ) {
+						p = helmholtzState(U, iii, ek, fgamma, opts().dual_energy_sw2).pressure;
+					} else if (opts().eos == IPR) {
+                                        	ei = std::max(opts().ipr_eint_floor, ei);
+                                                specie_state_t<real> spc;
+                                                real mmw_loc, X_loc, Z_loc;
+                                                for (integer si = 0; si != opts().n_species; ++si) {
+                                                        spc[si] = U[spc_i + si][iii];
+                                                }
+                                                mean_ion_weight(spc, mmw_loc, X_loc, Z_loc);
+                                                p = ipr_pressure(U[tau_i][iii], U[rho_i][iii], mmw_loc);
+					} else {
+						if (ei < de_switch2 * et) {
+							ei = POWER(U[tau_i][iii], fgamma);
+						}
+						p = (fgamma - 1.0) * ei;
+						if (opts().eos == WD) {
+							p += ztwd_pressure(U[rho_i][iii]);
+						}
+					}
 					if (opts().gravity) {
 						rc.virial += (2.0 * ek + 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
 						rc.virial_norm += (2.0 * ek - 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
@@ -472,7 +552,10 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 	};
 
 	constexpr integer spc_ac_i = spc_i;
+	constexpr integer spc_ae_i = spc_i + 1;
 	constexpr integer spc_dc_i = spc_i + 2;
+	constexpr integer spc_de_i = spc_i + 3;
+	constexpr integer spc_vac_i = spc_i + 4;
 
 	const auto in_star = [&](integer j, integer k, integer l) {
 		if (opts().problem != DWD) {
@@ -543,10 +626,12 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 				x = X[XDIM][iii];
 				y = X[YDIM][iii];
 				z = X[ZDIM][iii];
+				const real o2 = diags.omega * diags.omega;
+				const real rhoinv = 1.0 * INVERSE(U[rho_i][iii]);
 				const real vx = U[sx_i][iii] * INVERSE(U[rho_i][iii]);
 				const real vy = U[sy_i][iii] * INVERSE(U[rho_i][iii]);
 				const real vz = U[sz_i][iii] * INVERSE(U[rho_i][iii]);
-				std::array < real, nspec > rho;
+				std::array<real, nspec> rho;
 				integer star;
 				if (diags.stage < 2) {
 					rho = { U[spc_ac_i][iii], U[spc_dc_i][iii] };
@@ -601,10 +686,17 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 						rc.g[i][0] += G[iiig][gx_i] * dV * rho0;
 						rc.g[i][1] += G[iiig][gy_i] * dV * rho0;
 						rc.g[i][2] += G[iiig][gz_i] * dV * rho0;
-						auto eint = U[egas_i][iii] * dV - ekin;
+						safe_real eint;
+						if (opts().eos == WD) {
+							eint = U[egas_i][iii] * dV - ekin - ztwd_energy(rho0) * dV;
+						} else {
+							eint = U[egas_i][iii] * dV - ekin;
+						}
 						const auto epot = 0.5 * U[pot_i][iii] * dV;
-						if (eint < de_switch2 * U[egas_i][iii] * dV) {
-							eint = U[ein_i][iii] * dV;
+						if (opts().eos == IPR) {
+                                                        eint = std::max(opts().ipr_eint_floor * dV, eint);
+                                                } else if (eint < de_switch2 * U[egas_i][iii] * dV) {
+								eint = POWER(U[tau_i][iii], fgamma) * dV;
 						}
 						rc.ekin[i] += ekin;
 						rc.epot[i] += epot;
@@ -620,7 +712,7 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 						if (phi_eff < diags.l1_phi) {
 							rc.roche_vol[i] += dV;
 						}
-						if (U[rho_i][iii] > 10.0 * rho_floor) {
+						if (U[rho_i][iii] > 10.0 * opts().scf_rho_floor) {
 							rc.stellar_vol[i] += dV;
 						}
 						rc.rho_max[i] = std::max(rc.rho_max[i], safe_real(rho0));
@@ -662,12 +754,33 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 					ek += HALF * pow(U[sy_i][iii], 2) * INVERSE(U[rho_i][iii]);
 					ek += HALF * pow(U[sz_i][iii], 2) * INVERSE(U[rho_i][iii]);
 					real ei;
-					ei = U[egas_i][iii] - ek;
-					real et = U[egas_i][iii];
-					if (ei < de_switch2 * et) {
-						ei = U[ein_i][iii];
+					if (opts().eos == WD) {
+						ei = U[egas_i][iii] - ek - ztwd_energy(U[rho_i][iii]);
+					} else {
+						ei = U[egas_i][iii] - ek;
 					}
-					real p = (fgamma - 1.0) * ei;
+					real et = U[egas_i][iii];
+					real p;
+					if (opts().eos == HELMHOLTZ) {
+						p = helmholtzState(U, iii, ek, fgamma, opts().dual_energy_sw2).pressure;
+					} else if (false) { // (opts().eos == IPR) { // disabling this part because this mainly serves for computing the virial error as part of the SCF, and the SCF does not use the ipr eos
+                                                ei = std::max(opts().ipr_eint_floor, ei);
+                                        	specie_state_t<real> spc;
+                                        	real mmw_loc, X_loc, Z_loc;
+                                        	for (integer si = 0; si != opts().n_species; ++si) {
+                                                	spc[si] = U[spc_i + si][iii];
+                                        	}
+                                        	mean_ion_weight(spc, mmw_loc, X_loc, Z_loc);
+                                        	p = ipr_pressure(U[tau_i][iii], U[rho_i][iii], mmw_loc);
+                                        } else {
+						if (ei < de_switch2 * et) {
+							ei = POWER(U[tau_i][iii], fgamma);
+						}
+						p = (fgamma - 1.0) * ei;
+						if (opts().eos == WD) {
+							p += ztwd_pressure(U[rho_i][iii]);
+						}
+					}
 					if (opts().problem == DWD) {
 						rc.virial += (2.0 * ek + 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
 						rc.virial_norm += (2.0 * ek - 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
@@ -682,7 +795,7 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 					rc.lsum[2] += U[lz_i][iii] * dV - lz;
 					const auto nonvac = (1.0 - U[spc_i + opts().n_species - 1][iii] / U[rho_i][iii]);
 					rc.nonvacj += lz * nonvac;
-					rc.nonvacjlz == U[lz_i][iii] * nonvac * dV;
+					rc.nonvacjlz += U[lz_i][iii] * nonvac * dV;
 				}
 
 				for (integer s = 0; s != nspec; ++s) {
@@ -716,7 +829,7 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 	return rc;
 }
 
-hpx::lcos::local::spinlock grid::omega_mtx;
+hpx::spinlock grid::omega_mtx;
 real grid::omega = ZERO;
 real grid::scaling_factor = 1.0;
 
@@ -734,7 +847,7 @@ space_vector grid::get_cell_center(integer i, integer j, integer k) {
 
 std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub) {
 	PROFILE();
-	std::vector < real > data;
+	std::vector<real> data;
 
 	integer size = opts().n_fields;
 	for (integer dim = 0; dim != NDIM; ++dim) {
@@ -773,7 +886,7 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 std::vector<real> grid::get_restrict() const {
 	PROFILE();
 	integer Size = opts().n_fields * INX * INX * INX / NCHILD + opts().n_fields;
-	std::vector < real > data;
+	std::vector<real> data;
 	data.reserve(Size);
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		for (integer i = H_BW; i < H_NX - H_BW; i += 2) {
@@ -846,7 +959,7 @@ std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energ
 
 	const auto &bw = energy_only ? energy_bw : field_bw;
 	std::array<integer, NDIM> lb, ub;
-	std::vector < real > data;
+	std::vector<real> data;
 	integer size = 0;
 
 	for (integer field = 0; field != opts().n_fields; ++field) {
@@ -878,6 +991,8 @@ line_of_centers_t grid::line_of_centers(const std::pair<space_vector, space_vect
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
 				const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
+				const auto R2 = std::sqrt(X[XDIM][iii] * X[XDIM][iii] + X[YDIM][iii] * X[YDIM][iii]);
+				const real dV = dx * dx * dx;
 				/*		for (integer d = 0; d != NDIM; ++d) {
 				 loc.core1_s[d] += U[sx_i + d][iii] * U[spc_ac_i][iii]
 				 / U[rho_i][iii]* dV;
@@ -901,7 +1016,7 @@ line_of_centers_t grid::line_of_centers(const std::pair<space_vector, space_vect
 				}
 				const real d = std::sqrt(std::max(bb - ab * ab, 0.0));
 				real p = ab;
-				std::vector < real > data(opts().n_fields + NGF);
+				std::vector<real> data(opts().n_fields + NGF);
 				if (d < std::sqrt(3.0) * dx / 2.0) {
 					for (integer ui = 0; ui != opts().n_fields; ++ui) {
 						data[ui] = U[ui][iii];
@@ -938,7 +1053,7 @@ std::pair<std::vector<real>, std::vector<real>> grid::diagnostic_error() const {
 				const real z = X[ZDIM][iiih];
 				if (opts().problem == SOLID_SPHERE) {
 					const auto a = solid_sphere_analytic_phi(x, y, z, 0.25);
-					std::vector < real > n(4);
+					std::vector<real> n(4);
 					n[phi_i] = G[iii][phi_i];
 					n[gx_i] = G[iii][gx_i];
 					n[gy_i] = G[iii][gy_i];
@@ -983,10 +1098,40 @@ void grid::velocity_inc(const space_vector &dv) {
 
 }
 
-std::vector<real> grid::get_flux_restrict(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub,
-		const geo::dimension &dim) const {
+void grid::energy_adj() {
+
+        for (integer iii = 0; iii != H_N3; ++iii) {
+                const real rho = U[rho_i][iii];
+                if (rho != ZERO) {
+                        const real rhoinv = ONE / rho;
+                        safe_real sx = U[sx_i][iii];
+                        safe_real sy = U[sy_i][iii];
+                        safe_real sz = U[sz_i][iii];
+                        safe_real &egas = U[egas_i][iii];
+			safe_real &tau = U[tau_i][iii];
+                        egas -= HALF * (sx * sx + sy * sy + sz * sz) * rhoinv;
+                        egas = std::max(opts().ipr_eint_floor, egas);
+			
+			specie_state_t<real> spc;
+			real mmw_loc, X_loc, Z_loc;
+			for (integer si = 0; si != opts().n_species; ++si) {                                                
+				spc[si] = U[spc_i + si][iii];                                        
+			}
+			mean_ion_weight(spc, mmw_loc, X_loc, Z_loc);
+			safe_real p_SCF = egas * (fgamma - 1.0); // assuming polytropic + ideal eos for the SCF
+			egas = std::max(opts().star_egas_out, find_ei_rad_gas(p_SCF, rho, mmw_loc, fgamma, tau)); // update both egas and tau
+                 //       sx += dv[XDIM] * rho;
+                  //      sy += dv[YDIM] * rho;
+                 //       sz += dv[ZDIM] * rho;
+                        egas += HALF * (sx * sx + sy * sy + sz * sz) * rhoinv;
+                }
+        }
+
+}
+
+std::vector<real> grid::get_flux_restrict(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub, const geo::dimension &dim) const {
 	PROFILE();
-	std::vector < real > data;
+	std::vector<real> data;
 	integer size = 1;
 	for (auto &dim : geo::dimension::full_set()) {
 		size *= (ub[dim] - lb[dim]);
@@ -1108,8 +1253,8 @@ std::pair<std::vector<real>, std::vector<real> > grid::field_range() const {
 	minmax.first.resize(opts().n_fields);
 	minmax.second.resize(opts().n_fields);
 	for (integer field = 0; field != opts().n_fields; ++field) {
-		minmax.first[field] = +std::numeric_limits < real > ::max();
-		minmax.second[field] = -std::numeric_limits < real > ::max();
+		minmax.first[field] = +std::numeric_limits<real>::max();
+		minmax.second[field] = -std::numeric_limits<real>::max();
 	}
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -1144,7 +1289,9 @@ void grid::change_units(real m, real l, real t, real k) {
 			U[spc_i + si][i] *= m * l3inv;
 		}
 		U[egas_i][i] *= (m * l2 * t2inv) * l3inv;
-		U[ein_i][i] *= m * l2 * t2inv * l3inv;
+		if (opts().eos != IPR) { // for IPR eos, tau is the temperature
+			U[tau_i][i] *= std::pow(m * l2 * t2inv * l3inv, 1.0 / fgamma);
+		}
 		U[pot_i][i] *= (m * l2 * t2inv) * l3inv;
 		U[sx_i][i] *= (m * l * tinv) * l3inv;
 		U[sy_i][i] *= (m * l * tinv) * l3inv;
@@ -1177,7 +1324,7 @@ HPX_REGISTER_BROADCAST_ACTION(set_omega_action);
 void grid::set_omega(real omega, bool bcast) {
 	if (bcast) {
 		if (hpx::get_locality_id() == 0 && options::all_localities.size() > 1) {
-			std::vector < hpx::id_type > remotes;
+			std::vector<hpx::id_type> remotes;
 			remotes.reserve(options::all_localities.size() - 1);
 			for (hpx::id_type const &id : options::all_localities) {
 				if (id != hpx::find_here()) {
@@ -1185,11 +1332,11 @@ void grid::set_omega(real omega, bool bcast) {
 				}
 			}
 			if (remotes.size() > 0) {
-				hpx::lcos::broadcast < set_omega_action > (remotes, omega, false).get();
+				hpx::lcos::broadcast<set_omega_action>(remotes, omega, false).get();
 			}
 		}
 	}
-	std::unique_lock < hpx::lcos::local::spinlock > l(grid::omega_mtx, std::try_to_lock);
+	std::unique_lock<hpx::spinlock> l(grid::omega_mtx, std::try_to_lock);
 // if someone else has the lock, it's fine, we just return and have it set
 // by the other thread
 	if (!l)
@@ -1234,7 +1381,7 @@ real grid::roche_volume(const std::pair<space_vector, space_vector> &axis, const
 
 std::vector<real> grid::frac_volumes() const {
 
-	std::vector < real > V(opts().n_species, 0.0);
+	std::vector<real> V(opts().n_species, 0.0);
 	const real dV = dx * dx * dx;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -1306,7 +1453,7 @@ std::vector<real> grid::conserved_sums(space_vector &com, space_vector &com_dot,
 		const std::pair<space_vector, space_vector> &axis, const std::pair<real, real> &l1, integer frac,
 		real rho_cut) const {
 
-	std::vector < real > sum(opts().n_fields, ZERO);
+	std::vector<real> sum(opts().n_fields, ZERO);
 	com[0] = com[1] = com[2] = 0.0;
 	com_dot[0] = com_dot[1] = com_dot[2] = 0.0;
 	const real dV = dx * dx * dx;
@@ -1342,7 +1489,7 @@ std::vector<real> grid::conserved_sums(space_vector &com, space_vector &com_dot,
 
 std::vector<real> grid::gforce_sum(bool torque) const {
 
-	std::vector < real > sum(NDIM, ZERO);
+	std::vector<real> sum(NDIM, ZERO);
 	const real dV = dx * dx * dx;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -1374,7 +1521,7 @@ std::vector<real> grid::gforce_sum(bool torque) const {
 
 std::vector<real> grid::l_sums() const {
 
-	std::vector < real > sum(NDIM);
+	std::vector<real> sum(NDIM);
 	const real dV = dx * dx * dx;
 	std::fill(sum.begin(), sum.end(), ZERO);
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
@@ -1405,11 +1552,11 @@ bool grid::refine_me(integer lev, integer last_ngrids) const {
 		return true;
 	}
 	bool rc = false;
-	std::vector < real > state(opts().n_fields);
+	std::vector<real> state(opts().n_fields);
 	std::array<std::vector<real>, NDIM> dud;
-	std::vector < real > &dudx = dud[0];
-	std::vector < real > &dudy = dud[1];
-	std::vector < real > &dudz = dud[2];
+	std::vector<real> &dudx = dud[0];
+	std::vector<real> &dudy = dud[1];
+	std::vector<real> &dudz = dud[2];
 	dudx.resize(opts().n_fields);
 	dudy.resize(opts().n_fields);
 	dudz.resize(opts().n_fields);
@@ -1494,7 +1641,7 @@ void grid::rho_move(real x) {
 				for (integer si = 0; si != opts().n_species; ++si) {
 					U[rho_i][hindex(i, j, k)] += U[spc_i + si][hindex(i, j, k)];
 				}
-				U[rho_i][hindex(i, j, k)] = std::max((double) U[rho_i][hindex(i, j, k)], rho_floor);
+				U[rho_i][hindex(i, j, k)] = std::max((double) U[rho_i][hindex(i, j, k)], opts().scf_rho_floor);
 			}
 		}
 	}
@@ -1570,30 +1717,24 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 	}
 	rho += '0';
 	rc.push_back(std::make_pair(std::string("rho"), std::move(rho)));
-	rc.push_back(std::make_pair(std::string("vx"), hpx::util::format("sx / rho + {:e} * coord(quadmesh)[0]", omega)));
-	rc.push_back(std::make_pair(std::string("vy"), hpx::util::format("sy / rho - {:e} * coord(quadmesh)[1]", omega)));
+	rc.push_back(std::make_pair(std::string("vx"), hpx::util::format("sx / rho + {:e} * coord(quadmesh)[1]", omega)));
+	rc.push_back(std::make_pair(std::string("vy"), hpx::util::format("sy / rho - {:e} * coord(quadmesh)[0]", omega)));
 	rc.push_back(std::make_pair(std::string("vz"), std::string("sz / rho")));
 	rc.push_back(std::make_pair(std::string("zx"), "lx - coord(quadmesh)[1]*sz + coord(quadmesh)[2]*sy"));
 	rc.push_back(std::make_pair(std::string("zy"), "ly + coord(quadmesh)[0]*sz - coord(quadmesh)[2]*sx"));
 	rc.push_back(std::make_pair(std::string("zz"), "lz - coord(quadmesh)[0]*sy + coord(quadmesh)[1]*sx"));
 
-	std::string n, ni, ne;
+	std::string n;
 	std::string X = "(";
 	std::string Z = "(";
 
 	for (integer i = 0; i < opts().n_species; i++) {
 		const real mu = opts().atomic_mass[i] / (opts().atomic_number[i] + 1.);
-		const real mui = opts().atomic_mass[i];
-		const real mue = opts().atomic_mass[i] / opts().atomic_number[i];
 		n += hpx::util::format("rho_{} / {:e} + ", int(i + 1), mu * physcon().mh * opts().code_to_g);
-		ni += hpx::util::format("rho_{} / {:e} + ", int(i + 1), mui * physcon().mh * opts().code_to_g);
-		ne += hpx::util::format("rho_{} / {:e} + ", int(i + 1), mue * physcon().mh * opts().code_to_g);
 		X += hpx::util::format("{:e} * rho_{} + ", opts().X[i], i + 1);
 		Z += hpx::util::format("{:e} * rho_{} + ", opts().Z[i], i + 1);
 	}
 	n += '0';
-	ni += '0';
-	ne += '0';
 	X += "0) / rho";
 	Z += "0) / rho";
 	rc.push_back(
@@ -1609,8 +1750,6 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 		rc.push_back(std::make_pair(std::string("kappa_P"), std::string("rho * 30.262 * sigma_xf")));
 	}
 	rc.push_back(std::make_pair(std::string("n"), std::move(n)));
-	rc.push_back(std::make_pair(std::string("ni"), std::move(ni)));
-	rc.push_back(std::make_pair(std::string("ne"), std::move(ne)));
 	rc.push_back(std::make_pair(std::string("X"), std::move(X)));
 	rc.push_back(std::make_pair(std::string("Y"), std::string("1.0 - X - Z")));
 	rc.push_back(std::make_pair(std::string("Z"), std::move(Z)));
@@ -1626,13 +1765,20 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 		rc.push_back(std::make_pair(std::string("A"), "6.00228e+22"));
 		rc.push_back(std::make_pair(std::string("B"), "(2 * 9.81011e+5)"));
 		rc.push_back(std::make_pair(std::string("x"), "(rho/B)^(1.0/3.0)"));
-		rc.push_back(std::make_pair(std::string("Pdeg"), "A*(x*(2.0*x*x-3.0)*sqrt(x*x+1.0)+3.0*ln(x+sqrt(x*x+1)))"));
+		rc.push_back(std::make_pair(std::string("Pdeg"), "if( gt(x, 0.001), A*(x*(2.0*x*x-3.0)*sqrt(x*x+1.0)+3.0*ln(x+sqrt(x*x+1))), 1.6*A*x^5)"));
 		rc.push_back(std::make_pair(std::string("hdeg"), "8.0*A/B*(sqrt(x*x+1)-1)"));
-		rc.push_back(std::make_pair(std::string("Edeg"), "rho*hdeg - Pdeg"));
+		rc.push_back(std::make_pair(std::string("Edeg"), "if( gt(x, 0.001), rho*hdeg - Pdeg, 2.4*A*x^5"));
 	}
-	if (opts().problem == MARSHAK) {
+	if (opts().eos == HELMHOLTZ) {
+		rc.emplace_back("ei", hpx::util::format("if( gt(egas-ek,{:e}*egas), egas-ek, tau^{:e})",
+				opts().dual_energy_sw1, fgamma));
+	} else if (opts().problem == MARSHAK) {
 		rc.push_back(std::make_pair(std::string("T"), std::string("(ei/rho)^(1.0/3.0)")));
-	} else if (opts().eos == IDEAL) {
+	} else if (opts().eos == IPR) {
+                rc.push_back(std::make_pair(std::string("T"), std::string("tau")));
+                rc.push_back(std::make_pair(std::string("P"), hpx::util::format("n * {:e} * tau + {:e} * tau^4", kb,  (4.0 * physcon().sigma * opts().code_to_g / std::pow(opts().code_to_s, 3)) / (3.0 * physcon().c * opts().code_to_cm / opts().code_to_s))));
+                rc.push_back(std::make_pair(std::string("ei"), hpx::util::format("max(egas-ek,{:e})", opts().ipr_eint_floor * opts().code_to_g / std::pow(opts().code_to_s, 2) / opts().code_to_cm)));
+	} else if (opts().eos != WD) {
 		rc.push_back(
 				std::make_pair(std::string("ei"),
 						hpx::util::format("if( gt(egas-ek,{:e}*egas), egas-ek, tau^{:e})", opts().dual_energy_sw1, fgamma)));
@@ -1646,9 +1792,6 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 		rc.push_back(std::make_pair(std::string("P"), hpx::util::format("Pdeg + {:e} * ei", (fgamma - 1.0))));
 		rc.push_back(std::make_pair(std::string("T"), hpx::util::format("{:e} * ei / n", 1.0 / (kb / (fgamma - 1.0)))));
 	}
-	rc.push_back(
-			std::make_pair(std::string("ei_dual"),
-					hpx::util::format("if( gt(egas-ek,{:e}*egas), egas-ek, ein)", opts().dual_energy_sw1)));
 	return std::move(rc);
 }
 
@@ -1696,7 +1839,7 @@ analytic_t grid::compute_analytic(real t) {
 						}
 					}
 					const auto this_rho = A[rho_i];
-					const auto err = std::abs(std::abs((nrho - this_rho) / (nrho - last_rho)) - 1.0);
+					const real err = std::abs(std::abs((nrho - this_rho) / (nrho - last_rho)) - 1.0);
 					if (M > INX) {
 						printf("%i %e\n", M, err);
 					}
@@ -1718,6 +1861,7 @@ analytic_t grid::compute_analytic(real t) {
 						real dif = std::abs(A[field] - tmp);
 						a.l1[field] += dif * dv;
 						a.l2[field] += dif * dif * dv;
+						a.linf[field] = std::max(dif, a.linf[field]);
 						rad_grid_ptr->set_field(A[field], field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
 								k - H_BW + R_BW);
 					}
@@ -1733,37 +1877,15 @@ analytic_t grid::compute_analytic(real t) {
 	return a;
 }
 
-stellar_eos *grid::eos;
-
 void grid::allocate() {
-
-	static hpx::lcos::local::once_flag flag;
-	hpx::lcos::local::call_once(flag, [this]() {
-		physics < NDIM > ::set_fgamma(fgamma);
-		physics < NDIM > ::set_atomic_data(opts().atomic_mass, opts().atomic_number);
-		physics < NDIM > ::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
-		if (opts().eos == IDEAL) {
-			eos = new ideal_eos;
-		} else if (opts().eos == WD) {
-			eos = new segretain_eos;
-		} else if (opts().eos == HELMHOLTZ) {
-			eos = new helm_eos;
-		}
-		eos->set_units(opts().code_to_g, opts().code_to_cm, opts().code_to_s);
-		eos->set_fgamma(fgamma);
-		physics < NDIM > ::set_stellar_eos(eos);
-		if (opts().radiation) {
-			rad_grid::set_eos (eos);
-		}
-	});
 
 	if (opts().radiation) {
 		rad_grid_ptr = std::make_shared<rad_grid>();
 		rad_grid_ptr->set_dx(dx);
 	}
-	U_out0 = std::vector < real > (opts().n_fields, ZERO);
-	U_out = std::vector < real > (opts().n_fields, ZERO);
-	dphi_dt = std::vector < real > (INX * INX * INX);
+	U_out0 = std::vector<real>(opts().n_fields, ZERO);
+	U_out = std::vector<real>(opts().n_fields, ZERO);
+	dphi_dt = std::vector<real>(INX * INX * INX);
 	G.resize(G_N3);
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		X[dim].resize(H_N3);
@@ -1781,12 +1903,13 @@ void grid::allocate() {
 	}
 	L.resize(G_N3);
 	L_c.resize(G_N3);
+	integer nlevel = 0;
 	com_ptr.resize(2);
 
 	set_coordinates();
 
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-		L_mtx.reset(new hpx::lcos::local::spinlock);
+	L_mtx.reset(new hpx::spinlock);
 #endif
 
 }
@@ -1811,22 +1934,26 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 			for (integer k = 0; k != H_NX; ++k) {
 				const integer iii = hindex(i, j, k);
 				if (init_func != nullptr) {
-					std::vector < real > this_u = init_func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
+					std::vector<real> this_u = init_func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (integer field = 0; field != opts().n_fields; ++field) {
 						U[field][iii] = this_u[field];
 					}
+					if (opts().radiation && this_u.size() >= size_t(opts().n_fields + NRF)) {
+						for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
+							rad_grid_ptr->set_field(this_u[field], field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
+									k - H_BW + R_BW);
+						}
+					}
 				} else {
-					printf("No problem specified\n");
-					abort();
+          std::cerr <<"Error: No problem specified\n";
+          std::terminate();
 				}
 			}
 		}
 	}
 	init_z_field();
-	if (opts().radiation) {
-		if (init_func != nullptr) {
-			rad_init();
-		}
+	if (opts().radiation && init_func != nullptr && opts().restart_filename.empty()) {
+		rad_init();
 	}
 	if (opts().gravity) {
 		for (integer i = 0; i != G_N3; ++i) {
@@ -1864,82 +1991,42 @@ void grid::init_z_field() {
 void grid::rad_init() {
 	rad_grid_ptr->set_dx(dx);
 	rad_grid_ptr->compute_mmw(U);
-	rad_grid_ptr->initialize_erad(U[rho_i], U[ein_i]);
+	rad_grid_ptr->initialize_erad(U);
 }
 
 timestep_t grid::compute_fluxes() {
 	PROFILE();
-	static hpx::lcos::local::once_flag flag;
-	hpx::lcos::local::call_once(flag, [this]() {
-		physics < NDIM > ::set_fgamma(fgamma);
+	static hpx::once_flag flag;
+	hpx::call_once(flag, [this]() {
+		physics<NDIM>::set_fgamma(fgamma);
 		if (opts().eos == WD) {
 //			printf("%e %e\n", physcon().A, physcon().B);
-	//		physics < NDIM > ::set_degenerate_eos(physcon().A, physcon().B);
+			physics<NDIM>::set_degenerate_eos(physcon().A, physcon().B);
+		} else if (opts().eos == HELMHOLTZ) {
+			physics<NDIM>::set_helmholtz_eos(&get_helmholtz_eos());
+		} else if (opts().eos == IPR) {
+			physics<NDIM>::set_ideal_plus_rad_eos(physcon().kb / physcon().mh, 4 * physcon().sigma / physcon().c, opts().ipr_nr_tol, opts().ipr_nr_maxiter, opts().ipr_test, opts().ipr_eint_floor);
 		}
-		physics < NDIM > ::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
+		physics<NDIM>::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
 	});
-	hydro_computer<NDIM, INX, physics<NDIM>> hydro;
 
 	/******************************/
 //	hydro.set_low_order();
 	/******************************/
 	hydro.use_experiment(opts().experiment);
-	if (opts().correct_am_hydro) {
-		hydro.use_angmom_correction(sx_i);
-	}
 	if (opts().cdisc_detect) {
 		hydro.use_disc_detect(rho_i);
 		for (int i = spc_i; i < spc_i + opts().n_species; i++) {
 			hydro.use_disc_detect(i);
 		}
 	}
-	static thread_local std::vector<std::vector<safe_real>> this_dudt(opts().n_fields, std::vector < safe_real > (H_N3));
-	for (int f = 0; f < opts().n_fields; f++) {
-		for (int i = 0; i < H_N3; i++) {
-			this_dudt[f][i] = 0.0;
-		}
-	}
 	hydro.use_smooth_recon(pot_i);
-	static thread_local auto f = std::vector < std::vector<std::vector<safe_real>>
-			> (NDIM, std::vector < std::vector < safe_real >> (opts().n_fields, std::vector < safe_real > (H_N3)));
-	const auto &q = hydro.reconstruct(U, X, omega);
-	physics < NDIM > ::template derivative_source<INX>(this_dudt, U, q, X, omega, dx);
-	const auto max_lambda = hydro.flux(U, q, f, X, omega);
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		for (integer i = 0; i < INX; ++i) {
-			for (integer j = 0; j < INX; ++j) {
-				for (integer k = 0; k < INX; ++k) {
-					dUdt[field][h0index(i, j, k)] = this_dudt[field][hindex(i + H_BW, j + H_BW, k + H_BW)];
-				}
-			}
-		}
-	}
-	for (int dim = 0; dim < NDIM; dim++) {
-#pragma GCC ivdep
-		for (integer field = 0; field != opts().n_fields; ++field) {
-			for (integer i = 0; i <= INX; ++i) {
-				for (integer j = 0; j <= INX; ++j) {
-					for (integer k = 0; k <= INX; ++k) {
-						const auto i0 = findex(i, j, k);
-						F[dim][field][i0] = f[dim][field][hindex(i + H_BW, j + H_BW, k + H_BW)];
-					}
-				}
-			}
-		}
-		for (integer i = 0; i <= INX; ++i) {
-			for (integer j = 0; j <= INX; ++j) {
-				for (integer k = 0; k <= INX; ++k) {
-					const auto i0 = findex(i, j, k);
-					double rho_tot = 0.0;
-					for (integer field = spc_i; field != spc_i + opts().n_species; ++field) {
-						rho_tot += F[dim][field][i0];
-					}
-					F[dim][rho_i][i0] = rho_tot;
-				}
-			}
-		}
-	}
-	return max_lambda;
+    
+  const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
+  const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
+  const size_t device_queue_length = opts().max_gpu_executor_queue_length;
+  return launch_hydro_kernels(hydro, U, X, omega, F, host_type, device_type, device_queue_length);
+
 }
 
 real grid::compute_positivity_speed_limit() const {
@@ -1952,11 +2039,13 @@ real grid::compute_positivity_speed_limit() const {
 				drho_dt -= (F[0][rho_i][findex(i + 1, j, k)] - F[0][rho_i][findex(i, j, k)]) / dx;
 				drho_dt -= (F[1][rho_i][findex(i, j + 1, k)] - F[1][rho_i][findex(i, j, k)]) / dx;
 				drho_dt -= (F[2][rho_i][findex(i, j, k + 1)] - F[2][rho_i][findex(i, j, k)]) / dx;
-				//dtau_dt -= (F[0][tau_i][findex(i + 1, j, k)] - F[0][tau_i][findex(i, j, k)]) / dx;
-			//	dtau_dt -= (F[1][tau_i][findex(i, j + 1, k)] - F[1][tau_i][findex(i, j, k)]) / dx;
-			//	dtau_dt -= (F[2][tau_i][findex(i, j, k + 1)] - F[2][tau_i][findex(i, j, k)]) / dx;
 				max_lambda = std::max(max_lambda, -drho_dt * dx / U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)]);
-			//	max_lambda = std::max(max_lambda, -dtau_dt * dx / U[tau_i][hindex(i + H_BW, j + H_BW, k + H_BW)]);
+				if (opts().eos != IPR) {  // For ipr eos, tau does not have the usual meanings
+					dtau_dt -= (F[0][tau_i][findex(i + 1, j, k)] - F[0][tau_i][findex(i, j, k)]) / dx;
+					dtau_dt -= (F[1][tau_i][findex(i, j + 1, k)] - F[1][tau_i][findex(i, j, k)]) / dx;
+					dtau_dt -= (F[2][tau_i][findex(i, j, k + 1)] - F[2][tau_i][findex(i, j, k)]) / dx;
+					max_lambda = std::max(max_lambda, -dtau_dt * dx / U[tau_i][hindex(i + H_BW, j + H_BW, k + H_BW)]);
+				}
 			}
 		}
 	}
@@ -2135,6 +2224,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 
 void grid::compute_sources(real t, real rotational_time) {
 	PROFILE();
+  hpx::annotated_function([&]() {
 	auto &src = dUdt;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2142,7 +2232,11 @@ void grid::compute_sources(real t, real rotational_time) {
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
 				const integer iii = hindex(i, j, k);
+				const integer iiif = findex(i - H_BW, j - H_BW, k - H_BW);
 				const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
+				for (integer field = 0; field != opts().n_fields; ++field) {
+					src[field][iii0] = ZERO;
+				}
 				const real rho = U[rho_i][iii];
 				if (opts().gravity) {
 					src[sx_i][iii0] += rho * G[iiig][gx_i];
@@ -2172,6 +2266,48 @@ void grid::compute_sources(real t, real rotational_time) {
 						src[egas_i][iii0] += (sx * dsx + sy * dsy) / rho;
 					}
 				}
+				if (opts().entropy_driving_rate != 0.0) {
+
+					constexpr integer spc_ac_i = spc_i;
+					constexpr integer spc_ae_i = spc_i + 1;
+
+					const real period_len = 2.0 * M_PI / grid::omega;
+					if (opts().entropy_driving_time > rotational_time / (2.0 * M_PI)) {
+
+						constexpr integer spc_ac_i = spc_i;
+						constexpr integer spc_ae_i = spc_i + 1;
+
+						real ff = +opts().entropy_driving_rate / period_len;
+						ff *= (U[spc_ac_i][iii] + U[spc_ae_i][iii]) / U[rho_i][iii];
+						real ek = ZERO;
+						ek += HALF * pow(U[sx_i][iii], 2) / U[rho_i][iii];
+						ek += HALF * pow(U[sy_i][iii], 2) / U[rho_i][iii];
+						ek += HALF * pow(U[sz_i][iii], 2) / U[rho_i][iii];
+						real ei;
+						if (opts().eos == WD) {
+							ei = U[egas_i][iii] - ek - ztwd_energy(U[rho_i][iii]);
+						} else {
+							ei = U[egas_i][iii] - ek;
+						}
+						real et = U[egas_i][iii];
+						real dei;
+						if (opts().eos == IPR) {
+ 							dei = ff * std::max(opts().ipr_eint_floor, ei);
+                                                } else {
+							real tau;
+							if (ei < de_switch2 * et) {
+								tau = U[tau_i][iii];
+							} else {
+								tau = std::pow(ei, 1.0 / fgamma);
+							}
+							ei = std::pow(tau, fgamma);
+							const real dtau = ff * tau;
+							dei = dtau * ei / tau * fgamma;
+							src[tau_i][iii0] += dtau;
+						}
+						src[egas_i][iii0] += dei;
+					}
+				}
 				src[lx_i][iii0] += X[YDIM][iii] * src[sz_i][iii0] - X[ZDIM][iii] * src[sy_i][iii0];
 				src[ly_i][iii0] -= X[XDIM][iii] * src[sz_i][iii0] - X[ZDIM][iii] * src[sx_i][iii0];
 				src[lz_i][iii0] += X[XDIM][iii] * src[sy_i][iii0] - X[YDIM][iii] * src[sx_i][iii0];
@@ -2182,10 +2318,12 @@ void grid::compute_sources(real t, real rotational_time) {
 			}
 		}
 	}
+  }, "nonrefined_step::compute_sources")();
 }
 
 void grid::compute_dudt() {
 	PROFILE();
+  hpx::annotated_function([&]() {
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 			for (integer field = 0; field != opts().n_fields; ++field) {
@@ -2218,6 +2356,7 @@ void grid::compute_dudt() {
 		}
 	}
 //	solve_gravity(DRHODT);
+  }, "nonrefined_step::compute_dudt")();
 }
 
 void grid::egas_to_etot() {
@@ -2254,6 +2393,7 @@ void grid::etot_to_egas() {
 
 void grid::next_u(integer rk, real t, real dt) {
 	PROFILE();
+  hpx::annotated_function([&]() {
 	if (!opts().hydro) {
 		return;
 	}
@@ -2270,9 +2410,9 @@ void grid::next_u(integer rk, real t, real dt) {
 		}
 	}
 
-	std::vector < real > du_out(opts().n_fields, ZERO);
+	std::vector<real> du_out(opts().n_fields, ZERO);
 
-	std::vector < real > ds(NDIM, ZERO);
+	std::vector<real> ds(NDIM, ZERO);
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
@@ -2307,7 +2447,7 @@ void grid::next_u(integer rk, real t, real dt) {
 			const integer iii_m = H_DNX * (H_BW) + H_DNY * i + H_DNZ * j;
 			const integer jjj_m = H_DNY * (H_BW) + H_DNZ * i + H_DNX * j;
 			const integer kkk_m = H_DNZ * (H_BW) + H_DNX * i + H_DNY * j;
-			std::vector < real > du(opts().n_fields);
+			std::vector<real> du(opts().n_fields);
 			for (integer field = 0; field != opts().n_fields; ++field) {
 				du[field] = ZERO;
 				if (X[XDIM][iii_p] > scaling_factor) {
@@ -2345,10 +2485,10 @@ void grid::next_u(integer rk, real t, real dt) {
 #pragma GCC ivdep
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
-				if (opts().ein_floor > 0.0) {
-					U[ein_i][iii] = std::max(U[ein_i][iii], opts().ein_floor);
-				} else if (U[ein_i][iii] < ZERO) {
-					printf("Ein is negative- %e %i %i %i  %e %e %e\n", real(U[ein_i][iii]), int(i), int(j), int(k),
+				if ((opts().tau_floor > 0.0) && (opts().eos != IPR)) {
+					U[tau_i][iii] = std::max(U[tau_i][iii], opts().tau_floor);
+				} else if (U[tau_i][iii] < ZERO) {
+					printf("Tau is negative- %e %i %i %i  %e %e %e\n", real(U[tau_i][iii]), int(i), int(j), int(k),
 							(double) X[XDIM][iii], (double) X[YDIM][iii], (double) X[ZDIM][iii]);
 					printf("Use tau_floor option\n");
 					abort();
@@ -2370,8 +2510,13 @@ void grid::next_u(integer rk, real t, real dt) {
 					if (U[rho_i][iii] < opts().rho_floor) {
 						x = 1.0 - std::max(U[rho_i][iii], 0.0) / opts().rho_floor;
 						U[rho_i][iii] = opts().rho_floor;
-						U[ein_i][iii] += x * (opts().ein_floor - U[ein_i][iii]);
-						U[egas_i][iii] += x * (std::pow(opts().ein_floor, fgamma) - U[egas_i][iii]);
+						if (opts().eos == IPR) {
+                                                        U[egas_i][iii] += x * ((opts().ipr_eint_floor) - U[egas_i][iii]);
+                                                        U[tau_i][iii] -= x * U[tau_i][iii];
+						} else {
+							U[tau_i][iii] += x * (opts().tau_floor - U[tau_i][iii]);
+							U[egas_i][iii] += x * (std::pow(opts().tau_floor, fgamma) - U[egas_i][iii]);
+						}
 						U[sx_i][iii] -= x * U[sx_i][iii];
 						U[sy_i][iii] -= x * U[sy_i][iii];
 						U[sz_i][iii] -= x * U[sz_i][iii];
@@ -2390,6 +2535,7 @@ void grid::next_u(integer rk, real t, real dt) {
 			}
 		}
 	}
+  }, "nonrefined_step::next_u")();
 }
 
 void grid::dual_energy_update() {
@@ -2397,7 +2543,7 @@ void grid::dual_energy_update() {
 
 //	bool in_bnd;
 
-	physics < NDIM > ::post_process < INX > (U, X, dx);
+	physics<NDIM>::post_process<INX>(U, X, dx);
 
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2419,7 +2565,7 @@ void grid::dual_energy_update() {
 std::pair<real, real> grid::virial() const {
 
 //	bool in_bnd;
-	std::pair < real, real > v;
+	std::pair<real, real> v;
 	v.first = v.second = 0.0;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2431,12 +2577,33 @@ std::pair<real, real> grid::virial() const {
 				ek += HALF * pow(U[sy_i][iii], 2) / U[rho_i][iii];
 				ek += HALF * pow(U[sz_i][iii], 2) / U[rho_i][iii];
 				real ei;
-				ei = U[egas_i][iii] - ek;
-				real et = U[egas_i][iii];
-				if (ei < de_switch2 * et) {
-					ei = U[ein_i][iii];
+				if (opts().eos == WD) {
+					ei = U[egas_i][iii] - ek - ztwd_energy(U[rho_i][iii]);
+				} else {
+					ei = U[egas_i][iii] - ek;
 				}
-				real p = (fgamma - 1.0) * ei;
+				real et = U[egas_i][iii];
+				real p;
+				if (opts().eos == HELMHOLTZ) {
+					p = helmholtzState(U, iii, ek, fgamma, opts().dual_energy_sw2).pressure;
+				} else if (opts().eos == IPR) {
+                                        ei = std::max(opts().ipr_eint_floor, ei);
+                                	specie_state_t<real> spc;
+					real mmw_loc, X_loc, Z_loc;
+                                	for (integer si = 0; si != opts().n_species; ++si) {
+                                        	spc[si] = U[spc_i + si][iii];
+                                	}
+                                	mean_ion_weight(spc, mmw_loc, X_loc, Z_loc);
+                                        p = ipr_pressure(U[tau_i][iii], U[rho_i][iii], mmw_loc);
+				} else {
+					if (ei < de_switch2 * et) {
+						ei = std::pow(U[tau_i][iii], fgamma);
+					}
+					p = (fgamma - 1.0) * ei;
+					if (opts().eos == WD) {
+						p += ztwd_pressure(U[rho_i][iii]);
+					}
+				}
 				v.first += (2.0 * ek + 0.5 * U[pot_i][iii] + 3.0 * p) * (dx * dx * dx);
 				v.second += (2.0 * ek - 0.5 * U[pot_i][iii] + 3.0 * p) * (dx * dx * dx);
 			}
@@ -2452,4 +2619,4 @@ std::vector<real> grid::conserved_outflows() const {
 	}
 	return Uret;
 }
-
+#endif

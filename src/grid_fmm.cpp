@@ -6,6 +6,7 @@
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
 #include "octotiger/common_kernel/struct_of_array_data.hpp"
+#include "octotiger/common_kernel/kernel_simd_types.hpp"
 #include "octotiger/grid.hpp"
 #include "octotiger/grid_flattened_indices.hpp"
 #include "octotiger/grid_fmm.hpp"
@@ -13,7 +14,7 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/profiler.hpp"
 #include "octotiger/real.hpp"
-#include "octotiger/simd.hpp"
+#include "octotiger/simd_legacy.hpp"
 #include "octotiger/space_vector.hpp"
 #include "octotiger/taylor.hpp"
 
@@ -28,10 +29,121 @@ extern taylor<4, real> factor;
 extern taylor<4, m2m_vector> factor_half_v;
 extern taylor<4, m2m_vector> factor_sixth_v;
 
+template <>
+inline void taylor<5, simd_vector>::set_basis(const std::array<simd_vector, NDIM>& X) {
+    constexpr integer N = 5;
+    using T = simd_vector;
+    // PROF_BEGIN;
+
+    // also highly optimized
+
+    // A is D in the paper in formula (6)
+    taylor<N, T>& A = *this;
+
+    const T r2 = sqr(X[0]) + sqr(X[1]) + sqr(X[2]);
+    T r2inv = 0.0;
+    for (volatile integer i = 0; i != simd_len; ++i) {
+        if (r2[i] > 0.0) {
+            r2inv[i] = ONE / std::max(r2[i], 1.0e-20);
+        }
+    }
+
+    // parts of formula (6)
+    const T d0 = -sqrt(r2inv);
+    // parts of formula (7)
+    const T d1 = -d0 * r2inv;
+    // parts of formula (8)
+    const T d2 = T(-3) * d1 * r2inv;
+    // parts of  formula (9)
+    const T d3 = T(-5) * d2 * r2inv;
+    //     const T d4 = -T(7) * d3 * r2inv;
+
+    // formula (6)
+    A[0] = d0;
+
+    // formula (7)
+    for (integer i = taylor_sizes[0], a = 0; a != NDIM; ++a, ++i) {
+        A[i] = X[a] * d1;
+    }
+    // formula (8)
+    for (integer i = taylor_sizes[1], a = 0; a != NDIM; ++a) {
+        T const Xad2 = X[a] * d2;
+        for (integer b = a; b != NDIM; ++b, ++i) {
+            A[i] = Xad2 * X[b];
+        }
+    }
+    // formula (9)
+    for (integer i = taylor_sizes[2], a = 0; a != NDIM; ++a) {
+        T const Xad3 = X[a] * d3;
+        for (integer b = a; b != NDIM; ++b) {
+            T const Xabd3 = Xad3 * X[b];
+            for (integer c = b; c != NDIM; ++c, ++i) {
+                A[i] = Xabd3 * X[c];
+            }
+        }
+    }
+
+    // formula (19)
+
+    // set the coefficients to zero that are calculated next
+    for (integer i = taylor_sizes[3]; i != taylor_sizes[4]; ++i) {
+        A[i] = ZERO;
+    }
+
+    auto const d22 = 2.0 * d2;
+//     for (integer a = 0; a != NDIM; a++) {
+//         auto const Xad2 = X[a] * d2;
+//         auto const Xad3 = X[a] * d3;
+//         A(a, a) += d1;
+//         A(a, a, a) += Xad2;
+//         A(a, a, a, a) += Xad3 * X[a] + d22;
+//         for (integer b = a; b != NDIM; b++) {
+//             auto const Xabd3 = Xad3 * X[b];
+//             auto const Xbd3 = X[b] * d3;
+//             A(a, a, b) += X[b] * d2;
+//             A(a, b, b) += Xad2;
+//             A(a, a, a, b) += Xabd3;
+//             A(a, b, b, b) += Xabd3;
+//             A(a, a, b, b) += d2;
+//             for (integer c = b; c != NDIM; c++) {
+//                 A(a, a, b, c) += Xbd3 * X[c];
+//                 A(a, b, b, c) += Xad3 * X[c];
+//                 A(a, b, c, c) += Xabd3;
+//             }
+//         }
+//     }
+    for (integer i = taylor_sizes[0]; i != taylor_sizes[1]; ++i) {
+        A[to_aa[i]] += d1;
+        integer const to_a_idx = to_a[i];
+        A[to_aaa[i]] += X[to_a_idx] * d2;
+        A[to_aaaa[i]] += sqr(X[to_a_idx]) * d3 + d22;
+    }
+    for (integer i = taylor_sizes[1]; i != taylor_sizes[2]; ++i) {
+        integer const to_a_idx = to_a[i];
+        integer const to_b_idx = to_b[i];
+        auto const Xabd3 = X[to_a_idx] * X[to_b_idx] * d3;
+        A[to_aab[i]] += X[to_b_idx] * d2;
+        A[to_abb[i]] += X[to_a_idx] * d2;
+        A[to_aaab[i]] += Xabd3;
+        A[to_abbb[i]] += Xabd3;
+        A[to_aabb[i]] += d2;
+    }
+    for (integer i = taylor_sizes[2]; i != taylor_sizes[3]; ++i) {
+        integer const to_a_idx = to_a[i];
+        integer const to_c_idx = to_c[i];
+        auto const Xbd3 = X[to_b[i]] * d3;
+        A[to_aabc[i]] += Xbd3 * X[to_c_idx];
+        A[to_abbc[i]] += X[to_a_idx] * X[to_c_idx] * d3;
+        A[to_abcc[i]] += X[to_a_idx] * Xbd3;
+    }
+
+    // PROF_END;
+}
+
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-const auto for_loop_policy = hpx::parallel::execution::par;
+const auto for_loop_policy = hpx::execution::par;
 #else
-const auto for_loop_policy = hpx::parallel::execution::seq;
+const auto for_loop_policy = hpx::execution::seq;
 #endif
 
 // why not lists per cell? (David)
@@ -125,6 +237,7 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 		for (integer j = 0; j != G_NX; ++j) {
 			for (integer k = 0; k != G_NX; ++k) {
 				const integer iii1 = gindex(i, j, k);
+				const integer iii0 = gindex(i + H_BW, j + H_BW, k + H_BW);
 				space_vector const &com0iii1 = com0[iii1];
 				multipole const &Miii1 = M[iii1];
 				for (integer n = 0; n != NDIM; ++n) {
@@ -224,6 +337,30 @@ void grid::compute_interactions(gsolve_type type) {
 	std::fill(std::begin(L), std::end(L), ZERO);
 	std::fill(std::begin(L_c), std::end(L_c), ZERO);
 
+	if (is_leaf && is_root) {
+		auto const &centers = *com_ptr[0];
+		for (size_t i = 0; i < mon.size(); ++i) {
+			for (size_t j = i + 1; j < mon.size(); ++j) {
+				space_vector displacement;
+				real distance_squared = ZERO;
+				for (integer d = 0; d < NDIM; ++d) {
+					displacement[d] = centers[i][d] - centers[j][d];
+					distance_squared += sqr(displacement[d]);
+				}
+				real const inverse_distance = ONE / std::sqrt(distance_squared);
+				real const inverse_cube = inverse_distance * inverse_distance * inverse_distance;
+				L[i][0] -= mon[j] * inverse_distance;
+				L[j][0] -= mon[i] * inverse_distance;
+				for (integer d = 0; d < NDIM; ++d) {
+					real const gradient = displacement[d] * inverse_cube;
+					L[i](d) += mon[j] * gradient;
+					L[j](d) -= mon[i] * gradient;
+				}
+			}
+		}
+		return;
+	}
+
 	// Non-leaf nodes use taylor expansion
 	// For leaf node, calculates the gravitational potential between two particles
 	if (!is_leaf) {
@@ -240,7 +377,8 @@ void grid::compute_interactions(gsolve_type type) {
 		// (David)
 		// It is unclear what the underlying vectorization library does, if simd_len > architectural
 		// length (David)
-		hpx::parallel::for_loop_strided(for_loop_policy, 0, list_size, simd_len, [&com0, &this_ilist, list_size, type, this](std::size_t li) {
+		hpx::experimental::for_loop_strided(for_loop_policy, 0, list_size, simd_len, [&com0, &this_ilist, list_size, type, this](std::size_t li) {
+
 
 			// dX is distance between X and Y
 			// X and Y are the two cells interacting
@@ -355,8 +493,8 @@ void grid::compute_interactions(gsolve_type type) {
 //                     A1(a) = -m1() * D(a);
 //                     for (integer b = 0; b < NDIM; ++b) {
 //                         if (type != RHO) {
-//                             A0(a) -= m0(a) * D(a, b);
-//                             A1(a) -= m1(a) * D(a, b);
+//                             A0(a) -= m0(b) * D(a, b);
+//                             A1(a) -= m1(b) * D(a, b);
 //                         }
 //                         for (integer c = b; c < NDIM; ++c) {
 //                             const auto tmp1 = D(a, b, c) * (factor(c, b) * HALF);
@@ -373,8 +511,8 @@ void grid::compute_interactions(gsolve_type type) {
 				A1(a) = -m1() * D(a);
 				for (integer i = 0; i != 6; ++i) {
 					if (type != RHO && i < 3) {
-						A0(a) -= m0(a) * D[ab_idx_map[i]];
-						A1(a) -= m1(a) * D[ab_idx_map[i]];
+						A0(a) -= m0(i) * D[ab_idx_map[i]];
+						A1(a) -= m1(i) * D[ab_idx_map[i]];
 					}
 					const integer cb_idx = cb_idx_map[i];
 					const auto tmp1 = D[abc_idx_map[i]] * (factor[cb_idx] * HALF);
@@ -436,7 +574,7 @@ void grid::compute_interactions(gsolve_type type) {
 				A0[i] = m0[0] * tmp;
 			}
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+                std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
 
 			// potential and correction have been computed, no scatter the results
@@ -488,11 +626,17 @@ void grid::compute_interactions(gsolve_type type) {
 			// Extract the indices of the two interacting bodies (David)
 			const integer iii0 = ele.first;
 			const integer iii1 = ele.second;
+
 			// fetch both interacting bodies (monopoles) (David)
 			// broadcasts a single value
+#if defined(OCTOTIGER_LEGACY_VC)
 			L[iii0] += mon[iii1] * ele.four * d0;
 			L[iii1] += mon[iii0] * ele.four * d1;
-
+#else
+            v4sd four{ele.four[0], ele.four[1], ele.four[2], ele.four[3]};
+			L[iii0] += mon[iii1] * four * d0;
+			L[iii1] += mon[iii0] * four * d1;
+#endif
 		}
 	}
 
@@ -520,9 +664,10 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 	PROFILE();
 
 	auto &M = *M_ptr;
+	auto &mon = *mon_ptr;
 
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
-	hpx::parallel::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
 		taylor<4, simd_vector> n0;
@@ -589,7 +734,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 //                     A0(a) = m0() * D(a);
 //                     for (integer b = 0; b < NDIM; ++b) {
 //                         if (type != RHO) {
-//                             A0(a) -= m0(a) * D(a, b);
+//                             A0(a) -= m0(b) * D(a, b);
 //                         }
 //                         for (integer c = b; c < NDIM; ++c) {
 //                             const auto tmp = D(a, b, c) * (factor(c, b) * HALF);
@@ -604,7 +749,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 			A0(a) = m0() * D(a);
 			for (integer i = 0; i != 6; ++i) {
 				if (type != RHO && i < 3) {
-					A0(a) -= m0(a) * D[ab_idx_map[i]];
+					A0(a) -= m0(i) * D[ab_idx_map[i]];
 				}
 				const integer cb_idx = cb_idx_map[i];
 				const auto tmp = D[abc_idx_map[i]] * (factor[cb_idx] * HALF);
@@ -656,7 +801,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 		}
 
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+                std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
 		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
 			const integer iii0 = bnd.first[li + i];
@@ -686,8 +831,11 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 		const gravity_boundary_type &mpoles) {
 	PROFILE();
 
+	auto &M = *M_ptr;
+	auto &mon = *mon_ptr;
+
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
-	hpx::parallel::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
 		taylor<4, simd_vector> n0;
@@ -749,7 +897,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 //                     A0(a) = m0() * D(a);
 //                     for (integer b = 0; b < NDIM; ++b) {
 //                         if (type != RHO) {
-//                             A0(a) -= m0(a) * D(a, b);
+//                             A0(a) -= m0(b) * D(a, b);
 //                         }
 //                         for (integer c = b; c < NDIM; ++c) {
 //                             A0(a) += m0(c, b) * D(a, b, c) * (factor(b, c) * HALF);
@@ -763,7 +911,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 			A0(a) = m0() * D(a);
 			for (integer i = 0; i != 6; ++i) {
 				if (type != RHO && i < 3) {
-					A0(a) -= m0(a) * D[ab_idx_map[i]];
+					A0(a) -= m0(i) * D[ab_idx_map[i]];
 				}
 				const integer cb_idx = cb_idx_map[i];
 				A0(a) += m0[cb_idx] * D[abc_idx_map[i]] * (factor[cb_idx] * HALF);
@@ -792,7 +940,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 		}
 
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+                std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
 		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
 			const integer iii0 = bnd.first[li + i];
@@ -819,11 +967,12 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 	PROFILE();
 
 	auto &M = *M_ptr;
+	auto &mon = *mon_ptr;
 
 	std::array<real, NDIM> Xbase = { X[0][hindex(H_BW, H_BW, H_BW)], X[1][hindex(H_BW, H_BW, H_BW)], X[2][hindex(H_BW, H_BW, H_BW)] };
 
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
-	hpx::parallel::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &Xbase, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &Xbase, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
 		taylor<4, simd_vector> n0;
 		std::array<simd_vector, NDIM> dX;
 		std::array<simd_vector, NDIM> X;
@@ -904,7 +1053,7 @@ if (type != RHO) {
 		}
 
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
-                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+                std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
 		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
 			const integer iii0 = bnd.first[li + i];
@@ -933,12 +1082,14 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 		const gravity_boundary_type &mpoles) {
 	PROFILE();
 
+	auto &M = *M_ptr;
+	auto &mon = *mon_ptr;
 
 	// Coefficients for potential evaluation? (David)
 	alignas(64) double di0[8] = { 1. / dx, 1. / sqr(dx), 1. / sqr(dx), 1. / sqr(dx) };
 	const v4sd d0(di0, Vc::Aligned);
 
-	hpx::parallel::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &ilist_n_bnd, &d0, this](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &ilist_n_bnd, &d0, this](std::size_t si) {
 
 		boundary_interaction_type const &bnd = ilist_n_bnd[si];
 		const integer dsize = bnd.first.size();
@@ -948,7 +1099,12 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 
 		for (integer li = 0; li < dsize; ++li) {
 			const integer iii0 = bnd.first[li];
-			auto tmp1 = m0 * bnd.four[li];
+#if defined(OCTOTIGER_LEGACY_VC)
+            auto tmp1 = m0 * bnd.four[li];
+#else
+            v4sd four{bnd.four[li][0], bnd.four[li][1], bnd.four[li][2], bnd.four[li][3]};
+			auto tmp1 = m0 * four;
+#endif
 			expansion &Liii0 = L[iii0];
 			for (integer i = 0; i != 4; ++i) {
 				Liii0[i] += tmp1[i];
@@ -959,6 +1115,7 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 }
 
 void compute_ilist() {
+	std::cout << "Starting to compute ilist..." << std::endl;
 	// factor = 0.0;
 	// factor() += 1.0;
 	// for (integer a = 0; a < NDIM; ++a) {
@@ -1044,7 +1201,11 @@ void compute_ilist() {
 							const real tmp = sqr(x) + sqr(y) + sqr(z);
 							const real r = (tmp == 0) ? 0 : std::sqrt(tmp);
 							const real r3 = r * r * r;
-							v4sd four;
+#if defined(OCTOTIGER_LEGACY_VC)
+                            v4sd four;
+#else
+							std::array<real, 4> four;
+#endif
 							if (r > 0.0) {
 								four[0] = -1.0 / r;
 								four[1] = x / r3;
@@ -1163,6 +1324,7 @@ void compute_ilist() {
 			assert(found);
 		}
 	}
+	std::cout << "ilist initialized!" << std::endl;
 }
 
 // expansion_pass_type grid::compute_expansions_soa(
@@ -1687,6 +1849,7 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 		//         data.x->push_back((*(com_ptr[0]))[i]);
 		//     }
 		// }
+		integer iter = 0;
 		const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
 		if (is_leaf) {
 			data.m->reserve(list.size());
@@ -1699,6 +1862,7 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 			data.x->reserve(list.size());
 			for (auto i : list) {
 				const integer iii = i.second;
+				const integer top = M[iii].size();
 				data.M->push_back(M[iii]);
 				data.x->push_back((*(com_ptr[0]))[iii]);
 			}

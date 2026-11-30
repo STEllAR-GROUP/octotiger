@@ -16,6 +16,8 @@
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/profiler.hpp"
+#include "octotiger/stellar_eos/helmholtz_composition.hpp"
+#include "octotiger/stellar_eos/stellar_eos.hpp"
 
 template<int NDIM>
 int physics<NDIM>::field_count() {
@@ -23,30 +25,151 @@ int physics<NDIM>::field_count() {
 }
 
 template<int NDIM>
+safe_real physics<NDIM>::deg_pres(safe_real x) {
+	safe_real p;
+	if (x < 0.001) {
+		p = 1.6 * A_ * std::pow(x, 5);
+	} else {
+		p = A_ * (x * (2 * x * x - 3) * std::sqrt(x * x + 1) + 3 * asinh(x));
+	}
+	return p;
+}
+
+template<int NDIM>
+safe_real physics<NDIM>::pres_IPR(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2, int &iter_num, const safe_real tol, const int max_iter) {
+//	printf("%i : %e + %e * %e + %e * %e^4 = %e\n", iter_num, a0, a1, t, a2, t, pres_IPR_ft(t, a0, a1, a2)); 
+	if (std::abs(pres_IPR_ft(t, a0, a1, a2)) < tol) {
+		return t;
+	}
+	if (iter_num > max_iter) {
+		std::cout << "Exceeded number of Iteration in Newton-Rahpson method! aborting\n";
+		std::cout << "Maximum number of iteration " << max_iter << ". Current iteration find: " << a0 << "+" << a1 << "*" << t << "+" << a2 << "*" << t << "^4=" << pres_IPR_ft(t, a0, a1, a2) << "\n";
+		abort();
+	}
+	iter_num++;
+	return pres_IPR(t - pres_IPR_ft(t, a0, a1, a2) / pres_IPR_dft(t, a0, a1, a2), a0, a1, a2, iter_num, tol, max_iter);
+}
+
+template<int NDIM>
+safe_real physics<NDIM>::pres_IPR_ft(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2) {
+        return (-a0 + a1 * t + a2 * t * t * t * t);
+}
+
+template<int NDIM>
+safe_real physics<NDIM>::pres_IPR_dft(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2) {
+        return (a1 + 4 * a2 * t * t * t);
+}
+
+template<int NDIM>
+safe_real physics<NDIM>::get_mu_average(std::vector<safe_real> u) {
+	safe_real mu_avg_inv = 0.0;
+        for (int s = 0; s < n_species_; s++) {
+                mu_avg_inv += (u[spc_i + s] / u[rho_i]) / mu_[s];
+//		printf("mu %i = %e, X %i = %e\n", s+1, mu_[s], s+1, u[spc_i + s] / u[rho_i]);
+        }
+        return INVERSE(mu_avg_inv);
+}
+
+template<int NDIM>
+template<class Field>
+std::pair<double, double> physics<NDIM>::helmholtzPressureAndSoundSpeed(Field const &field) {
+	double const rho = field(rho_i);
+	double momentumSquared = 0.0;
+	for (int d = 0; d < NDIM; ++d) {
+		double const momentum = field(sx_i + d);
+		momentumSquared += momentum * momentum;
+	}
+	double const internal = helmholtz_internal_energy(
+		field(egas_i), 0.5 * momentumSquared / rho, field(tau_i), fgamma_, de_switch_1);
+	auto const composition = helmholtz_composition(rho, [&](int s) { return field(spc_i + s); });
+	return helmholtzEos_->pressure_and_soundspeed(rho, internal, composition.first, composition.second);
+}
+
+template<int NDIM>
 void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
+	if (helmholtzEos_ != nullptr) {
+		auto const result = helmholtzPressureAndSoundSpeed([&](int f) { return u[f]; });
+		p = result.first;
+		cs = result.second;
+		v = u[sx_i + dim] / u[rho_i];
+		return;
+	}
 	const auto rho = u[rho_i];
-	const auto rhoinv = safe_real(1.) / rho;
+	const auto rhoinv = INVERSE(rho);
+	double hdeg = 0.0, pdeg = 0.0, edeg = 0.0, dpdeg_drho = 0.0;
+	if (A_ != 0.0) {
+		const auto x = std::pow(rho / B_, 1.0 / 3.0);
+		hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
+		pdeg = deg_pres(x);
+		if (x > 0.001) {
+			edeg = rho * hdeg - pdeg;
+		} else {
+			edeg = 2.4 * A_ * std::pow(x, 5);
+		}
+		dpdeg_drho = 8.0 / 3.0 * A_ / B_ * x * x / std::sqrt(x * x + 1.0);
+	}
 	safe_real ek = 0.0;
 	for (int dim = 0; dim < NDIM; dim++) {
 		ek += pow(u[sx_i + dim], 2) * rhoinv * safe_real(0.5);
 	}
-	auto ein = u[egas_i] - ek;
-	if (ein < de_switch_1 * u[egas_i]) {
-		ein = u[ein_i];
-	}
+	auto ein = u[egas_i] - ek - edeg;
+	safe_real z;
+	if (IPR_RC_ != 0.0) { 
+		ein = std::max(IPR_eint_floor, ein);
+		int it_num = 0;
+		const auto mu_avg = get_mu_average(u); // get mu by specie weight fractions
+//		printf("mu avg = %e\n", mu_avg);
 
-	safe_real abar = 0.0;
-	safe_real zbar = 0.0;
-	for (int s = 0; s < n_species_; s++) {
-		abar += u[spc_i + s] / A[s];
-		zbar += Z[s] * u[spc_i + s] / A[s];
+		const auto t0 = mu_avg * ein * (fgamma_ - 1.0) / (IPR_IC_ * rho); // the first guess assumes only thermal pressure
+		// gets temperature according to total internal energy by the Newton-Raphson method
+		auto t = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * ein * (fgamma_ - 1.0)), IPR_RC_ / ein, it_num, IPR_NR_tol, IPR_NR_maxiter);
+//		printf("Tgas = %.15e,  %.15e * %.15e * %.15e + %.15e * %.15e^4 = %.15e\n", t0, IC_ / mu_avg / (fgamma_ - 1.0), rho, t, RC_, t, ein);
+//		printf("Newton solution: %15e after %i\n", t, it_num);		
+		p = IPR_IC_ * rho * t / mu_avg + IPR_RC_ * t * t * t * t / 3.0;
+
+		if (IPR_test) {
+			const auto t2 = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * p ), IPR_RC_ / 3.0 / p, it_num, IPR_NR_tol, IPR_NR_maxiter);
+			const auto ein2 = IPR_IC_ * rho * t / (fgamma_ - 1.0) / mu_avg + IPR_RC_ * t * t * t * t;
+			if (std::abs(ein2 - ein) > IPR_NR_tol) {
+				printf("problem in eos: %e\n", ein - ein2);
+			}
+		}
+
+		// computation of some thermodynamic qunatities to derive the sound speed (based on Kippenhahn book chapter 13.2)
+		const auto pinv = INVERSE(p);
+		const auto beta = IPR_IC_ * rho * t / mu_avg * pinv; //  pgas / p
+		//printf("pgas = %e, prad = %e, p = %e, beta = %e\n", beta * p, (1.0 - beta) * p, p, beta);
+		safe_real gamma1;
+		if (beta <= 0.001) {
+			gamma1 = 4.0/3.0 + beta / 6.0;
+		} else {
+			const auto alpha = INVERSE(beta); // dln(rho)/dln(P) at constant T
+			const auto delta = (4.0 - 3.0 * beta) * alpha;  // -dln(rho)/dln(T) at constant P
+			const auto invden = INVERSE(fgamma_ / (fgamma_ -1) + 4.0 * (1.0 - beta) * (4.0 + beta) * alpha * alpha);
+			const auto nab_ad = (1.0 + (1.0 - beta) * (4.0 + beta) * alpha * alpha) * invden; // dln(T)/dln(P) at constant entropy
+			gamma1 = INVERSE(alpha - delta * nab_ad); // dln(P)/dln(rho) at constant entropy
+		}
+		z = p * gamma1 * rhoinv;
+	//	printf("p = %e, cs^2 = %e, gamma = %e\n", p, z, fgamma_);
+		if( z < 0.0 ) {
+			printf( "%e %e %e %e %e %e %e %e %e\n", p, rhoinv, gamma1, t, ein, beta, mu_avg, ek, edeg);
+		}
+	} else { // WD or ideal eos
+                if (ein <= de_switch_1 * u[egas_i]) {
+                        ein = POWER(u[tau_i], fgamma_);
+                }
+                const double dp_drho = dpdeg_drho + (fgamma_ - 1.0) * ein * rhoinv;
+                const double dp_deps = (fgamma_ - 1.0) * rho;
+                auto const pthermal = (fgamma_ - 1.0) * ein;
+                p = pthermal + pdeg;
+                // The cold contribution is already in dpdeg_drho: c^2 = dPdeg/drho + gamma * Pthermal/rho.
+                z = pthermal * rhoinv * rhoinv * dp_deps + dp_drho;
+                if( z < 0.0 ) {
+                        printf( "%e %e %e %e %e %e %e %e %e\n", p, rhoinv, dpdeg_drho, dp_deps, ein, dp_drho, u[tau_i], ek, edeg);
+                }
 	}
-	abar = u[rho_i] / abar;
-	zbar *= abar / u[rho_i];
 	v = u[sx_i + dim] * rhoinv;
-	auto tmp = eos->pressure_and_soundspeed(u[rho_i], ein, abar, zbar);
-	cs = tmp.second;
-	p = tmp.first;
+	cs = SQRT(z);
 }
 
 template<int NDIM>
@@ -82,7 +205,15 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 	auto dir = geo.direction();
 	const static auto is = geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW);
 	for (auto i : is) {
-	safe_real ek = 0.0;
+		double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
+		if (A_ != 0.0) {
+			const auto x = std::pow(U[rho_i][i] / B_, 1.0 / 3.0);
+			hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
+			pdeg = deg_pres(x);
+			edeg = U[rho_i][i] * hdeg - pdeg;
+		}
+
+		safe_real ek = 0.0;
 		for (int dim = 0; dim < NDIM; dim++) {
 			ek += U[sx_i + dim][i] * U[sx_i + dim][i];
 		}
@@ -91,9 +222,21 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 		for (int d = 0; d < geo.NDIR; d++) {
 			egas_max = std::max(egas_max, U[egas_i][i + dir[d]]);
 		}
-		safe_real ein = U[egas_i][i] - ek;
-		if (ein > de_switch_2 * egas_max) {
-			U[ein_i][i] = ein;
+		safe_real ein = U[egas_i][i] - ek - edeg;
+		if (IPR_RC_ != 0.0) {
+			ein = std::max(IPR_eint_floor, ein);
+        		safe_real mu_avg_inv = 0.0, rho =0.0;
+        		for (int s = 0; s < n_species_; s++) {
+                		mu_avg_inv += U[spc_i + s][i] / mu_[s];
+				rho += U[spc_i + s][i];
+                        }
+                	const auto mu_avg = rho * INVERSE(mu_avg_inv); // get mu by specie weight fractions
+			const auto t0 = mu_avg * ein * (fgamma_ - 1.0) / (IPR_IC_ * rho); // the first guess assumes only thermal pressure
+                        // gets temperature according to total internal energy by the Newton-Raphson methoda
+                        int it_num = 0;
+                        U[tau_i][i] = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * ein * (fgamma_ - 1.0)), IPR_RC_ / ein, it_num, IPR_NR_tol, IPR_NR_maxiter);
+		} else if (ein > de_switch_2 * egas_max) {
+			U[tau_i][i] = POWER(ein, 1.0 / fgamma_);
 		}
 		if (rho_sink_radius_ > 0.0) {
 			double r = 0.0;
@@ -106,7 +249,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 					U[spc_i + s][i] = rho_sink_floor_ / n_species_;
 				}
 				U[rho_i][i] = rho_sink_floor_;
-				U[ein_i][i] = rho_sink_floor_;
+				U[tau_i][i] = std::pow(rho_sink_floor_, 1.0 / fgamma_);
 				U[egas_i][i] = rho_sink_floor_;
 				for (int dim = 0; dim < NDIM; dim++) {
 					U[sx_i + dim][i] = 0.0;
@@ -119,52 +262,16 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 
 template<int NDIM>
 template<int INX>
-void physics<NDIM>::derivative_source(hydro::state_type &dudt, const hydro::state_type &U, const std::vector<std::vector<std::vector<safe_real>>> &Q,
-		const hydro::x_type X, safe_real omega, safe_real dx) {
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto faces = geo.face_pts();
-	static constexpr auto weights = geo.face_weight();
-	for (const auto &i : geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW)) {
-		safe_real div_V = 0.0;
-		for (int dim = 0; dim < NDIM; dim++) {
-			for (int fi = 0; fi < geo.NFACEDIR; fi++) {
-				const auto dm = faces[dim][fi];
-				const auto dp = geo.flip_dim(dm, dim);
-				const auto rhopr = Q[rho_i][dm][i + geo.H_DN[dim]];
-				const auto rhopl = Q[rho_i][dp][i];
-				const auto rhomr = Q[rho_i][dm][i];
-				const auto rhoml = Q[rho_i][dp][i - geo.H_DN[dim]];
-				const auto upr = Q[sx_i + dim][dm][i + geo.H_DN[dim]] / rhopr;
-				const auto upl = Q[sx_i + dim][dp][i] / rhopl;
-				const auto umr = Q[sx_i + dim][dm][i] / rhomr;
-				const auto uml = Q[sx_i + dim][dp][i - geo.H_DN[dim]] / rhoml;
-				div_V += 0.5 * weights[fi] * (upr + upl - umr - uml) / dx;
-			}
-		}
-		double abar = 0.0;
-		double zbar = 0.0;
-		for (int si = 0; si < n_species_; si++) {
-			abar += U[spc_i + si][i] / A[si];
-			zbar += Z[si] * U[spc_i + si][i] / A[si];
-		}
-		abar = U[rho_i][i] / abar;
-		zbar *= abar / U[rho_i][i];
-		const auto p = eos->pressure_from_energy(U[rho_i][i], U[ein_i][i], abar, zbar);
-		dudt[ein_i][i] -= p * div_V;
-	}
-}
-
-template<int NDIM>
-template<int INX>
 void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type X, safe_real omega,
 		safe_real dx) {
 	static const cell_geometry<NDIM, INX> geo;
+	static constexpr auto levi_civita = geo.levi_civita();
 	for (const auto &i : geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW)) {
-		if (NDIM == 3) {
+		if HOST_CONSTEXPR (NDIM == 3) {
 			dudt[lx_i][i] += U[ly_i][i] * omega;
 			dudt[ly_i][i] -= U[lx_i][i] * omega;
 		}
-		if (NDIM >= 2) {
+		if HOST_CONSTEXPR (NDIM >= 2) {
 			dudt[sx_i][i] += U[sy_i][i] * omega;
 			dudt[sy_i][i] -= U[sx_i][i] * omega;
 		}
@@ -197,7 +304,7 @@ void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, 
 
 template<int NDIM>
 template<int INX>
-const hydro::state_type& physics<NDIM>::pre_recon(const hydro::state_type &U, const hydro::x_type X, safe_real omega, bool angmom) {
+hydro::state_type const &physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega) {
 	PROFILE();
 	static const cell_geometry<NDIM, INX> geo;
 	static const auto indices = geo.find_indices(0, geo.H_NX);
@@ -214,6 +321,9 @@ const hydro::state_type& physics<NDIM>::pre_recon(const hydro::state_type &U, co
 					auto &s = V[sx_i + dim][i];
 					V[egas_i][i] -= 0.5 * s * s * rhoinv;
 					s *= rhoinv;
+				}
+				for (int si = 0; si < n_species_; si++) {
+					V[spc_i + si][i] *= rhoinv;
 				}
 				V[pot_i][i] *= rhoinv;
 			}
@@ -265,6 +375,23 @@ const hydro::state_type& physics<NDIM>::pre_recon(const hydro::state_type &U, co
 }
 
 template<int NDIM>
+void physics<NDIM>::set_degenerate_eos(safe_real a, safe_real b) {
+	A_ = a;
+	B_ = b;
+}
+
+template<int NDIM>
+void physics<NDIM>::set_ideal_plus_rad_eos(safe_real ideal_coeff, safe_real rad_coeff, safe_real NR_tol, int NR_maxiter, bool eos_test, safe_real min_eint) {
+        IPR_IC_ = ideal_coeff;
+        IPR_RC_ = rad_coeff;
+	IPR_NR_tol = NR_tol;
+	IPR_NR_maxiter = NR_maxiter;
+	IPR_test = eos_test;
+	IPR_eint_floor = min_eint;
+}
+
+
+template<int NDIM>
 void physics<NDIM>::set_dual_energy_switches(safe_real one, safe_real two) {
 	de_switch_1 = one;
 	de_switch_2 = two;
@@ -273,6 +400,17 @@ void physics<NDIM>::set_dual_energy_switches(safe_real one, safe_real two) {
 template<int NDIM>
 void physics<NDIM>::set_fgamma(safe_real fg) {
 	fgamma_ = fg;
+}
+
+template<int NDIM>
+void physics<NDIM>::set_mu(std::vector<safe_real> atomic_mass, std::vector<safe_real> atomic_number) {
+//	std::vector<safe_real> mu_temp(n_species_);
+	mu_.resize(n_species_);
+        for (int i = 0; i < n_species_; i++) {
+                mu_[i] = atomic_mass[i] / (atomic_number[i] + 1.);
+//		printf("A = %e, Z = %e, mu %i = %e\n", atomic_mass[i], atomic_number[i], i+1, mu_[i]);
+	}
+//	mu_ = mu_temp;
 }
 
 template<int NDIM>
@@ -285,26 +423,32 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 	static thread_local std::vector<safe_real> P(geo.H_N3);
 	for (int j = 0; j < geo.H_NX_XM2; j++) {
 		for (int k = 0; k < geo.H_NX_YM2; k++) {
+#pragma ivdep
 			for (int l = 0; l < geo.H_NX_ZM2; l++) {
 				const int i = geo.to_index(j + 1, k + 1, l + 1);
+				if (helmholtzEos_ != nullptr) {
+					P[i] = helmholtzPressureAndSoundSpeed([&](int f) { return U[f][i]; }).first;
+					continue;
+				}
+				const auto rho = U[rho_i][i];
 				const auto rhoinv = 1.0 / U[rho_i][i];
+				double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
+				if (A_ != 0.0) {
+					const auto x = std::pow(rho / B_, 1.0 / 3.0);
+					hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
+					pdeg = deg_pres(x);
+					edeg = rho * hdeg - pdeg;
+				}
 				safe_real ek = 0.0;
 				for (int dim = 0; dim < NDIM; dim++) {
 					ek += pow(U[sx_i + dim][i], 2) * rhoinv * safe_real(0.5);
 				}
-				auto ein = U[egas_i][i] - ek;
+				auto ein = U[egas_i][i] - ek - edeg;
 				if (ein < de_switch_1 * U[egas_i][i]) {
-					ein = U[ein_i][i];
+					//	printf( "%e\n", U[tau_i][i]);
+					ein = pow(U[tau_i][i], fgamma_);
 				}
-				safe_real abar = 0.0;
-				safe_real zbar = 0.0;
-				for (int s = 0; s < n_species_; s++) {
-					abar += U[spc_i + s][i] / A[s];
-					zbar += Z[s] * U[spc_i + s][i] / A[s];
-				}
-				abar = U[rho_i][i] / abar;
-				zbar *= abar / U[rho_i][i];
-				P[i] = eos->pressure_from_energy(U[rho_i][i], ein, abar, zbar);
+				P[i] = (fgamma_ - 1.0) * ein + pdeg;
 			}
 		}
 	}
@@ -312,6 +456,7 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 		const auto di = dir[d];
 		for (int j = 0; j < geo.H_NX_XM4; j++) {
 			for (int k = 0; k < geo.H_NX_YM4; k++) {
+#pragma ivdep
 				for (int l = 0; l < geo.H_NX_ZM4; l++) {
 					constexpr auto K0 = 0.1;
 					const int i = geo.to_index(j + 2, k + 2, l + 2);
@@ -330,16 +475,30 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 
 template<int NDIM>
 template<int INX>
-void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, const hydro::x_type X, safe_real omega, bool angmom) {
+void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega) {
 	PROFILE();
 	static const cell_geometry<NDIM, INX> geo;
 	static const auto indices = geo.find_indices(2, geo.H_NX - 2);
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 	const auto xloc = geo.xloc();
 	static constexpr auto levi_civita = geo.levi_civita();
+	auto dir = geo.direction();
 
 	for (int d = 0; d < geo.NDIR; d++) {
 		if (d != geo.NDIR / 2) {
+			if (NDIM >= 2) {
+				for (int j = 0; j < geo.H_NX_XM4; j++) {
+					for (int k = 0; k < geo.H_NX_YM4; k++) {
+#pragma ivdep
+						for (int l = 0; l < geo.H_NX_ZM4; l++) {
+							const int i = geo.to_index(j + 2, k + 2, l + 2);
+							Q[sx_i][d][i] -= omega * (X[1][i] + 0.5 * xloc[d][1] * dx);
+							Q[sy_i][d][i] += omega * (X[0][i] + 0.5 * xloc[d][0] * dx);
+						}
+					}
+				}
+			}
+
 			for (int n = 0; n < geo.NANGMOM; n++) {
 				for (int q = 0; q < NDIM; q++) {
 					for (int m = 0; m < NDIM; m++) {
@@ -350,6 +509,7 @@ void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> 
 #pragma ivdep
 									for (int l = 0; l < geo.H_NX_ZM4; l++) {
 										const int i = geo.to_index(j + 2, k + 2, l + 2);
+										const auto rho = Q[rho_i][d][i];
 										Q[lx_i + n][d][i] += lc * (X[m][i] + 0.5 * xloc[d][m] * dx) * Q[sx_i + q][d][i];
 									}
 								}
@@ -489,7 +649,7 @@ void physics<NDIM>::analytic_solution(test_type test, hydro::state_type &U, cons
 		}
 
 		U[rho_i][i] = den;
-		U[ein_i][i] = pre / (fgamma_ - 1.0);
+		U[tau_i][i] = pow(pre / (fgamma_ - 1.0), 1.0 / fgamma_);
 		U[egas_i][i] = pre / (fgamma_ - 1.0) + 0.5 * den * vel * vel;
 		U[spc_i][i] = den;
 	}
@@ -498,16 +658,13 @@ void physics<NDIM>::analytic_solution(test_type test, hydro::state_type &U, cons
 template<int NDIM>
 void physics<NDIM>::set_n_species(int n) {
 	n_species_ = n;
-	A = decltype(A)();
-	Z = decltype(Z)();
-	A.resize(n,1.);
-	Z.resize(n,1.);
 }
 
 template<int NDIM>
 void physics<NDIM>::update_n_field() {
-	nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + n_species_;
-	;
+	// nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + n_species_;
+	// ;
+  nf_ = (4 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) )) + n_species_;
 }
 
 template<int NDIM>
@@ -539,6 +696,11 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 		}
 		break;
 	}
+	const auto xlocs = geo.xloc();
+	const auto weights = geo.volume_weight();
+	std::array < safe_real, NDIM > x;
+	safe_real rho = 0, vx = 0, vy = 0, vz = 0, p = 0, r;
+	safe_real x2, xsum;
 	for (int dim = 0; dim < NDIM; dim++) {
 		X[dim].resize(geo.H_N3);
 	}
@@ -562,6 +724,8 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 		for (int f = 0; f < nf_; f++) {
 			U[f][i] = 0.0;
 		}
+		const auto xlocs = geo.xloc();
+		const auto weights = geo.volume_weight();
 		std::array < safe_real, NDIM > x;
 		double rho = 0, vx = 0, vy = 0, vz = 0, p = 0, r;
 		safe_real x2, xsum, xhalf;
@@ -625,10 +789,10 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 //				rho = 1.0;
 //				/**************/
 			vx = v * X[0][i] / r;
-			if (NDIM >= 2) {
+			if constexpr (NDIM >= 2) {
 				vy = v * X[1][i] / r;
 			}
-			if  (NDIM == 3) {
+			if constexpr (NDIM == 3) {
 				vz = v * X[2][i] / r;
 			}
 			U[rho_i][i] += rho;
@@ -640,7 +804,7 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 #endif
 		case KH:
 
-			U[physics < NDIM > ::ein_i][i] = 1.0;
+			U[physics < NDIM > ::tau_i][i] = 1.0;
 			p = 1.0;
 			if (x[1] < 0.0) {
 				rho = 1.0 + eps();
@@ -669,12 +833,12 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 		}
 		U[sx_i][i] += (rho * vx);
 		U[egas_i][i] += (p / (fgamma_ - 1.0) + 0.5 * rho * vx * vx);
-		U[ein_i][i] += p / (fgamma_ - 1.0);
-		if  (NDIM >= 2) {
+		U[tau_i][i] += (std::pow(p / (fgamma_ - 1.0), 1.0 / fgamma_));
+		if HOST_CONSTEXPR (NDIM >= 2) {
 			U[sy_i][i] += rho * vy;
 			U[egas_i][i] += 0.5 * rho * vy * vy;
 		}
-		if  (NDIM >= 3) {
+		if HOST_CONSTEXPR (NDIM >= 3) {
 			U[sz_i][i] += rho * vz;
 			U[egas_i][i] += 0.5 * rho * vz * vz;
 		}

@@ -4,6 +4,14 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #define __NPHYSCON__
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+
+#include <hpx/hpx.hpp>
+#include <hpx/collectives/broadcast_direct.hpp>
+
 #include "octotiger/future.hpp"
 #include "octotiger/grid.hpp"
 #include "octotiger/node_server.hpp"
@@ -11,15 +19,10 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/safe_math.hpp"
+#include "octotiger/stellar_eos/helmholtz_eos.hpp"
 #include "octotiger/util.hpp"
 
-#include <hpx/hpx.hpp>
-#include <hpx/collectives/broadcast.hpp>
-
-#include <array>
-#include <cmath>
-#include <cstdio>
-#include <functional>
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
 
 physcon_t& physcon() {
 	static physcon_t physcon_ = { 1, 1, 1, 1, 1.0, 1.0, 1.0, 1.0 };
@@ -33,18 +36,30 @@ real find_T_rad_gas(real p, real rho, real mu) {
 	const real cr = (4.0 * physcon().sigma) / (3.0 * physcon().c);
 	real T = std::min(p / (cg * rho), std::pow(p / cr, 0.25));
 	real dfdT, f;
-	for (int i = 0; i != 6; ++i) {
-		f = cg * rho * T + cr * std::pow(T, 4) - p;
-		dfdT = cg * rho + 4.0 * cr * std::pow(T, 3);
+	for (int i = 0; i != opts().ipr_nr_maxiter; ++i) {
+		f = cg * rho * T / p + cr * std::pow(T, 4) / p - 1.0;
+		if (std::abs(f) < opts().ipr_nr_tol) {
+			return T;
+		}
+		dfdT = cg * rho / p + 4.0 * cr * std::pow(T, 3) / p;
 		T -= f / dfdT;
 	}
-//	printf("%e\n", f / (T * dfdT));
+        std::cout << "Error: exceeded number of iterations in Newton-Rahpson method, could not find accurate temperature.\n";
+        std::cout << "Maximum number of iteration " << opts().ipr_nr_maxiter << ". Current iteration find: " << -1.0 << "+" << cg << "*" << T << "+" << cr << "*" << T << "^4=" << f << "\n";
+	abort();
 	return T;
 }
 
+real find_ei_rad_gas(real p, real rho, real mu, real gamma, real &T) {
+	T = find_T_rad_gas(p, rho, mu);
+        const real cg_e = physcon().kb / (mu * physcon().mh) / (gamma - 1.0);
+        const real cr_e = (4.0 * physcon().sigma) / physcon().c;
+	return cg_e * rho * T + cr_e * std::pow(T, 4); 
+}
+
 void these_units(real &m, real &l, real &t, real &k) {
-	const real Acgs = 6.00233345657677e+22;
-	const real Bcgs = 2 * 9.73931565123750e+05;
+	const real Acgs = 6.00228e+22;
+	const real Bcgs = 2 * 9.81011e+5;
 	const real Gcgs = 6.67259e-8;
 	const real kbcgs = 1.380658e-16;
 	real m1, l1, t1, k1;
@@ -64,6 +79,7 @@ void these_units(real &m, real &l, real &t, real &k) {
 		real m2 = std::pow(A / G, 1.5) / (B * B);
 		real l2 = std::sqrt(A / G) / B;
 		real t2 = 1.0 / std::sqrt(B * G);
+		real k2 = (m2 * l2 * l2) / (t2 * t2) / kb;
 		m = m2 / m1;
 		l = l2 / l1;
 		t = t2 / t1;
@@ -126,10 +142,15 @@ void normalize_constants() {
 		opts().code_to_s = 1.0 / t;
 		opts().code_to_cm = 1.0 / l;
 	}
-
+	if (opts().eos == HELMHOLTZ) {
+		get_helmholtz_eos().set_units(opts().code_to_g, opts().code_to_cm, opts().code_to_s);
+	}
 }
 
 void set_units(real m, real l, real t, real k) {
+    if (opts().eos == HELMHOLTZ) {
+        get_helmholtz_eos().set_units(1.0 / m, 1.0 / l, 1.0 / t);
+    }
 //	m = 1.0 / m;
 //	l = 1.0 / l;
 //	t = 1.0 / t;
@@ -229,7 +250,6 @@ void set_AB(real a, real b) {
 	physcon().A = a;
 	physcon().B = b;
 	normalize_constants();
-	grid::set_units();
 }
 
 HPX_PLAIN_ACTION(grid::static_change_units, static_change_units_action);
@@ -255,22 +275,19 @@ hpx::future<void> grid::static_change_units(real m, real l, real t, real k) {
 	return f;
 }
 
-void mean_ion_weight(const specie_state_t<> species, real &abar, real& zbar, real &X, real &Z) {
+void mean_ion_weight(const specie_state_t<> species, real &mmw, real &X, real &Z) {
 //	real N;
 	real mtot = 0.0;
 	real ntot = 0.0;
 	X = Z = 0;
-	zbar = 0.0;
 	for (integer i = 0; i != opts().n_species; ++i) {
 		const real m = species[i];
-		ntot += m / opts().atomic_mass[i];
-		zbar += m * opts().atomic_number[i] / opts().atomic_mass[i];
+		ntot += m * (opts().atomic_number[i] + 1.0) / opts().atomic_mass[i];
 		X += m * opts().X[i];
 		Z += m * opts().Z[i];
 		mtot += m;
 	}
-	abar = mtot / ntot;
-	zbar *= abar / mtot;
+	mmw = mtot / ntot;
 	X /= mtot;
 	Z /= mtot;
 }
@@ -356,3 +373,4 @@ void rad_coupling_vars(real rho, real e, real mmw, real &bp, real &kp, real &dkp
 	dbde = 4.0 * bp * einv;
 }
 
+#endif

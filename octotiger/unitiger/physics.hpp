@@ -6,23 +6,22 @@
 #ifndef OCTOTIGER_UNITIGER_PHYSICS_HPP_
 #define OCTOTIGER_UNITIGER_PHYSICS_HPP_
 
+#include <utility>
+
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
-#include "octotiger/stellar_eos/stellar_eos.hpp"
-#include "octotiger/stellar_eos/ideal_eos.hpp"
-#include <functional>
-#include <vector>
+
+class stellar_eos;
 
 template<int NDIM>
 struct physics {
-	static constexpr char const *field_names3[] =
-			{ "rho", "egas", "ein", "pot", "sx", "sy", "sz", "zx", "zy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
-	static constexpr char const *field_names2[] = { "rho", "egas", "ein", "pot", "sx", "sy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
-	static constexpr char const *field_names1[] = { "rho", "egas", "ein", "pot", "sx", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
+	static constexpr char const *field_names3[] = { "rho", "egas", "tau", "pot", "sx", "sy", "sz", "zx", "zy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
+	static constexpr char const *field_names2[] = { "rho", "egas", "tau", "pot", "sx", "sy", "zz", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
+	static constexpr char const *field_names1[] = { "rho", "egas", "tau", "pot", "sx", "spc_1", "spc_2", "spc_3", "spc_4", "spc_5" };
 	static constexpr int rho_i = 0;
 	static constexpr int egas_i = 1;
-	static constexpr int ein_i = 2;
+	static constexpr int tau_i = 2;
 	static constexpr int pot_i = 3;
 	static constexpr int sx_i = 4;
 	static constexpr int sy_i = 5;
@@ -30,10 +29,11 @@ struct physics {
 	static constexpr int lx_i = 4 + NDIM;
 	static constexpr int ly_i = 5 + NDIM;
 	static constexpr int lz_i = 6 + NDIM;
-	static constexpr int spc_i = 4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2));
+    // std::pow is not constexpr in device code! Workaround with ternary operator:
+	//static constexpr int spc_i = 4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2));
+    static constexpr int spc_i = 4 + NDIM + (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0));
 	static safe_real de_switch_1;
 	static safe_real de_switch_2;
-	static stellar_eos* eos;
 
 	enum test_type {
 		SOD, BLAST, KH, CONTACT, KEPLER
@@ -62,7 +62,9 @@ struct physics {
 
 	static void set_fgamma(safe_real fg);
 
-	static void to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real &c, int dim);
+	static void to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real& c, int dim);
+	// static void to_prim_experimental(const double rho, const double sx, const double tau, const double egas, safe_real &p, safe_real &v, safe_real& c, int dim);
+	static void to_prim_experimental(const std::vector<double> &u, double &p, double &v, double &cs, const int dim) noexcept;
 
 	static void enforce_outflows(hydro::state_type &U, const hydro::x_type &X, int face) {
 
@@ -71,23 +73,32 @@ struct physics {
 	template<int INX>
 	static void physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x,
 			std::array<safe_real, NDIM> &vg);
+	template<int INX>
+	static void physical_flux_experimental(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x,
+			std::array<safe_real, NDIM> &vg);
 
 	template<int INX>
-	static void post_process(hydro::state_type &U, const hydro::x_type &X, safe_real dx);
+	static void post_process(hydro::state_type &U, const hydro::x_type& X, safe_real dx);
+
+	static void set_degenerate_eos(safe_real, safe_real);
+	static void set_helmholtz_eos(stellar_eos *eos) {
+		helmholtzEos_ = eos;
+		if (eos != nullptr) {
+			A_ = 0.0;
+			IPR_RC_ = 0.0;
+		}
+	}
+        static void set_ideal_plus_rad_eos(safe_real, safe_real, safe_real, int, bool, safe_real);
 
 	template<int INX>
 	static void source(hydro::state_type &dudt, const hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type X, safe_real omega, safe_real dx);
 
-	template<int INX>
-	static void derivative_source(hydro::state_type &dudt, const hydro::state_type &U, const std::vector<std::vector<std::vector<safe_real>>> &Q,
-			const hydro::x_type X, safe_real omega, safe_real dx);
-
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static const hydro::state_type& pre_recon(const hydro::state_type &U, const hydro::x_type X, safe_real omega, bool angmom);
+	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega);
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, const hydro::x_type X, safe_real omega, bool angmom);
+	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega);
 	template<int INX>
 	using comp_type = hydro_computer<NDIM, INX, physics<NDIM>>;
 
@@ -101,65 +112,62 @@ struct physics {
 	static const std::vector<std::vector<double>>& find_contact_discs(const hydro::state_type &U);
 
 	static void set_n_species(int n);
+	static int get_n_species() {
+    return n_species_;
+  }
 
 	static void update_n_field();
+
+	static safe_real get_mu_average(std::vector<safe_real> u);
+
+	static void set_mu(std::vector<safe_real>, std::vector<safe_real>);
 
 	static void set_dual_energy_switches(safe_real one, safe_real two);
 
 	static void set_central_force(safe_real GM) {
 		GM_ = GM;
 	}
-	static int get_angmom_index() {
-		return sx_i;
-	}
 
 	template<int INX>
 	static void enforce_outflow(hydro::state_type &U, int dim, int dir);
 
-	using eos_func = std::function<double(double,double,double, double)>;
-	using eos_func2 = std::function<std::pair<double,double>(double,double,double, double)>;
-
-
-	static void set_atomic_data(const std::vector<double> a, const std::vector<double> z) {
-		for (int s = 0; s < n_species_; s++) {
-			A[s] = a[s];
-			Z[s] = z[s];
-		}
-	}
-
-	static void set_stellar_eos(stellar_eos* e) {
-		delete eos;
-		eos = e;
-	}
-
-private:
+public:
 	static safe_real rho_sink_radius_;
 	static safe_real rho_sink_floor_;
 	static int nf_;
 	static int n_species_;
 	static safe_real fgamma_;
+	static safe_real A_;
+	static safe_real B_;
+	static safe_real IPR_IC_;
+	static safe_real IPR_RC_;
+	static safe_real IPR_NR_tol;
+	static int IPR_NR_maxiter;
+	static bool IPR_test;
+	static safe_real IPR_eint_floor;
+	static std::vector<safe_real> mu_;
 	static safe_real GM_;
-	static std::vector<safe_real> A;
-	static std::vector<safe_real> Z;
+	static safe_real deg_pres(safe_real x);
+	static safe_real pres_IPR(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2, int &iter_num, const safe_real tol = 1.48e-08, const int max_iter = 50);
+	static safe_real pres_IPR_ft(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2);
+	static safe_real pres_IPR_dft(safe_real t, const safe_real a0, const safe_real a1, const safe_real a2);
 
+private:
+	static stellar_eos *helmholtzEos_;  // Configured host EOS for this locality.
+	template<class Field>
+	static std::pair<double, double> helmholtzPressureAndSoundSpeed(Field const &field);
 };
 
 template<int NDIM>
-std::vector<safe_real> physics<NDIM>::A;
-
-template<int NDIM>
-std::vector<safe_real> physics<NDIM>::Z;
-
-template<int NDIM>
-stellar_eos* physics<NDIM>::eos = new ideal_eos;
+stellar_eos *physics<NDIM>::helmholtzEos_ = nullptr;
 
 //definitions of the declarations (and initializations) of the static constexpr variables
 template<int NDIM>
-constexpr char const *physics<NDIM>::field_names1[];
+constexpr char const * physics<NDIM>::field_names1[];
 template<int NDIM>
-constexpr char const *physics<NDIM>::field_names2[];
+constexpr char const * physics<NDIM>::field_names2[];
 template<int NDIM>
-constexpr char const *physics<NDIM>::field_names3[];
+constexpr char const * physics<NDIM>::field_names3[];
 
 template<int NDIM>
 safe_real physics<NDIM>::rho_sink_radius_ = 0.0;
@@ -171,16 +179,46 @@ template<int NDIM>
 safe_real physics<NDIM>::GM_ = 0.0;
 
 template<int NDIM>
+safe_real physics<NDIM>::A_ = 0.0;
+
+template<int NDIM>
+safe_real physics<NDIM>::B_ = 1.0;
+
+// IPR eos definitions
+template<int NDIM>
+safe_real physics<NDIM>::IPR_IC_ = 0.0;
+
+template<int NDIM>
+safe_real physics<NDIM>::IPR_RC_ = 0.0;
+
+template<int NDIM>
+safe_real physics<NDIM>::IPR_NR_tol = 1.48e-08;
+
+template<int NDIM>
+int physics<NDIM>::IPR_NR_maxiter = 50.0;
+
+template<int NDIM>
+safe_real physics<NDIM>::IPR_eint_floor = 0.0;
+
+template<int NDIM>
+bool physics<NDIM>::IPR_test = false;
+//
+
+template<int NDIM>
+std::vector<safe_real> physics<NDIM>::mu_;
+
+template<int NDIM>
 safe_real physics<NDIM>::de_switch_1 = 1e-3;
 
 template<int NDIM>
 safe_real physics<NDIM>::de_switch_2 = 1e-1;
 
 template<int NDIM>
-int physics<NDIM>::nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + physics<NDIM>::n_species_;
+//int physics<NDIM>::nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + physics<NDIM>::n_species_;
+int physics<NDIM>::nf_ = (4 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) )) + physics<NDIM>::n_species_;
 
 template<int NDIM>
-int physics<NDIM>::n_species_ = -1;
+int physics<NDIM>::n_species_ = 5;
 
 template<int NDIM>
 safe_real physics<NDIM>::fgamma_ = 7. / 5.;

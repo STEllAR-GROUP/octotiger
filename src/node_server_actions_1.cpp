@@ -28,6 +28,8 @@
 #include <fstream>
 #include <vector>
 
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
+
 using amr_error_action_type = node_server::amr_error_action;
 HPX_REGISTER_ACTION(amr_error_action_type);
 
@@ -122,7 +124,7 @@ node_count_type node_server::regrid_gather(bool rebalance_only) {
 }
 
 future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, integer ci) {
-	return hpx::async([ci, this](hpx::id_type const locality) {
+	return hpx::async(hpx::annotated_function([ci, this](hpx::id_type const locality) {
 
 		return hpx::new_<node_server>(locality, my_location.get_child(ci), me, current_time, rotational_time, step_num, hcycle, rcycle, gcycle).then([this, ci](future<hpx::id_type> &&child_idf) {
 		hpx::id_type child_id = child_idf.get();
@@ -143,7 +145,7 @@ future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, int
 			if (current_time > ZERO || opts().restart_filename != "") {
 				std::vector<real> prolong;
 				{
-					std::unique_lock < hpx::lcos::local::spinlock > lk(prolong_mtx);
+					std::unique_lock < hpx::spinlock > lk(prolong_mtx);
 					prolong = grid_ptr->get_prolong(lb, ub);
 				}
 				GET(child.set_grid(std::move(prolong), std::move(outflows)));
@@ -165,14 +167,14 @@ future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, int
 			if (current_time > ZERO) {
 				std::vector<real> prolong;
 				{
-					std::unique_lock < hpx::lcos::local::spinlock > lk(prolong_mtx);
+					std::unique_lock < hpx::spinlock > lk(prolong_mtx);
 					prolong = rad_grid_ptr->get_prolong(lb, ub);
 				}
 				child.set_rad_grid(std::move(prolong)/*, std::move(outflows)*/).get();
 			}
 		}
 		return child_id;
-	});}, locality);
+	});}, "node_server::create_child::lambda"), locality);
 }
 
 using regrid_scatter_action_type = node_server::regrid_scatter_action;
@@ -220,11 +222,28 @@ void node_server::regrid_scatter(integer a_, integer total) {
 		}
 	}
 	clear_family();
+  if (opts().optimize_local_communication) {
+    // Renew promises
+    ready_for_hydro_exchange.clear();
+    for (int i = 0; i < number_hydro_exchange_promises; i++)
+      ready_for_hydro_exchange.emplace_back();
+    ready_for_amr_hydro_exchange.clear();
+    for (int i = 0; i < number_hydro_exchange_promises; i++)
+      ready_for_amr_hydro_exchange.emplace_back();
+    if (!opts().gravity) {
+      ready_for_hydro_update.clear();
+      for (int i = 0; i < number_hydro_exchange_promises; i++)
+        ready_for_hydro_update.emplace_back();
+      all_neighbors_got_hydro.clear();
+      for (int i = 0; i < number_hydro_exchange_promises; i++)
+        all_neighbors_got_hydro.emplace_back(hpx::make_ready_future());
+    }
+  }
 }
 
 node_count_type node_server::regrid(const hpx::id_type &root_gid, real omega, real new_floor, bool rb, bool grav_energy_comp) {
 	timings::scope ts(timings_, timings::time_regrid);
-	hpx::util::high_resolution_timer timer;
+	hpx::chrono::high_resolution_timer timer;
 	assert(grid_ptr != nullptr);
 	printf("-----------------------------------------------\n");
 	if (!rb) {
@@ -247,7 +266,7 @@ node_count_type node_server::regrid(const hpx::id_type &root_gid, real omega, re
 	tstart = timer.elapsed();
 	printf("forming tree connections\n");
 	a.amr_bnd = form_tree(hpx::unmanaged(root_gid));
-	printf("%i amr boundaries\n", int(a.amr_bnd));
+	printf("%lu amr boundaries\n", a.amr_bnd);
 	tstop = timer.elapsed();
 	printf("Formed tree in %f seconds\n", real(tstop - tstart));
 	printf("solving gravity\n");
@@ -310,3 +329,4 @@ void node_server::solve_gravity(bool ene, bool aonly) {
 		}
 	}
 }
+#endif

@@ -21,6 +21,9 @@
 #include <cstring>
 #include <mutex>
 
+
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
+
 constexpr integer spc_ac_i = spc_i;
 constexpr integer spc_ae_i = spc_i + 1;
 constexpr integer spc_dc_i = spc_i + 2;
@@ -309,6 +312,7 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 		printf("OMEGA <= 0.0\n");
 		abort();
 	}
+	real rho_floor = opts().scf_rho_floor;
 	real rho_int = 10.0 * rho_floor;
 	rho_int = SQRT(rho_int * rho_floor);
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
@@ -433,7 +437,7 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 
 				U[sx_i][iiih] = sx;
 				U[sy_i][iiih] = sy;
-				U[ein_i][iiih] = eint;
+				U[tau_i][iiih] = POWER(etherm, 1.0 / fgamma);
 				U[egas_i][iiih] = eint + (sx * sx + sy * sy) / 2.0 * INVERSE(rho);
 				U[lx_i][iiih] = -z * sy;
 				U[ly_i][iiih] = +z * sx;
@@ -443,7 +447,10 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 	}
 	init_z_field();
 	if (opts().radiation) {
-		rad_grid_ptr->initialize_erad(U[rho_i], U[ein_i]);
+		if (opts().eos == HELMHOLTZ) {
+			rad_grid_ptr->compute_mmw(U);
+		}
+		rad_grid_ptr->initialize_erad(U);
 	}
 	return 0.0;
 }
@@ -643,7 +650,7 @@ void node_server::run_scf(std::string const &data_dir) {
 					"is1", "is2", "omega", "virial", "core_frac_1", "core_frac_2", "jorb", "jmin", "amin", "jtot", "com", "spin_ratio", "iorb", "R1", "R2",
 					"fill1", "fill2");
 		}
-		lprintf((opts().data_dir + "log.txt").c_str(),
+		lprint((opts().data_dir + "log.txt").c_str(),
 				"%i %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e  %13e %13e %13e %13e %13e %13e %13e %13e %13e %13e\n", i, rho1, rho2,
 				M1, M2, is1, is2, omega, virial, core_frac_1, core_frac_2, jorb, jmin, amin, j1 + j2 + jorb, com, spin_ratio, iorb, r0, r1, fi0, fi1, w0, e1f,
 				e2f);
@@ -713,7 +720,7 @@ std::vector<real> scf_binary(real x, real y, real z, real dx) {
 		}
 	}
 //	grid::set_AB(this_struct_eos->A, this_struct_eos->B());
-	rho = std::max(rho / nsamp, rho_floor);
+	rho = std::max(rho / nsamp, opts().scf_rho_floor);
 	if (opts().eos == WD) {
 		ei = this_struct_eos->energy(rho);
 	} else {
@@ -741,6 +748,7 @@ std::vector<real> scf_binary(real x, real y, real z, real dx) {
 		etherm -= ztwd_energy(rho);
 		etherm = std::max(1.0e-10, etherm);
 	}
-	u[ein_i] = ei;
+	u[tau_i] = POWER(etherm, 1.0 / fgamma);
 	return u;
 }
+#endif

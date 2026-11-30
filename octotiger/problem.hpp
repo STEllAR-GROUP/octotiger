@@ -6,13 +6,13 @@
 #ifndef PROBLEM_HPP_
 #define PROBLEM_HPP_
 
-#include "octotiger/config/export_definitions.hpp"
-#include "octotiger/defs.hpp"
-#include "octotiger/real.hpp"
-
 #include <array>
 #include <functional>
 #include <vector>
+
+#include "octotiger/config/export_definitions.hpp"
+#include "octotiger/defs.hpp"
+#include "octotiger/real.hpp"
 
 using init_func_type = std::function<std::vector<real>(real, real, real, real)>;
 using analytic_func_type = init_func_type;
@@ -22,8 +22,8 @@ using refine_test_type = std::function<bool(integer, integer, real, real, real,
 const static init_func_type null_problem = nullptr;
 OCTOTIGER_EXPORT std::vector<real> old_scf(
     real, real, real, real, real, real, real);
-#if defined(OCTOTIGER_HAVE_BLAST_TEST)
 OCTOTIGER_EXPORT std::vector<real> blast_wave(real, real, real, real);
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
 OCTOTIGER_EXPORT std::vector<real> blast_wave_analytic(
     real x, real y, real z, real t);
 #endif
@@ -36,6 +36,7 @@ OCTOTIGER_EXPORT std::vector<real> sod_shock_tube_analytic(
 OCTOTIGER_EXPORT std::vector<real> marshak_wave(real, real, real, real);
 OCTOTIGER_EXPORT std::vector<real> marshak_wave_analytic(real, real, real, real);
 OCTOTIGER_EXPORT std::vector<real> star(real, real, real, real);
+OCTOTIGER_EXPORT void initialize_wd_star();
 OCTOTIGER_EXPORT std::vector<real> moving_star_analytic(real, real, real, real);
 OCTOTIGER_EXPORT std::vector<real> moving_star(real, real, real, real);
 OCTOTIGER_EXPORT std::vector<real> equal_mass_binary(real, real, real, real);
@@ -78,5 +79,7 @@ OCTOTIGER_EXPORT bool radiation_test_refine(integer level, integer max_level,
     real x, real y, real z, std::vector<real> U,
     std::array<std::vector<real>, NDIM> const& dudx);
 OCTOTIGER_EXPORT std::vector<real> radiation_test_problem(real, real, real, real);
-
+std::vector<real> radiation_diffusion_test_problem(real x, real y, real z, real dx);
+std::vector<real> radiation_coupling_test_problem(real x, real y, real z, real dx);
+std::vector<real> radiation_diffusion_analytic(real x, real y, real z, real t);
 #endif /* PROBLEM_HPP_ */

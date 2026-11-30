@@ -9,9 +9,6 @@
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/radiation/rad_grid.hpp"
 #include "octotiger/interaction_types.hpp"
-#include "octotiger/monopole_interactions/cuda_p2p_interaction_interface.hpp"
-#include "octotiger/monopole_interactions/p2m_interaction_interface.hpp"
-#include "octotiger/multipole_interactions/cuda_multipole_interaction_interface.hpp"
 #include "octotiger/channel.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/future.hpp"
@@ -23,8 +20,10 @@
 #include "octotiger/io/silo.hpp"
 //#include "octotiger/struct_eos.hpp"
 
+#include <hpx/futures/future.hpp>
 #include <hpx/include/components.hpp>
 #include <hpx/include/serialization.hpp>
+#include <hpx/mutex.hpp>
 
 #include <array>
 #include <atomic>
@@ -74,6 +73,14 @@ private:
 	std::array<real, NDIM> xmin;
 	real dx;
 
+  size_t number_hydro_exchange_promises;
+  std::vector<hpx::promise<void>> ready_for_hydro_exchange;
+  std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
+  std::vector<hpx::promise<void>> boundaries_exchanged;
+
+  std::vector<hpx::promise<void>> ready_for_hydro_update;
+  std::vector<hpx::future<void>> all_neighbors_got_hydro;
+
 	/* this node*/
 	node_client me;
 	/* The parent is the node one level coarser that this node is a child of*/
@@ -92,8 +99,8 @@ private:
 	std::vector<node_client> aunts;
 
 	std::vector<std::array<bool, geo::direction::count()>> amr_flags;
-	hpx::lcos::local::spinlock mtx;
-	hpx::lcos::local::spinlock prolong_mtx;
+	hpx::spinlock mtx;
+	hpx::spinlock prolong_mtx;
 	channel<expansion_pass_type> parent_gravity_channel;
 	std::array<semaphore, geo::direction::count()> neighbor_signals;
 	std::array<unordered_channel<std::vector<real>>, NCHILD> child_hydro_channels;
@@ -106,14 +113,6 @@ private:
 
 	timestep_t dt_;
 
-	octotiger::fmm::monopole_interactions::p2m_interaction_interface p2m_interactor;
-#ifdef OCTOTIGER_HAVE_CUDA
-	octotiger::fmm::multipole_interactions::cuda_multipole_interaction_interface multipole_interactor;
-	octotiger::fmm::monopole_interactions::cuda_p2p_interaction_interface p2p_interactor;
-#else
-	octotiger::fmm::multipole_interactions::multipole_interaction_interface multipole_interactor;
-	octotiger::fmm::monopole_interactions::p2p_interaction_interface p2p_interactor;
-#endif
 public:
 	timings timings_;
 
@@ -127,7 +126,7 @@ public:
 		return *grid_ptr;
 	}
 	real get_rotation_count() const;
-	node_server& operator=(node_server&&) = default;
+	node_server& operator=(node_server&&) = delete;
 	static std::uint64_t cumulative_nodes_count(bool);
 	static std::uint64_t cumulative_leafs_count(bool);
 	static std::uint64_t cumulative_amrs_count(bool);
@@ -256,9 +255,6 @@ public:
 	int form_tree(hpx::id_type, hpx::id_type=hpx::invalid_id, std::vector<hpx::id_type> = std::vector<hpx::id_type>(geo::direction::count()));/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, form_tree, form_tree_action);
 
-	std::uintptr_t get_ptr();/**/
-	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, get_ptr, get_ptr_action);
-
 	analytic_t compare_analytic();/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, compare_analytic, compare_analytic_action);
 
@@ -293,6 +289,9 @@ public:
 
 	void velocity_inc(const space_vector& dv);/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, velocity_inc, velocity_inc_action);
+
+        void energy_adj();/**/
+        HPX_DEFINE_COMPONENT_ACTION(node_server, energy_adj, energy_adj_action);
 
 	line_of_centers_t line_of_centers(const std::pair<space_vector, space_vector>& line) const;
 	HPX_DEFINE_COMPONENT_ACTION(node_server, line_of_centers, line_of_centers_action);
@@ -354,6 +353,7 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::change_units_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::rho_mult_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::line_of_centers_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::velocity_inc_action);
+HPX_REGISTER_ACTION_DECLARATION(node_server::energy_adj_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::scf_update_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::set_grid_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::force_nodes_to_exist_action);
@@ -377,7 +377,6 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::solve_gravity_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::copy_to_locality_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::get_child_client_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::form_tree_action);
-HPX_REGISTER_ACTION_DECLARATION(node_server::get_ptr_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::diagnostics_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::timestep_driver_ascend_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::scf_params_action);

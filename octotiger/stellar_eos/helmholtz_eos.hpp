@@ -35,9 +35,17 @@ private:
 	void eos_to_code(eos_t *eos);
 
 public:
+	struct State {
+		double temperature;  // Gas temperature in kelvin.
+		double pressure;     // Gas pressure in code units.
+		double soundSpeed;   // Newtonian adiabatic sound speed in code units.
+	};
+	State state_from_energy(double rho, double ene, double abar, double zbar);
 	helm_eos();
 	double pressure_from_energy(double rho, double ene, double abar, double zbar);
 	std::pair<double, double> pressure_and_soundspeed(double rho, double ene, double abar, double zbar);
 	double T_from_energy(double rho, double ene, double abar, double zbar);
 	virtual void set_units(double g, double cm, double s);
 };
+
+OCTOTIGER_EXPORT helm_eos &get_helmholtz_eos();

@@ -3,11 +3,12 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-#include <fenv.h>
-#include <time.h>
+#include <cfenv>
+#include <ctime>
 
 //#include <hpx/hpx_init.hpp>
 
+#include "octotiger/debug.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/physics.hpp"
@@ -26,18 +27,23 @@ static constexpr safe_real dt_out = tmax / 100;
 
 #define H_BW 3
 #define H_NX (INX + 2 * H_BW)
-#define H_N3 std::pow(INX+2*H_BW,NDIM)
+#if NDIM == 3
+#define H_N3 (INX+2*H_BW) * (INX+2*H_BW) * (INX+2*H_BW)
+#endif
+#if NDIM == 2
+#define H_N3 (INX+2*H_BW) * (INX+2*H_BW) 
+#endif
+#if NDIM == 1
+#define H_N3 (INX+2*H_BW)
+#endif
 
 template<int NDIM, int INX, class PHYS>
-void run_test(typename PHYS::test_type problem, bool with_correction, bool writingForTest);
+void run_test(typename PHYS::test_type problem, bool writingForTest);
 
 template<int NDIM, int INX, class PHYS>
-void run_test(typename PHYS::test_type problem, bool with_correction, bool writingForTest) {
+void run_test(typename PHYS::test_type problem, bool writingForTest) {
 	static constexpr safe_real CFL = (0.4 / NDIM);
 	hydro_computer<NDIM, INX, PHYS> computer;
-	if (with_correction) {
-		computer.use_angmom_correction(PHYS::get_angmom_index());
-	}
 	const auto nf = PHYS::field_count();
 	computer.use_disc_detect(PHYS::rho_i);
 	for (int s = 0; s < 5; s++) {
@@ -75,27 +81,27 @@ void run_test(typename PHYS::test_type problem, bool with_correction, bool writi
 		auto a = computer.flux(U, q, F, X, omega);
 		dt = CFL * dx / a.a;
 		dt = std::min(double(dt), tmax - t + 1.0e-20);
-		computer.advance(U0, U, q, F, X, dx, dt, 1.0, omega);
+		computer.advance(U0, U, F, X, dx, dt, 1.0, omega);
 		computer.boundaries(U, X);
-		if  (RK == 3) {
+		if HOST_CONSTEXPR (RK == 3) {
 			q = computer.reconstruct(U, X, omega);
 			computer.flux(U, q, F, X, omega);
-			computer.advance(U0, U, q, F, X, dx, dt, 0.25, omega);
+			computer.advance(U0, U, F, X, dx, dt, 0.25, omega);
 			computer.boundaries(U, X);
 			q = computer.reconstruct(U, X, omega);
 			computer.flux(U, q, F, X, omega);
-			computer.advance(U0, U, q, F, X, dx, dt, 2.0 / 3.0, omega);
+			computer.advance(U0, U, F, X, dx, dt, 2.0 / 3.0, omega);
 			computer.boundaries(U, X);
-		} else if  (RK == 2) {
+		} else if HOST_CONSTEXPR (RK == 2) {
 			q = computer.reconstruct(U, X, omega);
 			computer.flux(U, q, F, X, omega);
-			computer.advance(U0, U, q, F, X, dx, dt, 0.5, omega);
+			computer.advance(U0, U, F, X, dx, dt, 0.5, omega);
 			computer.boundaries(U, X);
 		}
 		computer.post_process(U, X, dx);
 		t += dt;
 		computer.boundaries(U, X);
-		if (int(t / dt_out) != int((t - dt) / dt_out)) {
+		if (int(t / dt_out) != int((t - dt) / dt_out)){
 			computer.output(U, X, oter++, t);
 		}
 		iter++;
@@ -119,8 +125,8 @@ void run_test(typename PHYS::test_type problem, bool with_correction, bool writi
 //      PHYS::template analytic_solution<INX>(problem, U, X, t);
 //      computer.output(U, X, iter++, t);
 //
-//      phys.template pre_recon<INX>(U0, X, omega, with_correction);
-//      phys.template pre_recon<INX>(U, X, omega, with_correction);
+//      phys.template pre_recon<INX>(U0, X, omega);
+//      phys.template pre_recon<INX>(U, X, omega);
 //      std::vector<safe_real> L1(nf);
 //      std::vector<safe_real> L2(nf);
 //      std::vector<safe_real> Linf(nf);
@@ -161,9 +167,11 @@ void run_test(typename PHYS::test_type problem, bool with_correction, bool writi
 }
 
 int main(int argc, char *argv[]) {
-	feenableexcept(FE_DIVBYZERO);
-	feenableexcept(FE_INVALID);
-	feenableexcept(FE_OVERFLOW);
+	octotiger::debug::stacktrace_handler stacktrace;
+	stacktrace.install();
+	//feenableexcept(FE_DIVBYZERO);
+	//feenableexcept(FE_INVALID);
+	//feenableexcept(FE_OVERFLOW);
 
 	bool createTests = false;
 
@@ -176,11 +184,11 @@ int main(int argc, char *argv[]) {
 	}
 
 	srand(123);
-//	run_test<2, 64, physics<2>>(physics<2>::KEPLER, true, createTests);
-//	run_test<2, 100, physics<2>>(physics<2>::KEPLER, true, createTests);
-//        run_test<3, 8, physics<3>>(physics<3>::SOD, false, createTests);
-	run_test<2, 50, physics<2>>(physics<2>::SOD, true, createTests);
-//        run_test<2, 50, radiation_physics<2>>(radiation_physics<2>::CONTACT, true, createTests);
+	run_test<2, 64, physics<2>>(physics<2>::KEPLER, createTests);
+//	run_test<2, 100, physics<2>>(physics<2>::KEPLER, createTests);
+//        run_test<3, 8, physics<3>>(physics<3>::SOD, createTests);
+//        run_test<2, 50, physics<2>>(physics<2>::BLAST, createTests);
+//        run_test<2, 50, radiation_physics<2>>(radiation_physics<2>::CONTACT, createTests);
 
 	return 0;
 }

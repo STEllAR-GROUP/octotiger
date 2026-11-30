@@ -131,7 +131,7 @@ struct pair_hash {
 };
 
 static std::unordered_map<std::pair<double,double>, solution, pair_hash > sol_dir;
-static hpx::lcos::local::mutex mtx_;
+static hpx::mutex mtx_;
 
 // NOTE: Why are y0 and z0 are unused?
 std::vector<double> marshak_wave_analytic(double x0, double y0, double z0, double t) {
@@ -143,7 +143,7 @@ std::vector<double> marshak_wave_analytic(double x0, double y0, double z0, doubl
 	double v;
 	double du;
 	{
-		std::lock_guard < hpx::lcos::local::mutex > lock(mtx_);
+		std::lock_guard < hpx::mutex > lock(mtx_);
 		auto iter = sol_dir.find(std::make_pair(z, t));
 		if (iter != sol_dir.end()) {
 			u = iter->second.u;
@@ -166,7 +166,7 @@ std::vector<double> marshak_wave_analytic(double x0, double y0, double z0, doubl
 	const double fy = 0;
 	const double fz = 0;
 	U[egas_i] = e;
-	U[ein_i] = e;
+	U[tau_i] = std::pow(e, 1.0 / grid::get_fgamma());
 	assert(!std::isnan(erad));
 	assert(!std::isnan(fx));
 	assert(!std::isnan(fy));
@@ -185,7 +185,7 @@ std::vector<double> marshak_wave(double x, double y, double z, double dx) {
 	double e = 1.0e-20;
 	u[rho_i] = u[spc_i] = 1.0;
 	u[egas_i] = e;
-	u[ein_i] = e;
+	u[tau_i] = std::pow(e, grid::get_fgamma());
 	return u;
 
 }

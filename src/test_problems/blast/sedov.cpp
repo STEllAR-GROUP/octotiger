@@ -2,12 +2,6 @@
 //
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
-#include "octotiger/grid.hpp"
-
-#include <hpx/runtime/threads/run_as_os_thread.hpp>
-
-#include "octotiger/test_problems/blast.hpp"
-
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -15,11 +9,23 @@
 #include <unordered_map>
 #include <vector>
 
+#include <hpx/modules/runtime_local.hpp>
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
 #if !defined(OCTOTIGER_HAVE_BOOST_MULTIPRECISION)
 #include <quadmath.h>
-using sed_real = __float128;
 #else
 #include <boost/multiprecision/cpp_bin_float.hpp>
+#endif
+#endif
+
+#include "octotiger/grid.hpp"
+#include "octotiger/test_problems/blast.hpp"
+
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
+
+#if !defined(OCTOTIGER_HAVE_BOOST_MULTIPRECISION)
+using sed_real = __float128;
+#else
 using sed_real = boost::multiprecision::cpp_bin_float_quad;
 #endif
 
@@ -29,8 +35,11 @@ using sed_real = boost::multiprecision::cpp_bin_float_quad;
 		sed_real *cs);
 //}
 
+#endif
+
 constexpr real blast_wave_t0 = 7e-4;
 
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
 std::vector<real> blast_wave_analytic(real x, real y, real z, real t) {
 	static const auto dxmin = 2.0 * opts().xscale / INX / double(1 << opts().max_level);
 	real r = std::sqrt(x * x + y * y + z * z);
@@ -47,9 +56,10 @@ std::vector<real> blast_wave_analytic(real x, real y, real z, real t) {
 	u[sz_i] = s * z / r;
 	real e = std::max(p / (grid::get_fgamma() - 1), 1.0e-20);
 	u[egas_i] = e + s * v * 0.5;
-	u[ein_i] = e;
+	u[tau_i] = std::pow(e, 1 / grid::get_fgamma());
 	return u;
 }
+#endif
 
 std::vector<real> blast_wave(real x, real y, real z, real dx) {
 	std::vector<real> u(opts().n_fields, 0.0);
@@ -61,7 +71,7 @@ std::vector<real> blast_wave(real x, real y, real z, real dx) {
 	} else {
 		u[egas_i] = 1.0e-20;
 	}
-	u[ein_i] = u[egas_i];
+	u[tau_i] = std::pow(u[egas_i], 1.0 / grid::get_fgamma());
 	return u;
 
 }

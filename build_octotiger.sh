@@ -18,7 +18,7 @@ rm -r CMakeFiles
 cmake -DCMAKE_PREFIX_PATH="$HOME/local/$1/hpx" -DCMAKE_CXX_FLAGS="-DBOOST_USE_VALGRIND" \
       -DCMAKE_CXX_COMPILER=g++ -DOCTOTIGER_WITH_TESTS=ON \
       -DCMAKE_C_COMPILER=gcc \
-      -DCMAKE_CXX_FLAGS="-fPIC -Wunused-variable -Wunused-result -std=c++0x -L$HOME/local/boost/lib -march=native" \
+      -DCMAKE_CXX_FLAGS="-fPIC -std=c++0x -L$HOME/local/boost/lib -march=native " \
       -DCMAKE_C_FLAGS="-fPIC -L$HOME/local/boost/lib" \
       -DCMAKE_BUILD_TYPE=$1                                                                                                                            \
       -DCMAKE_INSTALL_PREFIX="$HOME/local/$1/octotiger"                                   \
@@ -26,7 +26,9 @@ cmake -DCMAKE_PREFIX_PATH="$HOME/local/$1/hpx" -DCMAKE_CXX_FLAGS="-DBOOST_USE_VA
       -DHDF5_ROOT=$HOME/local/hdf5 \
       -DSilo_DIR=$HOME/local/silo \
       -DOCTOTIGER_WITH_TESTS=OFF \
-      ..
+      -DTBBMALLOC_LIBRARY=$HOME/local/tbb/lib/intel64/gcc4.8/libtbbmalloc.so \
+      -DTBBMALLOC_PROXY_LIBRARY=$HOME/local/tbb/lib/intel64/gcc4.8/libtbbmalloc_proxy.so \
+	..
 
 
 make -j

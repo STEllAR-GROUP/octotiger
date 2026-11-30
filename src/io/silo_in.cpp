@@ -5,35 +5,38 @@
  *      Author: dmarce1
  */
 
-//101 - fixed units bug in momentum
+#include <hpx/config/compiler_specific.hpp>
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
+
+#include <future>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <vector>
+
+#include <hpx/collectives/broadcast.hpp>
+#include <hpx/include/run_as.hpp>
+#include <hpx/include/threads.hpp>
+#include <hpx/io_service/io_service_pool.hpp>
+
 #include "octotiger/io/silo.hpp"
+#include "octotiger/node_registry.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/util.hpp"
 
-#include "octotiger/node_registry.hpp"
-
-#include <hpx/collectives/broadcast.hpp>
-#include <hpx/util/io_service_pool.hpp>
-
-#include <future>
-#include <mutex>
-#include <map>
-#include <vector>
-
+//101 - fixed units bug in momentum
 static int version_;
 
 static const auto &localities = options::all_localities;
 
 static std::mutex silo_mtx_;
 
-#include <hpx/include/threads.hpp>
-#include <hpx/include/run_as.hpp>
-
 template<class T>
 struct read_silo_var {
 	T operator()(DBfile *db, const char *name) const {
+		int one = 1;
 		T var;
 		if (DBReadVar(db, name, &var) != 0) {
 			std::cout << "Unable to read " << name << " \n";
@@ -59,6 +62,9 @@ struct node_entry_t {
 using dir_map_type = std::unordered_map<node_location::node_id, node_entry_t>;
 
 static time_t start_time = time(nullptr);
+static integer start_step = 0;
+static int timestamp;
+static int steps_elapsed;
 static DBfile *db_;
 static dir_map_type node_dir_;
 
@@ -90,7 +96,7 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().code_to_s = rr(db, "code_to_s");
 			opts().code_to_cm = rr(db, "code_to_cm");
 			opts().n_species = ri(db, "n_species");
-	//		opts().eos = eos_type(ri(db, "eos"));
+			opts().eos = eos_type(ri(db, "eos"));
 			opts().gravity = ri(db, "gravity");
 			opts().hydro = ri(db, "hydro");
 			opts().omega = rr(db, "omega") * opts().code_to_s;
@@ -142,7 +148,6 @@ void load_open(std::string fname, dir_map_type map) {
 }
 
 void load_close() {
-	grid::set_units();
 	DBClose(db_);
 }
 
@@ -178,9 +183,10 @@ node_server::node_server(const node_location &loc) :
 	} else {
 	//	printf("Loading %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
 		silo_load_t load;
-		static const auto hydro_names = grid::get_hydro_field_names();
-		load.vars.resize(hydro_names.size());
-		load.outflows.resize(hydro_names.size());
+		static auto const hydroNames = grid::get_hydro_field_names();
+		static auto const radNames = opts().radiation ? rad_grid::get_field_names() : std::vector<std::string>{};
+		load.vars.resize(hydroNames.size() + radNames.size());
+		load.outflows.resize(hydroNames.size());
 		hpx::threads::run_as_os_thread([&]() {
 			static std::mutex mtx;
 			std::lock_guard<std::mutex> lock(mtx);
@@ -191,24 +197,38 @@ node_server::node_server(const node_location &loc) :
 				abort();
 			}
 			const std::string suffix = oct_to_str(loc.to_id());
-			for (int f = 0; f != hydro_names.size(); f++) {
-				const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
+			for (size_t f = 0; f != load.vars.size(); ++f) {
+				bool const hydro = f < hydroNames.size();
+				auto const &name = hydro ? hydroNames[f] : radNames[f - hydroNames.size()];
+				auto const this_name = suffix + "/" + name;
 				auto var = DBGetQuadvar(db, this_name.c_str());
-				load.nx = var->dims[0];
-				const int nvar = load.nx * load.nx * load.nx;
-				load.outflows[f].first = load.vars[f].first = hydro_names[f];
-				load.vars[f].second.resize(nvar);
-				read_silo_var<real> rd;
-				load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
-				std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
+				if (!var || !var->vals || !var->vals[0] || var->nvals != 1 ||
+					var->datatype != DB_DOUBLE || var->ndims != 3 || var->nels != INX * INX * INX ||
+					var->dims[0] != INX || var->dims[1] != INX || var->dims[2] != INX) {
+					if (var) {
+						DBFreeQuadvar(var);
+					}
+					DBClose(db);
+					throw std::runtime_error("Missing or incompatible checkpoint field " + this_file + ":" + this_name);
+				}
+				load.nx = INX;
+				load.vars[f].first = name;
+				if (hydro) {
+					read_silo_var<real> rd;
+					load.outflows[f] = {name, rd(db, outflow_name(this_name).c_str())};
+				}
+				auto const *data = static_cast<real const *>(var->vals[0]);
+				load.vars[f].second.assign(data, data + var->nels);
 				DBFreeQuadvar(var);
 			}
 			DBClose(db);
 		}).get();
 		is_refined = false;
-		for (integer f = 0; f < hydro_names.size(); f++) {
-			grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-			grid_ptr->set_outflow(std::move(load.outflows[f]));
+		for (auto &field : load.vars) {
+			grid_ptr->set(field.first, field.second.data(), version_);
+		}
+		for (auto &outflow : load.outflows) {
+			grid_ptr->set_outflow(std::move(outflow));
 		}
 		grid_ptr->rho_from_species();
 	}
@@ -219,13 +239,16 @@ node_server::node_server(const node_location &loc) :
 node_server::node_server(const node_location &loc, silo_load_t load) :
 		my_location(loc) {
 //	printf("Distributing %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
+	const auto &localities = opts().all_localities;
 	initialize(0.0, 0.0);
 	step_num = gcycle = hcycle = rcycle = 0;
-	static const auto hydro_names = grid::get_hydro_field_names();
+	int nc = 0;
 	is_refined = false;
-	for (integer f = 0; f < hydro_names.size(); f++) {
-		grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-		grid_ptr->set_outflow(std::move(load.outflows[f]));
+	for (auto &field : load.vars) {
+		grid_ptr->set(field.first, field.second.data(), version_);
+	}
+	for (auto &outflow : load.outflows) {
+		grid_ptr->set_outflow(std::move(outflow));
 	}
 	grid_ptr->rho_from_species();
 	current_time = silo_output_time();
@@ -249,12 +272,13 @@ auto split_mesh_id(const std::string id) {
 	return rc;
 }
 
-void load_data_from_silo(std::string fname, node_server *root_ptr, hpx::id_type root) {
+void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_ptr, hpx::id_type root) {
 	timings::scope ts(root_ptr->timings_, timings::time_io);
 	printf( "Reading %s\n", fname.c_str());
 	const auto tstart = time(NULL);
 
 	const integer nprocs = opts().all_localities.size();
+	static int sz = localities.size();
 	DBfile *db = GET(hpx::threads::run_as_os_thread(DBOpenReal, fname.c_str(), DB_UNKNOWN, DB_READ));
 	silo_epoch() = GET(hpx::threads::run_as_os_thread(read_silo_var<integer>(), db, "epoch"));
 	silo_epoch()++;std
@@ -266,6 +290,7 @@ void load_data_from_silo(std::string fname, node_server *root_ptr, hpx::id_type 
 		DBmultimesh *master_mesh = GET(hpx::threads::run_as_os_thread([&]() {
 			return DBGetMultimesh(db, "quadmesh");
 		}));
+		const int chunk_size = std::ceil(real(master_mesh->nblocks) / real(sz));
 		hpx::threads::run_as_os_thread([&]() {
 			const read_silo_var<integer> ri;
 			node_count = ri(db, "node_count");
@@ -349,3 +374,4 @@ silo_var_t::operator()(int i) {
 double silo_var_t::operator()(int i) const {
 	return data_[i];
 }
+#endif

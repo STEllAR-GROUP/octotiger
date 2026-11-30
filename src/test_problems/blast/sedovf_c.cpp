@@ -19,6 +19,7 @@
  http://www.netlib.org/f2c/libf2c.zip
  */
 
+
 #include <cmath>
 #include <vector>
 #include <unordered_map>
@@ -1132,7 +1133,7 @@ sed_real zeroin_(sed_real *ax, sed_real *bx, D_fp f, sed_real *tol) {
 
 #ifndef NO_HPX
 #include <hpx/synchronization/spinlock.hpp>
-using mutex_type = hpx::lcos::local::spinlock;
+using mutex_type = hpx::spinlock;
 #else
 #include <unordered_map>
 #include <memory>

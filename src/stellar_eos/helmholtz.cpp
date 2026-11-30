@@ -5,41 +5,37 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 #include "octotiger/stellar_eos/helmholtz_eos.hpp"
 
-double helm_eos::pressure_from_energy(double rho, double ene, double abar, double zbar) {
+helm_eos &get_helmholtz_eos() {
+	static auto const eos = std::make_unique<helm_eos>();
+	return *eos;
+}
+
+helm_eos::State helm_eos::state_from_energy(double rho, double ene, double abar, double zbar) {
 	eos_t eos;
 	eos.rho = rho;
 	eos.abar = abar;
 	eos.zbar = zbar;
 	eos.e = ene / rho;
 	compute_T(&eos);
-	return eos.p;
+	return {eos.T, eos.p, eos.cs};
+}
+
+double helm_eos::pressure_from_energy(double rho, double ene, double abar, double zbar) {
+	return state_from_energy(rho, ene, abar, zbar).pressure;
 }
 
 std::pair<double, double> helm_eos::pressure_and_soundspeed(double rho, double ene, double abar, double zbar) {
-	std::pair<double, double> rc;
-	eos_t eos;
-	eos.rho = rho;
-	eos.abar = abar;
-	eos.zbar = zbar;
-	eos.e = ene / rho;
-	compute_T(&eos);
-	rc.first = eos.p;
-	rc.second = eos.cs;
-	return rc;
+	auto const state = state_from_energy(rho, ene, abar, zbar);
+	return {state.pressure, state.soundSpeed};
 }
 
 double helm_eos::T_from_energy(double rho, double ene, double abar, double zbar) {
-	eos_t eos;
-	eos.rho = rho;
-	eos.abar = abar;
-	eos.zbar = zbar;
-	eos.e = ene / rho;
-	compute_T(&eos);
-	return eos.T;
+	return state_from_energy(rho, ene, abar, zbar).temperature;
 }
 
 namespace {
@@ -117,6 +113,14 @@ void helm_eos::read_helm_table() {
 	double tsav, dsav, dth, dt2, dti, dt2i, dt3i, dd, dd2, ddi;
 	FILE *fp;
 	fp = fopen("helmholtz.table.dat", "rt");
+#ifdef OCTOTIGER_HELMHOLTZ_INSTALL_TABLE
+    if (!fp) {
+        fp = fopen(OCTOTIGER_HELMHOLTZ_INSTALL_TABLE, "rt");
+    }
+    if (!fp) {
+        fp = fopen(OCTOTIGER_HELMHOLTZ_BUILD_TABLE, "rt");
+    }
+#endif
 	if (fp == NULL) {
 		printf("Unable to load helmholtz.table.dat\n");
 		abort();
@@ -129,8 +133,11 @@ void helm_eos::read_helm_table() {
 		for (i = 0; i < IMAX; i++) {
 			dsav = dlo + i * dstp;
 			d[i] = pow(10.0, dsav);
-			fscanf(fp, "%le %le %le %le %le %le %le %le %le\n", &f[i][j], &fd[i][j], &ft[i][j], &fdd[i][j], &ftt[i][j], &fdt[i][j], &fddt[i][j], &fdtt[i][j],
-					&fddtt[i][j]);
+			if (fscanf(fp, "%le %le %le %le %le %le %le %le %le\n", &f[i][j], &fd[i][j], &ft[i][j], &fdd[i][j], &ftt[i][j], &fdt[i][j], &fddt[i][j], &fdtt[i][j],
+					&fddtt[i][j]) != 9) {
+                fclose(fp);
+                throw std::runtime_error("Incomplete Helmholtz free-energy table");
+            }
 
 			//		fddtt[i][j] = fddt[i][j] = fdtt[i][j] = 0.0;
 		}
@@ -419,4 +426,3 @@ void helm_eos::compute_T(eos_t *eos) {
 	}
 	throw std::runtime_error("Helmholtz temperature inversion failed to converge");
 }
-

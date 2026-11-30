@@ -74,12 +74,13 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 //#endif
 
 	timestep_t flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
+	timestep_t flux_experimental(const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
 
 	void post_process(hydro::state_type &U, const hydro::state_type &X, safe_real dx);
 
 	void boundaries(hydro::state_type &U, const hydro::x_type &X);
 
-	void advance(const hydro::state_type &U0, hydro::state_type &U, const std::vector<std::vector<std::vector<safe_real>>>&, const hydro::flux_type &F, const hydro::x_type &X, safe_real dx, safe_real dt,
+	void advance(const hydro::state_type &U0, hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type &X, safe_real dx, safe_real dt,
 			safe_real beta, safe_real omega);
 
 	void output(const hydro::state_type &U, const hydro::x_type &X, int num, safe_real);
@@ -95,8 +96,6 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 	int compareQ(const hydro::recon_type<NDIM> &Q, int num, std::string test_type);
 
 	int compareF(const hydro::flux_type &Fl, int num, std::string test_type);
-
-	void use_angmom_correction(int index);
 
 	void use_smooth_recon(int field);
 
@@ -120,10 +119,13 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 		bc_ = std::move(bc);
 	}
 
+	inline int get_nf() const {return nf_;}
+	inline const std::vector<bool>& get_smooth_field() const {return smooth_field_;}
+	inline const std::vector<bool>& get_disc_detect() const {return disc_detect_;}
+
 private:
 	int experiment;
 	int nf_;
-	int angmom_index_;
 	std::vector<bool> smooth_field_;
 	std::vector<bool> disc_detect_;
 	std::vector<bc_type> bc_;

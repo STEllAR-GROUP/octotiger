@@ -1,11 +1,15 @@
+#include <hpx/config/compiler_specific.hpp>
+#if !defined(HPX_COMPUTE_DEVICE_CODE)
+
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+
+#include <hpx/modules/runtime_local.hpp>
+#include <sys/stat.h>
+
 #include "octotiger/io/silo.hpp"
 #include "octotiger/node_registry.hpp"
-
-#include <ctime>
-#include <hpx/runtime/threads/run_as_os_thread.hpp>
-#include <cerrno>
-
-#include <sys/stat.h>
 
 static const auto &localities = options::all_localities;
 
@@ -89,18 +93,21 @@ static const int HOST_NAME_LEN = 100;
 
 void output_stage1(std::string fname, int cycle) {
 	printf("Opening output stage 1 on locality %i\n", hpx::get_locality_id());
-	grid::set_idle_rate();
+  if (opts().idle_rates == 1) {
+    grid::set_idle_rate();
+  }
 	std::vector<node_location::node_id> ids;
 	futs_.clear();
-	const auto *node_ptr_ = node_registry::begin()->second.get_ptr().get();
+	const auto node_ptr_ = node_registry::begin()->second.get_ptr().get();
 	silo_output_time() = node_ptr_->get_time() * opts().code_to_s;
 	silo_output_rotation_time() = node_ptr_->get_rotation_count();
 	for (auto i = node_registry::begin(); i != node_registry::end(); ++i) {
-		const auto *node_ptr_ = GET(i->second.get_ptr());
+		const auto node_ptr_ = GET(i->second.get_ptr());
 		if (!node_ptr_->refined()) {
-			futs_.push_back(hpx::async(hpx::launch::async(hpx::threads::thread_priority_boost), [](node_location loc, node_registry::node_ptr ptr) {
-				const auto *this_ptr = ptr.get_ptr().get();
+			futs_.push_back(hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [](node_location loc, node_registry::node_ptr ptr) {
+				const auto this_ptr = ptr.get_ptr().get();
 				assert(this_ptr);
+				const real dx = TWO / real(1 << loc.level()) / real(INX);
 				mesh_vars_t rc(loc);
 				const std::string suffix = oct_to_str(loc.to_id());
 				const grid &gridref = this_ptr->get_hydro_grid();
@@ -161,7 +168,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 	const int nfields = grid::get_field_names().size();
 	const auto dir = opts().data_dir;
 	std::string this_fname = dir  + fname + ".silo.data/" + std::to_string(gn) + std::string(".silo");
-	double dtime = silo_output_rotation_time();
+	double dtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
 	hpx::threads::run_as_os_thread([&this_fname, this_id, &dtime, gb, gn, ge](integer cycle) {
 		DBfile *db;
 		if (this_id == gb) {
@@ -178,6 +185,9 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 		char xstr[2] = { 'x', '\0' };
 		char ystr[2] = { 'y', '\0' };
 		char zstr[2] = { 'z', '\0' };
+		char temperatureUnit[] = "K";
+		char pressureUnit[] = "dyn/cm^2";
+		char soundSpeedUnit[] = "cm/s";
 
 		auto optlist_mesh = DBMakeOptlist(100);
 		DBAddOption(optlist_mesh, DBOPT_COORDSYS, &opt1);
@@ -213,10 +223,18 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				DBAddOption(optlist_var, DBOPT_CYCLE, &cycle);
 				DBAddOption(optlist_var, DBOPT_TIME, &ftime);
 				DBAddOption(optlist_var, DBOPT_DTIME, &dtime);
-				// TODO: UNITS
 				DBAddOption(optlist_var, DBOPT_HIDE_FROM_GUI, &one);
 
 				const auto &o = mesh_vars.vars[m];
+				if (opts().eos == HELMHOLTZ) {
+					if (std::strcmp(o.name(), "T") == 0) {
+						DBAddOption(optlist_var, DBOPT_UNITS, temperatureUnit);
+					} else if (std::strcmp(o.name(), "P") == 0) {
+						DBAddOption(optlist_var, DBOPT_UNITS, pressureUnit);
+					} else if (std::strcmp(o.name(), "cs") == 0) {
+						DBAddOption(optlist_var, DBOPT_UNITS, soundSpeedUnit);
+					}
+				}
 				const bool is_hydro = grid::is_hydro_field(o.name());
 				if (is_hydro) {
 					real outflow = mesh_vars.outflow[m].second;
@@ -240,7 +258,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 		DBClose(db);
 	}, cycle).get();
 	if (this_id < ge - 1) {
-		auto f = hpx::async<output_stage3_action>(hpx::launch::async(hpx::threads::thread_priority_boost), localities[this_id + 1], fname, cycle, gn, gb, ge);
+		auto f = hpx::async<output_stage3_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[this_id + 1], fname, cycle, gn, gb, ge);
 
 		GET(f);
 	}
@@ -251,8 +269,8 @@ void output_stage4(std::string fname, int cycle) {
 	printf("Opening output stage 4 on locality %i\n", hpx::get_locality_id());
 	const int nfields = grid::get_field_names().size();
 	std::string this_fname = opts().data_dir + "/" + fname + std::string(".silo");
-	double dtime = silo_output_rotation_time();
-	double rtime = silo_output_rotation_time();
+	double dtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
+	double rtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
 	hpx::threads::run_as_os_thread([&this_fname, fname, nfields, &rtime](int cycle) {
 		auto *db = DBCreateReal(this_fname.c_str(), DB_CLOBBER, DB_LOCAL, "Octo-tiger", SILO_DRIVER);
 		double dtime = silo_output_time();
@@ -322,6 +340,7 @@ void output_stage4(std::string fname, int cycle) {
 		DBAddOption(optlist, DBOPT_EXTENTS_SIZE, &six);
 		DBAddOption(optlist, DBOPT_EXTENTS, extents.data());
 		DBAddOption(optlist, DBOPT_ZONECOUNTS, node_list_.zone_count.data());
+//			DBAddOption(optlist, DBOPT_TV_CONNECTIVITY, &one);
 		DBAddOption(optlist, DBOPT_DISJOINT_MODE, &dj);
 		DBAddOption(optlist, DBOPT_TOPO_DIM, &three);
 		DBAddOption(optlist, DBOPT_MB_BLOCK_TYPE, &mesh_type);
@@ -529,13 +548,13 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	start_step = nsteps;
 	std::vector<hpx::future<void>> futs1;
 	for (auto &id : localities) {
-		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async(hpx::threads::thread_priority_boost), id, fname, cycle));
+		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle));
 	}
 	GET(hpx::when_all(futs1));
 
 	std::vector<hpx::future<node_list_t>> id_futs;
 	for (auto &id : localities) {
-		id_futs.push_back(hpx::async < output_stage2_action > (hpx::launch::async(hpx::threads::thread_priority_boost), id, fname, cycle));
+		id_futs.push_back(hpx::async<output_stage2_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle));
 	}
 	node_list_.silo_leaves.clear();
 	node_list_.group_num.clear();
@@ -568,10 +587,10 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	for (int i = 0; i < ng; i++) {
 		int gb = (i * localities.size()) / ng;
 		int ge = ((i + 1) * localities.size()) / ng;
-		futs.push_back(hpx::async < output_stage3_action > (hpx::launch::async(hpx::threads::thread_priority_boost), localities[gb], fname, cycle, i, gb, ge));
+		futs.push_back(hpx::async < output_stage3_action > (hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[gb], fname, cycle, i, gb, ge));
 	}
 
-	barrier = hpx::async(hpx::launch::async(hpx::threads::thread_priority_boost), [tstart, fname, cycle](std::vector<hpx::future<void>> &&futs) {
+	barrier = hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [tstart, fname, cycle](std::vector<hpx::future<void>> &&futs) {
 		for (auto &f : futs) {
 			GET(f);
 		}
@@ -587,4 +606,4 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	}
 
 }
-
+#endif

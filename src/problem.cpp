@@ -3,6 +3,14 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include <hpx/include/lcos.hpp>
+
 #include "octotiger/defs.hpp"
 #include "octotiger/eos.hpp"
 #include "octotiger/grid.hpp"
@@ -10,12 +18,7 @@
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
-
-#include <hpx/include/lcos.hpp>
-
-#include <array>
-#include <cmath>
-#include <vector>
+#include "octotiger/test_problems/wd_equilibrium.hpp"
 
 constexpr integer spc_ac_i = spc_i;
 constexpr integer spc_ae_i = spc_i + 1;
@@ -23,9 +26,10 @@ constexpr integer spc_dc_i = spc_i + 2;
 constexpr integer spc_de_i = spc_i + 3;
 constexpr integer spc_vac_i = spc_i + 4;
 
-namespace hpx {
-using mutex = hpx::lcos::local::spinlock;
-}
+// TODO (daissgr) mutex....
+// namespace hpx {
+// using mutex = hpx::lcos::local::spinlock;
+// }
 const real ssr0 = 1.0 / 3.0;
 
 init_func_type problem = nullptr;
@@ -62,21 +66,135 @@ std::vector<real> radiation_test_problem(real x, real y, real z, real dx) {
 	z -= 0.0e11;
 	real r = std::max(2.0 * dx, 0.50);
 	real eint;
-	if (std::sqrt(x * x + y * y + z * z) < r) {
+	if (x < 0) {
 		u[rho_i] = 1.0;
-		eint = 2.0e+16;
+		eint = 1;
+		u[opts().n_fields] = 1;
+		u[opts().n_fields + 1] = 0.999999;
 	} else {
-		u[rho_i] = 1.0e-20;
-		eint = 2.0e+15;
+		u[opts().n_fields] = 1e-10;
+		u[opts().n_fields + 1] = 0.999999e-10;
+		u[rho_i] = 1.0;
+		eint = 1;
 	}
-	u[ein_i] = eint * u[rho_i];
+	u[tau_i] = POWER(eint * u[rho_i], 1.0 / grid::get_fgamma());
 //	u[sx_i] = 0.0; //u[rho_i] / 10.0;
-	u[egas_i] = u[ein_i];
+	const real fgamma = grid::get_fgamma();
+	u[egas_i] = POWER(u[tau_i], fgamma);
 	const real rhoinv = INVERSE(u[rho_i]);
 	u[egas_i] += u[sx_i] * u[sx_i] * rhoinv / 2.0;
 	u[egas_i] += u[sy_i] * u[sy_i] * rhoinv / 2.0;
 	u[egas_i] += u[sz_i] * u[sz_i] * rhoinv / 2.0;
 	u[spc_ac_i] = u[rho_i];
+	return u;
+}
+
+std::vector<real> radiation_diffusion_test_problem(real x, real y, real z, real dx) {
+	return radiation_diffusion_analytic(x, y, z, 0);
+}
+
+std::vector<real> radiation_coupling_test_problem(real x, real y, real z, real dx) {
+	std::vector<real> u(opts().n_fields + NRF, real(0));
+	real eint;
+	u[rho_i] = 1.0;
+	u[spc_i] = u[rho_i];
+
+	specie_state_t<> species;
+	species[0] = u[rho_i];
+	real mmw;
+	real X;
+	real Z;
+	mean_ion_weight(species, mmw, X, Z);
+
+	const double er = (1.0e-10);
+	double T = pow(er / (4.0 * physcon().sigma / physcon().c), 0.25);
+	T *= 10.0;
+	double Pgas = u[rho_i] * T * physcon().kb / (physcon().mh * mmw);
+	const real fgamma = grid::get_fgamma();
+	double ei = (1.0 / (fgamma - 1.0)) * Pgas;
+	u[tau_i] = POWER(ei, 1.0 / grid::get_fgamma());
+	u[egas_i] = POWER(u[tau_i], fgamma);
+	double fx, fy, fz;
+	fx = fy = fz = 0.0;
+	u[opts().n_fields + 0] = er;
+	u[opts().n_fields + 1] = fx;
+	u[opts().n_fields + 2] = fy;
+	u[opts().n_fields + 3] = fz;
+//	if( er!= 0.0)
+	//printf( "--->%e\n",er);
+	return u;
+
+}
+
+std::vector<real> radiation_diffusion_analytic(real x, real y, real z, real t) {
+//	printf( "%e\n", t);
+	//t += 100;
+	std::vector<real> u(opts().n_fields + NRF, real(0));
+	x -= 0.0e11;
+	y -= 0.0e11;
+	z -= 0.0e11;
+	real eint;
+	u[rho_i] = 1.0;
+	u[spc_i] = u[rho_i];
+
+	x /= 1e5;
+	y /= 1e5;
+	z /= 1e5;
+
+	specie_state_t<> species;
+	species[0] = u[rho_i];
+	real mmw;
+	real X;
+	real Z;
+	mean_ion_weight(species, mmw, X, Z);
+
+	//const double r0 = 0.1;
+	const double r2 = x * x + y * y + z * z;
+	const double r = sqrt(r2);
+	const double D0 = 1.0 / 3.0 * physcon().c / (1e2);
+	const double er = 1.0e-6 * std::max(pow(t + 1.0, -1.5) * exp(-r2 / (4.0 * D0 * (t + 1.0))), 1e-10);
+
+//	const real A = 4.0 * dt * kap_p * sigma * pow(mmw[iiih] * mh * (fgamma - 1.) / (kb * rho[iiih]), 4.0);
+//	const real B = (1.0 + clight * dt * kap_p);
+//	const real C = -(1.0 + clight * dt * kap_p) * e0 - U[er_i][iiir] * dt * clight * kap_p;
+
+
+	double T = pow(er / (4.0 * physcon().sigma / physcon().c), 0.25);
+	double Pgas = u[rho_i] * T * physcon().kb / (physcon().mh * mmw);
+	const real fgamma = grid::get_fgamma();
+	double ei = (1.0 / (fgamma - 1.0)) * Pgas;
+//printf( "1. %e\n", 4.0 * physcon().sigma * pow(physcon().mh * mmw * (fgamma - 1.) / (physcon().kb * u[rho_i]), 4.0) );
+	u[tau_i] = POWER(ei, 1.0 / grid::get_fgamma());
+	u[egas_i] = POWER(u[tau_i], fgamma);
+	const double derdr = -0.5 * (r) / (1 + t) * er / D0;
+	double fx, fy, fz;
+	double vx = 1e-3 * physcon().c;
+	if (r == 0.0) {
+		fx = fy = fz = 0.0;
+	} else {
+		fx = -derdr * x / r * D0;// + vx * er;
+		fy = -derdr * y / r * D0;
+		fz = -derdr * z / r * D0;
+	}
+	//u[egas_i] += 0.5 * vx * vx * u[rho_i];
+	//u[sx_i] = u[rho_i] * vx;
+	double nx = fx;
+	double ny = fy;
+	double nz = fz;
+	double ninv = 1.0 / sqrt(nx * nx + ny * ny + nz * nz);
+	nx *= ninv;
+	ny *= ninv;
+	nz *= ninv;
+//	fx = copysign(std::min(fabs(fx),fabs(0.999*nx*er*physcon().c)), nx);
+//	fy = copysign(std::min(fabs(fy),fabs(0.999*ny*er*physcon().c)), ny);
+//	fz = copysign(std::min(fabs(fz),fabs(0.999*nz*er*physcon().c)), nz);
+//	printf( "%e\n", sqrt(fx*fx+fy*fy+fz*fz)/er);
+	u[opts().n_fields + 0] = er;
+	u[opts().n_fields + 1] = fx;
+	u[opts().n_fields + 2] = fy;
+	u[opts().n_fields + 3] = fz;
+//	if( er!= 0.0)
+	//printf( "--->%e\n",er);
 	return u;
 }
 
@@ -101,7 +219,7 @@ bool refine_blast(integer level, integer max_level, real x, real y, real z, std:
 			if (std::abs(dudx[i][rho_i]) > 0.1) {
 				rc = rc || (level < max_level);
 			}
-			if (std::abs(dudx[i][ein_i]) > 0.01) {
+			if (std::abs(dudx[i][tau_i]) > 0.1) {
 				rc = rc || (level < max_level);
 			}
 		}
@@ -139,6 +257,10 @@ bool refine_test(integer level, integer max_level, real x, real y, real z, std::
 	if (!majority_accretor) {
 		test_level -= opts().accretor_refine;
 	}
+	const auto grad_rho = opts().grad_rho_refine;
+	if( grad_rho > 0.0 ) {
+		test_level--;
+	}
 	real den_floor = opts().refinement_floor;
 	for (integer this_test_level = test_level; this_test_level >= 1; --this_test_level) {
 		if (U[rho_i] > den_floor) {
@@ -149,6 +271,15 @@ bool refine_test(integer level, integer max_level, real x, real y, real z, std::
 		}
 		den_floor /= 8.0;
 	}
+	if(!rc && grad_rho > 0.0 && level < max_level) {
+		for( int dim = 0; dim < NDIM; dim++) {
+			if( std::abs(dudx[dim][rho_i])/U[rho_i] > grad_rho && U[rho_i] > 1000*den_floor) {
+				
+				rc = true;
+			}
+		}
+	}
+
 	return rc;
 }
 
@@ -327,21 +458,28 @@ std::vector<real> solid_sphere(real x0, real y0, real z0, real dx, real xshift) 
 	return u;
 }
 
+void initialize_wd_star() {
+    // initialize() calls this once on every locality, before constructing grids
+    // or normalizing units. Cell initialization only reads the cached profile.
+    auto const &model = octotiger::test_problems::one_solar_mass_wd();
+    physcon().A = model.code_a();
+    physcon().B = model.code_b();
+    std::printf("Equilibrium WD: mass=%.15e g radius=%.15e cm rho_center=%.15e code\n",
+        model.mass_cgs(), model.radius_cgs(), model.central_density());
+}
+
 std::vector<real> star(real x, real y, real z, real) {
 	const real fgamma = grid::get_fgamma();
 	const real rho_out = opts().star_rho_out;
 	std::vector<real> u(opts().n_fields, real(0));
 	if (opts().eos == WD) {
 		const real r = std::sqrt(x * x + y * y + z * z);
-		static struct_eos eos(1.0, 1.0);
-		physcon().A = eos.A;
-		physcon().B = eos.B();
-		normalize_constants();
-		const real rho = std::max(eos.density_at(r, 0.01), rho_out);
-		const real ei = eos.energy(rho);
+		auto const &model = octotiger::test_problems::one_solar_mass_wd();
+		real const rho = std::max(model.density_at(r), rho_out);
+		real const ei = ztwd_energy(rho);
 		u[rho_i] = rho;
 		u[egas_i] = ei;
-		u[ein_i] = std::max(ei - ztwd_energy(rho), 0.0);
+		u[tau_i] = 0.0;
 		u[spc_i] = rho;
 		return u;
 	} else {
@@ -358,6 +496,7 @@ std::vector<real> star(real x, real y, real z, real) {
 		x -= xshift;
 		y -= yshift;
 		z -= zshift;
+
 		const real r = std::sqrt(x * x + y * y + z * z);
 		real theta;
 		//const real n = real(1) / (fgamma - real(1));
@@ -374,9 +513,17 @@ std::vector<real> star(real x, real y, real z, real) {
 		}
 //		u[rho_i] = std::max(rho_c * std::pow(theta, n), rho_out);
 		u[spc_i] = u[rho_i];
-		u[egas_i] = std::max(opts().star_egas_out,
-				std::pow(rho_c * std::pow(theta, n), (real(1) + real(1) / n)) * c0 * n);
-		u[ein_i] = u[egas_i];
+		const real p = std::pow(rho_c * std::pow(theta, n), (real(1) + real(1)/n)) * c0;
+		if (opts().eos == IPR) {
+			//printf("p(%e) = %e, rho = %e\n", r, p, u[rho_i]);
+			u[egas_i] = std::max(opts().star_egas_out, find_ei_rad_gas(p, u[rho_i], opts().atomic_mass[0] / (opts().atomic_number[0] + 1.0), fgamma, u[tau_i])); // makes sure the calculated pressure will be as the polytropic one
+			//printf("egas(%e) = %e, epoly=%e\n", r, u[egas_i], n * p);
+		} else {
+			// u[egas_i] = std::max(opts().star_egas_out, p * n);
+			u[egas_i] = std::max(opts().star_egas_out, p / (fgamma - 1.0));
+			u[tau_i] = std::pow(u[egas_i], 1.0 / fgamma);
+			//u[tau_i] = std::pow(u[egas_i], (n / (real(1) + n)));
+		}
 
 		/*		const real r = std::sqrt(x * x + y * y + z * z);
 		 static struct_eos eos(0.0040083, 0.33593, 3.0, 1.5, 0.1808, 2.0);
@@ -405,10 +552,10 @@ std::vector<real> moving_star(real x, real y, real z, real dx) {
 		u[sy_i] = u[rho_i] * vy;
 		u[sz_i] = u[rho_i] * vz;
 		u[egas_i] += (u[sx_i] * u[sx_i] + u[sy_i] * u[sy_i] + u[sz_i] * u[sz_i]) / u[rho_i] / 2.0;
-		u[spc_i+1] = ZERO;
+		u[spc_i + 1] = ZERO;
 	} else {
 		u[spc_i] = ZERO;
-		u[spc_i+1] = u[rho_i];
+		u[spc_i + 1] = u[rho_i];
 	}
 	return u;
 }
@@ -470,7 +617,7 @@ std::vector<real> equal_mass_binary(real x, real y, real z, real) {
 	u[rho_i] = std::pow(theta, n);
 	u[egas_i] = std::pow(theta, fgamma * n) * c0 / (fgamma - real(1));
 	u[egas_i] = std::max(u[egas_i], ei_floor);
-	u[ein_i] = u[egas_i];
+	u[tau_i] = std::pow(u[egas_i], (real(1) / real(fgamma)));
 	u[sx_i] = -DEFAULT_OMEGA * y * u[rho_i];
 	u[sy_i] = +DEFAULT_OMEGA * x * u[rho_i];
 	u[egas_i] += HALF * DEFAULT_OMEGA * DEFAULT_OMEGA * (x * x + y * y) * u[rho_i];
