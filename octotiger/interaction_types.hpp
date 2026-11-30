@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "octotiger/fmm_field.hpp"
 #include "octotiger/geometry.hpp"
 #if defined(OCTOTIGER_LEGACY_VC)
 #include "octotiger/simd_legacy.hpp"
@@ -19,38 +20,32 @@
 #include <utility>
 #include <vector>
 
-using multipole_pass_type = std::pair<std::vector<multipole>, std::vector<space_vector>>;
-using expansion_pass_type = std::pair<std::vector<expansion>, std::vector<space_vector>>;
+using multipole_pass_type = std::pair<fmm_field<20>, fmm_field<3>>;
+using expansion_pass_type = std::pair<fmm_field<20>, fmm_field<3>>;
 
 using semaphore = hpx::counting_semaphore_var<hpx::spinlock>;
 
 struct gravity_boundary_type
 {
-    std::shared_ptr<std::vector<multipole>> M;
+    std::shared_ptr<fmm_field<20>> M;
     std::shared_ptr<std::vector<real>> m;
-    std::shared_ptr<std::vector<space_vector>> x;
-    semaphore* local_semaphore;
-    gravity_boundary_type()
-      : M(nullptr)
-      , m(nullptr)
-      , x(nullptr) {}
-    void allocate() {
-        local_semaphore = nullptr;
-        if (M == nullptr) {
-            M = std::make_shared<std::vector<multipole>>();
+    std::shared_ptr<fmm_field<3>> x;
+    semaphore* local_semaphore = nullptr;
+
+    void allocate(bool monopole) {
+        if (monopole) {
             m = std::make_shared<std::vector<real>>();
-            x = std::make_shared<std::vector<space_vector>>();
+        } else {
+            M = std::make_shared<fmm_field<20>>();
+            x = std::make_shared<fmm_field<3>>();
         }
     }
     template <class Archive>
     void serialize(Archive& arc, unsigned) {
-        allocate();
-        std::uintptr_t tmp = reinterpret_cast<std::uintptr_t>(local_semaphore);
+        // Only same-locality borrowers hold a semaphore.
         arc& M;
         arc& m;
         arc& x;
-        arc& tmp;
-        local_semaphore = reinterpret_cast<decltype(local_semaphore)>(tmp);
     }
 };
 #if defined(OCTOTIGER_LEGACY_VC)

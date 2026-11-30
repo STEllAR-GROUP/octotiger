@@ -271,6 +271,7 @@ set(header_files
     octotiger/grid_flattened_indices.hpp
     octotiger/grid_fmm.hpp
     octotiger/grid_scf.hpp
+    octotiger/fmm_field.hpp
     octotiger/interaction_types.hpp
     octotiger/lane_emden.hpp
     octotiger/node_client.hpp
@@ -291,6 +292,7 @@ set(header_files
     octotiger/struct_eos.hpp
     octotiger/taylor.hpp
     octotiger/util.hpp
+    octotiger/common_kernel/fmm_results.hpp
     octotiger/common_kernel/helper.hpp
     octotiger/common_kernel/interaction_constants.hpp
     octotiger/common_kernel/interactions_iterators.hpp

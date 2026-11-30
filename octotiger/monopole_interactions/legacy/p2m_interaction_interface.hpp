@@ -14,6 +14,7 @@
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/taylor.hpp"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <vector>
@@ -27,7 +28,7 @@ namespace fmm {
         /// Uses a cube with true/flags instead of the spherical multiindex stencil
         static OCTOTIGER_EXPORT std::vector<bool>& p2m_stencil_masks();
         void compute_p2m_interactions_neighbors_only(const std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid>& grid_ptr);
@@ -36,16 +37,15 @@ namespace fmm {
         {
         public:
             p2m_interaction_interface();
-            /** Takes AoS data, converts it, calculates monopole-multipole FMM interactions,
-                stores results in L, L_c */
+            /// Accumulates monopole-multipole interactions into the grid expansions.
             void compute_p2m_interactions(std::vector<real>& monopoles,
-                std::vector<multipole>& M_ptr,
-                std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+                fmm_field<20>& M_ptr,
+                std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
                 std::array<bool, geo::direction::count()>& is_direction_empty);
             void compute_p2m_interactions_neighbors_only(const std::vector<real>& monopoles,
-                std::vector<multipole>& M_ptr,
-                std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+                fmm_field<20>& M_ptr,
+                std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
                 std::array<bool, geo::direction::count()>& is_direction_empty,
                 std::shared_ptr<grid>& grid_ptr);
@@ -59,10 +59,9 @@ namespace fmm {
             static OCTOTIGER_EXPORT std::vector<multiindex<>>& stencil();
 
         protected:
-            /// Converts AoS input data into SoA data
+            /// Assembles the padded stencil used by the older VC kernel.
             template <typename expansion_soa_container, typename masses_soa_container>
-            bool update_input(std::vector<multipole>& multipoles,
-                std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            void update_input(std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
                 expansion_soa_container& local_expansions_SoA,
                 masses_soa_container& center_of_masses_SoA);
@@ -74,7 +73,6 @@ namespace fmm {
 
         private:
             bool multipole_neighbors_exist;
-            std::vector<bool> neighbor_empty_multipoles;
 
             std::shared_ptr<grid> grid_ptr;
             interaction_host_kernel_type p2m_type;
@@ -84,208 +82,100 @@ namespace fmm {
             bool x_skip[3][3][3];
         };
 
-        template <size_t padded_entries_per_component, size_t num_components, typename container_t,
-            typename AoS_temp_type>
-        inline void set_AoS_value(
-            container_t& buffer, AoS_temp_type&& value, const size_t flatindex) {
-            for (size_t component = 0; component < num_components; component++) {
-                buffer[component * padded_entries_per_component + flatindex] = value[component];
-            }
-        }
-        template <size_t num_components, typename container_t, typename AoS_temp_type>
-        inline void set_AoS_value(container_t& buffer, AoS_temp_type&& value,
-            const size_t flatindex, const size_t padded_entries_per_component) {
-            for (size_t component = 0; component < num_components; component++) {
-                buffer[component * padded_entries_per_component + flatindex] = value[component];
-            }
-        }
-        template <typename expansion_soa_container, typename masses_soa_container>
-        void update_neighbor_input(const geo::direction& neighbor_dir,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
-            std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
-            expansion_soa_container& local_expansions_SoA,
-            masses_soa_container& center_of_masses_SoA, std::shared_ptr<grid>& grid_ptr,
-            const size_t padded_entries_per_component) {
-            std::vector<space_vector> const& com0 = *(com_ptr[0]);
-            neighbor_gravity_type& neighbor = neighbors[neighbor_dir];
-
-            // neighbor must be refined and contain data
-            assert(!neighbor.is_monopole && neighbor.data.M);
-
-            std::vector<multipole>& neighbor_M_ptr = *(neighbor.data.M);
-            std::vector<space_vector>& neighbor_com0 = *(neighbor.data.x);
-            // Check whether we even have all the required data
-            const bool fullsizes =
-                neighbor_M_ptr.size() == INNER_CELLS && neighbor_com0.size() == INNER_CELLS;
-            if (fullsizes) {
-                // Get multipole data into our input structure
-                iterate_padding(neighbor_dir,
-                    [&local_expansions_SoA, &center_of_masses_SoA, neighbor_M_ptr, neighbor_com0, padded_entries_per_component](
-                        const multiindex<>& i, const size_t flat_index,
-                        const multiindex<>& i_unpadded, const size_t flat_index_unpadded) {
-                        set_AoS_value<20>(local_expansions_SoA,
-                            std::move(neighbor_M_ptr.at(flat_index_unpadded)), flat_index,
-                            padded_entries_per_component);
-                        set_AoS_value<3>(center_of_masses_SoA,
-                            std::move(neighbor_com0.at(flat_index_unpadded)), flat_index,
-                            padded_entries_per_component);
-                    });
-            } else {
-                iterate_padding(neighbor_dir,
-                    [&local_expansions_SoA, &center_of_masses_SoA, padded_entries_per_component](const multiindex<>& i,
-                        const size_t flat_index, const multiindex<>&, const size_t) {
-                        set_AoS_value<20>(local_expansions_SoA, std::move(expansion()), flat_index,
-                            padded_entries_per_component);
-                        set_AoS_value<3>(center_of_masses_SoA, std::move(space_vector()),
-                            flat_index, padded_entries_per_component);
-                    });
-                auto list = grid_ptr->get_ilist_n_bnd(neighbor_dir);
-                multiindex<> start_index = get_padding_start_indices(neighbor_dir);
-                multiindex<> size = get_padding_real_size(neighbor_dir);
-                size_t counter = 0;
-                for (auto i : list) {
-                    const integer iii = i.second;
-                    const multiindex<> offset = flat_index_to_multiindex_not_padded(iii);
-                    const multiindex<> m_padding_index(offset.x - start_index.x,
-                        offset.y - start_index.y, offset.z - start_index.z);
-                    const size_t flat_index = m_padding_index.x * (size.y * size.z) +
-                        m_padding_index.y * size.z + m_padding_index.z;
-                    set_AoS_value<20>(local_expansions_SoA, std::move(neighbor_M_ptr.at(counter)),
-                        flat_index, padded_entries_per_component);
-                    set_AoS_value<3>(center_of_masses_SoA, std::move(neighbor_com0.at(counter)),
-                        flat_index, padded_entries_per_component);
-                    counter++;
-                }
-            }
-        }
-
-        // Only required for legacy p2m SoA
-        template <typename expansion_soa_container, typename masses_soa_container>
-        bool p2m_interaction_interface::update_input(std::vector<multipole>& multipoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
-            std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
-            expansion_soa_container& local_expansions_SoA,
-            masses_soa_container& center_of_masses_SoA) {
-            std::vector<space_vector> const& com0 = *(com_ptr[0]);
-
-            iterate_inner_cells_padded(
-                [&center_of_masses_SoA, &local_expansions_SoA, multipoles, com0](
-                    const multiindex<>& i, const size_t flat_index, const multiindex<>& i_unpadded,
-                    const size_t flat_index_unpadded) {
-                    center_of_masses_SoA.set_AoS_value(
-                        std::move(com0.at(flat_index_unpadded)), flat_index);
-                    local_expansions_SoA.set_AoS_value(std::move(expansion()), flat_index);
-                });
-
-            for (size_t i = 0; i < neighbor_empty_multipoles.size(); i++) {
-                neighbor_empty_multipoles[i] = false;
-            }
-
-            multipole_neighbors_exist = false;
-
-            // Now look at neighboring data
-            for (const geo::direction& dir : geo::direction::full_set()) {
-                // don't use neighbor.direction, is always zero for empty cells!
-                neighbor_gravity_type& neighbor = neighbors[dir];
-                auto x = dir.operator[](ZDIM) + 1;
-                auto y = dir.operator[](YDIM) + 1;
-                auto z = dir.operator[](XDIM) + 1;
-
-                // this dir is setup as a multipole - and we only consider multipoles here
-                if (!neighbor.is_monopole) {
-                    // neighbor has no data - input structure just recevices zeros as padding
-                    if (!neighbor.data.M) {
-                        neighbor_empty_multipoles[dir.flat_index_with_center()] = true;
-                        x_skip[z][y][x] = true;
-                        iterate_inner_cells_padding(dir,
-                            [&local_expansions_SoA, &center_of_masses_SoA](const multiindex<>& i,
-                                const size_t flat_index, const multiindex<>&, const size_t) {
-                                local_expansions_SoA.set_AoS_value(
-                                    std::move(expansion()), flat_index);
-                                center_of_masses_SoA.set_AoS_value(
-                                    std::move(space_vector()), flat_index);
-                            });
-                    } else {
-                        multipole_neighbors_exist = true;
-                        x_skip[z][y][x] = false;
-                        std::vector<multipole>& neighbor_M_ptr = *(neighbor.data.M);
-                        std::vector<space_vector>& neighbor_com0 = *(neighbor.data.x);
-                        const bool fullsizes = neighbor_M_ptr.size() == INNER_CELLS &&
-                            neighbor_com0.size() == INNER_CELLS;
-                        if (fullsizes) {
-                            // Get multipole data into our input structure
-                            iterate_inner_cells_padding(dir,
-                                [&local_expansions_SoA, &center_of_masses_SoA, neighbor_M_ptr,
-                                    neighbor_com0](const multiindex<>& i, const size_t flat_index,
-                                    const multiindex<>& i_unpadded,
-                                    const size_t flat_index_unpadded) {
-                                    local_expansions_SoA.set_AoS_value(
-                                        std::move(neighbor_M_ptr.at(flat_index_unpadded)),
-                                        flat_index);
-                                    center_of_masses_SoA.set_AoS_value(
-                                        std::move(neighbor_com0.at(flat_index_unpadded)),
-                                        flat_index);
-                                });
-                        } else {
-                            iterate_inner_cells_padding(dir,
-                                [&local_expansions_SoA, &center_of_masses_SoA](
-                                    const multiindex<>& i, const size_t flat_index,
-                                    const multiindex<>&, const size_t) {
-                                    local_expansions_SoA.set_AoS_value(
-                                        std::move(expansion()), flat_index);
-                                    center_of_masses_SoA.set_AoS_value(
-                                        std::move(space_vector()), flat_index);
-                                });
-                            auto list = grid_ptr->get_ilist_n_bnd(dir);
-                            size_t counter = 0;
-                            for (auto i : list) {
-                                const integer iii = i.second;
-                                const multiindex<> offset =
-                                    flat_index_to_multiindex_not_padded(iii);
-                                const multiindex<> m(offset.x + INNER_CELLS_PADDING_DEPTH +
-                                        dir[0] * INNER_CELLS_PADDING_DEPTH,
-                                    offset.y + INNER_CELLS_PADDING_DEPTH +
-                                        dir[1] * INNER_CELLS_PADDING_DEPTH,
-                                    offset.z + INNER_CELLS_PADDING_DEPTH +
-                                        dir[2] * INNER_CELLS_PADDING_DEPTH);
-                                const size_t flat_index = to_flat_index_padded(m);
-                                local_expansions_SoA.set_AoS_value(
-                                    std::move(neighbor_M_ptr.at(counter)), flat_index);
-                                center_of_masses_SoA.set_AoS_value(
-                                    std::move(neighbor_com0.at(counter)), flat_index);
-                                counter++;
+        // Both a single neighbor slab and the full stencil use component planes.
+        // The destination pitches distinguish their two spatial layouts.
+        inline void stage_p2m_neighbor(const geo::direction& dir,
+            const neighbor_gravity_type& neighbor, grid& target_grid, real* multipoles,
+            real* centers, size_t stride, size_t row_pitch, size_t layer_pitch) {
+            const auto start = get_padding_start_indices(dir);
+            const auto shape = get_padding_real_size(dir);
+            assert(!neighbor.is_monopole && neighbor.data.M && neighbor.data.x);
+            const bool full = neighbor.data.M->size() == INNER_CELLS &&
+                neighbor.data.x->size() == INNER_CELLS;
+            auto stage_planes = [&](real* dest, const auto& source, size_t components) {
+                for (size_t c = 0; c < components; ++c) {
+                    for (int x = 0; x < shape.x; ++x) {
+                        for (int y = 0; y < shape.y; ++y) {
+                            auto* row = dest + c * stride + x * layer_pitch + y * row_pitch;
+                            if (full) {
+                                const size_t first = to_inner_flat_index_not_padded(
+                                    multiindex<>(start.x + x, start.y + y, start.z));
+                                std::copy_n(source.component(c) + first, shape.z, row);
+                            } else {
+                                std::fill_n(row, shape.z, 0.0);
                             }
                         }
                     }
-                } else {
-                    neighbor_empty_multipoles[dir.flat_index_with_center()] = true;
-                    x_skip[z][y][x] = true;
-                    iterate_inner_cells_padding(dir,
-                        [&local_expansions_SoA, &center_of_masses_SoA](const multiindex<>& i,
-                            const size_t flat_index, const multiindex<>&, const size_t) {
-                            local_expansions_SoA.set_AoS_value(std::move(expansion()), flat_index);
-                            center_of_masses_SoA.set_AoS_value(
-                                std::move(space_vector()), flat_index);
-                        });
                 }
+            };
+            stage_planes(multipoles, *neighbor.data.M, 20);
+            stage_planes(centers, *neighbor.data.x, 3);
+            if (full)
+                return;
+
+            const auto& list = target_grid.get_ilist_n_bnd(dir);
+            assert(neighbor.data.M->size() == list.size() && neighbor.data.x->size() == list.size());
+            for (size_t cell = 0; cell < list.size(); ++cell) {
+                const auto pos = flat_index_to_multiindex_not_padded(list[cell].second);
+                const size_t index = (pos.x - start.x) * layer_pitch +
+                    (pos.y - start.y) * row_pitch + (pos.z - start.z);
+                for (size_t c = 0; c < 20; ++c)
+                    multipoles[c * stride + index] = (*neighbor.data.M)(c, cell);
+                for (size_t c = 0; c < 3; ++c)
+                    centers[c * stride + index] = (*neighbor.data.x)(c, cell);
+            }
+        }
+
+        template <typename expansion_buffer, typename center_buffer>
+        void update_neighbor_input(const geo::direction& dir, const neighbor_gravity_type& neighbor,
+            expansion_buffer& multipoles, center_buffer& centers, std::shared_ptr<grid>& grid_ptr,
+            size_t stride) {
+            const auto shape = get_padding_real_size(dir);
+            stage_p2m_neighbor(dir, neighbor, *grid_ptr, &multipoles[0], &centers[0],
+                stride, shape.z, shape.y * shape.z);
+        }
+
+        // The global VC stencil also contains the leaf block's own centers.
+        template <typename expansion_soa_container, typename masses_soa_container>
+        void p2m_interaction_interface::update_input(std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
+            std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
+            expansion_soa_container& local_expansions_SoA, masses_soa_container& center_of_masses_SoA) {
+            constexpr size_t stride = ENTRIES + SOA_PADDING;
+            for (size_t c = 0; c < 3; ++c) {
+                for (size_t x = 0; x < INX; ++x) {
+                    for (size_t y = 0; y < INX; ++y) {
+                        const size_t dest = to_flat_index_padded(multiindex<>(x + INNER_CELLS_PADDING_DEPTH,
+                            y + INNER_CELLS_PADDING_DEPTH, INNER_CELLS_PADDING_DEPTH));
+                        std::copy_n(com_ptr[0]->component(c) + (x * INX + y) * INX, INX,
+                            &center_of_masses_SoA[c * stride + dest]);
+                    }
+                }
+            }
+            // The local multipoles are zero in these freshly constructed stencil buffers.
+            multipole_neighbors_exist = false;
+            for (const auto& dir : geo::direction::full_set()) {
+                const auto& neighbor = neighbors[dir];
+                const bool empty = neighbor.is_monopole || !neighbor.data.M;
+                x_skip[dir[0] + 1][dir[1] + 1][dir[2] + 1] = empty;
+                multipole_neighbors_exist |= !empty;
+                if (empty)
+                    continue;
+                const auto start = get_padding_start_indices(dir);
+                const multiindex<> first(start.x + (1 + dir[0]) * INNER_CELLS_PADDING_DEPTH,
+                    start.y + (1 + dir[1]) * INNER_CELLS_PADDING_DEPTH,
+                    start.z + (1 + dir[2]) * INNER_CELLS_PADDING_DEPTH);
+                const size_t offset = to_flat_index_padded(first);
+                stage_p2m_neighbor(dir, neighbor, *grid_ptr, &local_expansions_SoA[offset],
+                    &center_of_masses_SoA[offset], stride, PADDED_STRIDE, PADDED_STRIDE * PADDED_STRIDE);
             }
             x_skip[1][1][1] = true;
-            for (auto zi = 0; zi < 3; ++zi) {
-                z_skip[zi] = true;
-                for (auto yi = 0; yi < 3; ++yi) {
-                    y_skip[zi][yi] = true;
-                    for (auto xi = 0; xi < 3; ++xi) {
-                        if (!x_skip[zi][yi][xi]) {
-                            y_skip[zi][yi] = false;
-                            break;
-                        }
-                    }
-                    if (!y_skip[zi][yi])
-                        z_skip[zi] = false;
+            for (size_t z = 0; z < 3; ++z) {
+                z_skip[z] = true;
+                for (size_t y = 0; y < 3; ++y) {
+                    y_skip[z][y] = x_skip[z][y][0] && x_skip[z][y][1] && x_skip[z][y][2];
+                    z_skip[z] = z_skip[z] && y_skip[z][y];
                 }
             }
-            neighbor_empty_multipoles[13] = true;
-            return true;
         }
     }    // namespace monopole_interactions
 }    // namespace fmm

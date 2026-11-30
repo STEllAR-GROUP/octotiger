@@ -11,6 +11,7 @@
 #include "octotiger/common_kernel/kernel_simd_types.hpp"
 #include "octotiger/common_kernel/multiindex.hpp"
 #include "octotiger/common_kernel/struct_of_array_data.hpp"
+#include "octotiger/fmm_field.hpp"
 #include "octotiger/taylor.hpp"
 
 #include <cstdint>
@@ -19,6 +20,8 @@
 namespace octotiger {
 namespace fmm {
     namespace monopole_interactions {
+        using p2m_result_buffer_t = struct_of_array_data<expansion, real, 4, INNER_CELLS,
+            SOA_PADDING, std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>;
         constexpr uint64_t P2M_STENCIL_BLOCKING = 1;
 
         class p2m_kernel
@@ -30,7 +33,7 @@ namespace fmm {
             /// Calculates the monopole multipole boundary interactions with solve type rho
             void blocked_interaction_rho(const cpu_expansion_buffer_t& local_expansions_SoA,
                 const cpu_space_vector_buffer_t& center_of_masses_SoA,
-                cpu_expansion_result_buffer_t& potential_expansions_SoA,
+                p2m_result_buffer_t& potential_expansions_SoA,
                 cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
                 const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
                 const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
@@ -41,7 +44,7 @@ namespace fmm {
             /// Calculates the monopole multipole boundary interactions without the solve type rho
             void blocked_interaction_non_rho(const cpu_expansion_buffer_t& local_expansions_SoA,
                 const cpu_space_vector_buffer_t& center_of_masses_SoA,
-                cpu_expansion_result_buffer_t& potential_expansions_SoA,
+                p2m_result_buffer_t& potential_expansions_SoA,
                 cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
                 const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
                 const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
@@ -59,7 +62,7 @@ namespace fmm {
 
             void apply_stencil(const cpu_expansion_buffer_t& local_expansions_SoA,
                 const cpu_space_vector_buffer_t& center_of_masses_SoA,
-                cpu_expansion_result_buffer_t& potential_expansions_SoA,
+                p2m_result_buffer_t& potential_expansions_SoA,
                 cpu_angular_result_t& angular_corrections_SoA,
                 const std::vector<multiindex<>>& stencil, gsolve_type type, bool (&z_skip)[3][3][3],
                 bool (&y_skip)[3][3], bool (&x_skip)[3]);
@@ -74,11 +77,8 @@ namespace fmm {
                     std::vector<real,
                         recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
                     center_of_masses_SoA,
-                const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                    std::vector<real,
-                        recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                    center_of_masses_inner_cells_SoA,
-                cpu_expansion_result_buffer_t& potential_expansions_SoA,
+                const fmm_field<3>& centers,
+                p2m_result_buffer_t& potential_expansions_SoA,
                 cpu_angular_result_t& angular_corrections_SoA,
                 const std::vector<bool>& stencil_masks, gsolve_type type,
                 const geo::direction& dir);

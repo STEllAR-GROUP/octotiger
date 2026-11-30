@@ -6,6 +6,11 @@
 # *.diff tests fail when the output contains any .vals
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN ".vals")
 
+add_executable(fmm_field_test fmm_field_test.cpp)
+target_include_directories(fmm_field_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(fmm_field_test PRIVATE HPX::hpx Boost::boost)
+add_test(NAME fmm.field_archive COMMAND fmm_field_test)
+
 # Check whether testdata submodule is initialized by checking if the sphere file is in there
 if (EXISTS ${PROJECT_SOURCE_DIR}/octotiger-testdata/sphere.silo AND IS_DIRECTORY ${PROJECT_SOURCE_DIR}/octotiger-testdata/)
     if (OCTOTIGER_WITH_BLAST_TEST)

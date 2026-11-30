@@ -79,19 +79,21 @@ namespace fmm {
 
         void monopole_interaction_interface::compute_interactions(
             const std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid>& grid_ptr, const bool contains_multipole_neighbor) {
             cpu_launch_counter()++;
-            cpu_monopole_buffer_t local_monopoles_staging_area(ENTRIES);
-
-            update_input(monopoles, neighbors, type, local_monopoles_staging_area, grid_ptr);
+            cpu_monopole_buffer_t local_monopoles_staging_area;
+            if (p2p_type == interaction_host_kernel_type::VC) {
+                local_monopoles_staging_area.resize(ENTRIES);
+                update_input(monopoles, neighbors, type, local_monopoles_staging_area, grid_ptr);
+            }
             compute_interactions(
                 type, is_direction_empty, neighbors, dx, local_monopoles_staging_area, grid_ptr);
             // Do we need to run the p2m kernel as well?
             if (contains_multipole_neighbor) {
-                // runs (and converts neighbor data) for each p2m kernel
+                // Compute contributions from refined neighbors.
                 compute_p2m_interactions_neighbors_only(
                     monopoles, com_ptr, neighbors, type, is_direction_empty, grid_ptr);
             }
@@ -105,17 +107,15 @@ namespace fmm {
             if (p2p_type == interaction_host_kernel_type::VC) {
 #ifdef OCTOTIGER_HAVE_VC    // kernel is only compiled with Vc
                 p2p_cpu_kernel kernel_monopoles;
-                cpu_expansion_result_buffer_t potential_expansions_SoA;
 #ifdef HPX_HAVE_APEX
                 auto p2p_timer = apex::start("kernel p2p vc");
 #endif
                 kernel_monopoles.apply_stencil(local_monopoles_staging_area,
-                    potential_expansions_SoA, stencil_masks(), stencil_four_constants(), dx);
+                    grid_ptr->get_L(), stencil_masks(), stencil_four_constants(), dx);
                 octotiger::fmm::p2p_vc_cpu_subgrids_launched++;
 #ifdef HPX_HAVE_APEX
                 apex::stop(p2p_timer);
 #endif
-                potential_expansions_SoA.to_non_SoA(grid_ptr->get_L());
 #else    // should not happen - option gets already checked at application startup
                 std::cerr << "Tried to call Vc kernel in non-Vc build!" << std::endl;
                 abort();

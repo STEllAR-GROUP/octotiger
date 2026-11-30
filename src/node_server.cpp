@@ -23,6 +23,7 @@
 #include <hpx/include/lcos.hpp>
 #include <hpx/include/util.hpp>
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -588,6 +589,29 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 	child_descendant_count = _child_d;
 }
 
+namespace {
+integer octant_offset(const geo::octant& ci) {
+	return (ci.get_side(XDIM) * INX * INX + ci.get_side(YDIM) * INX +
+		ci.get_side(ZDIM)) * (INX / 2);
+}
+
+// Each octant is contiguous in z, in both the child payload and the parent block.
+template <integer SrcWidth, integer DstWidth, std::size_t Components>
+void copy_octant(const fmm_field<Components>& src, integer src_offset,
+		fmm_field<Components>& dst, integer dst_offset) {
+	for (std::size_t c = 0; c < Components; ++c) {
+		const real* from = src.component(c) + src_offset;
+		real* to = dst.component(c) + dst_offset;
+		for (integer x = 0; x < INX / 2; ++x) {
+			for (integer y = 0; y < INX / 2; ++y) {
+				std::copy_n(from + (x * SrcWidth + y) * SrcWidth, INX / 2,
+					to + (x * DstWidth + y) * DstWidth);
+			}
+		}
+	}
+}
+}
+
 void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly) {
 	if (!opts().gravity) {
 		return;
@@ -596,13 +620,10 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
   auto timer = apex::start("gravity_solver");
 #endif
 
-	future<void> parent_fut;
 	if (energy_account) {
 		grid_ptr->egas_to_etot();
 	}
 	multipole_pass_type m_out;
-	m_out.first.resize(INX * INX * INX);
-	m_out.second.resize(INX * INX * INX);
 
 #ifdef HPX_HAVE_APEX
   auto step_1_timer = apex::start("gravity_solver_step1");
@@ -614,30 +635,26 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 
 	if (is_refined) {
+		m_out.first.resize(INX * INX * INX);
+		if (type == RHO) {
+			m_out.second.resize(INX * INX * INX);
+		}
 		std::array<future<void>, geo::octant::count()> futs;
 		integer index = 0;
 		for (auto &ci : geo::octant::full_set()) {
 			future<multipole_pass_type> m_in_future = child_gravity_channels[ci].get_future();
 
-			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, ci](future<multipole_pass_type> &&fut) {
-				const integer x0 = ci.get_side(XDIM) * INX / 2;
-				const integer y0 = ci.get_side(YDIM) * INX / 2;
-				const integer z0 = ci.get_side(ZDIM) * INX / 2;
+			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, ci, type](future<multipole_pass_type> &&fut) {
+				const integer offset = octant_offset(ci);
 				auto m_in = fut.get();
-				for (integer i = 0; i != INX / 2; ++i) {
-					for (integer j = 0; j != INX / 2; ++j) {
-						for (integer k = 0; k != INX / 2; ++k) {
-							const integer ii = i * INX * INX / 4 + j * INX / 2 + k;
-							const integer io = (i + x0) * INX * INX + (j + y0) * INX + k + z0;
-							m_out.first[io] = m_in.first[ii];
-							m_out.second[io] = m_in.second[ii];
-						}
-					}
+				copy_octant<INX / 2, INX>(m_in.first, 0, m_out.first, offset);
+				if (type == RHO) {
+					copy_octant<INX / 2, INX>(m_in.second, 0, m_out.second, offset);
 				}
 			}, "node_server::compute_fmm::gather_from::child_gravity_channels"));
 		}
 		wait_all_and_propagate_exceptions(std::move(futs));
-		m_out = grid_ptr->compute_multipoles(type, &m_out);
+		m_out = grid_ptr->compute_multipoles(type, std::move(m_out));
 	} else {
 		m_out = grid_ptr->compute_multipoles(type);
 	}
@@ -647,7 +664,6 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 
 	if (!aonly) {
-		std::vector<future<void>> send_futs;
 		for (auto const &dir : geo::direction::full_set()) {
 			if (!neighbors[dir].empty()) {
 				auto ndir = dir.flip();
@@ -671,6 +687,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	// all neighbors and placeholder for yourself
 	bool contains_multipole = false;
 	std::vector<neighbor_gravity_type> all_neighbor_interaction_data;
+	all_neighbor_interaction_data.reserve(geo::direction::count());
 	for (geo::direction const &dir : geo::direction::full_set()) {
 		if (!neighbors[dir].empty()) {
 			all_neighbor_interaction_data.push_back(neighbor_gravity_channels[dir].get_future(gcycle).get());
@@ -696,15 +713,17 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	/* new-style interaction calculation */
 
 	// Get all input structures we need as input
-	std::vector<multipole> &M_ptr = grid_ptr->get_M();
+	auto &M_ptr = grid_ptr->get_M();
 	std::vector<real> &mon_ptr = grid_ptr->get_mon();
-	std::vector<std::shared_ptr<std::vector<space_vector>>> &com_ptr = grid_ptr->get_com_ptr();
+	auto &com_ptr = grid_ptr->get_com_ptr();
 
 	// initialize to zero
-	std::vector<expansion> &L = grid_ptr->get_L();
-	std::vector<space_vector> &L_c = grid_ptr->get_L_c();
-	std::fill(std::begin(L), std::end(L), ZERO);
-	std::fill(std::begin(L_c), std::end(L_c), ZERO);
+	auto &L = grid_ptr->get_L();
+	auto &L_c = grid_ptr->get_L_c();
+	L.fill(0.0);
+	if (type == RHO) {
+		L_c.fill(0.0);
+	}
 
 	// Check if we are a multipole
 #ifdef HPX_HAVE_APEX
@@ -755,11 +774,13 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 	/***************************************************************************/
 
-	expansion_pass_type l_in;
+	all_neighbor_interaction_data.clear();
 	if (my_location.level() != 0) {
-		l_in = parent_gravity_channel.get_future().get();
+		auto l_in = parent_gravity_channel.get_future().get();
+		grid_ptr->compute_expansions_in_place(type, &l_in);
+	} else {
+		grid_ptr->compute_expansions_in_place(type);
 	}
-	const expansion_pass_type ltmp = grid_ptr->compute_expansions(type, my_location.level() == 0 ? nullptr : &l_in);
 
 	if (is_refined) {
 		for (auto const &ci : geo::octant::full_set()) {
@@ -768,20 +789,10 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 			if (type == RHO) {
 				l_out.second.resize(INX * INX * INX / NCHILD);
 			}
-			const integer x0 = ci.get_side(XDIM) * INX / 2;
-			const integer y0 = ci.get_side(YDIM) * INX / 2;
-			const integer z0 = ci.get_side(ZDIM) * INX / 2;
-			for (integer i = 0; i != INX / 2; ++i) {
-				for (integer j = 0; j != INX / 2; ++j) {
-					for (integer k = 0; k != INX / 2; ++k) {
-						const integer io = i * INX * INX / 4 + j * INX / 2 + k;
-						const integer ii = (i + x0) * INX * INX + (j + y0) * INX + k + z0;
-						l_out.first[io] = ltmp.first[ii];
-						if (type == RHO) {
-							l_out.second[io] = ltmp.second[ii];
-						}
-					}
-				}
+			const integer offset = octant_offset(ci);
+			copy_octant<INX, INX / 2>(L, offset, l_out.first, 0);
+			if (type == RHO) {
+				copy_octant<INX, INX / 2>(L_c, offset, l_out.second, 0);
 			}
 			children[ci].send_gravity_expansions(std::move(l_out));
 		}

@@ -5,7 +5,6 @@
 
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
-#include "octotiger/common_kernel/struct_of_array_data.hpp"
 #include "octotiger/common_kernel/kernel_simd_types.hpp"
 #include "octotiger/grid.hpp"
 #include "octotiger/grid_flattened_indices.hpp"
@@ -166,15 +165,15 @@ void load_multipole(taylor<4, T> &m, space_vector &c, const gravity_boundary_typ
 		m = T(0.0);
 		m = T((*(data.m))[iter]);
 	} else {
-		auto const &tmp1 = (*(data.M))[iter];
+		const auto &moments = *data.M;
 #pragma GCC ivdep
 		for (int i = 0; i != 20; ++i) {
-			m[i] = tmp1[i];
+			m[i] = moments(i, iter);
 		}
-		auto const &tmp2 = (*(data.x))[iter];
+		const auto &centers = *data.x;
 #pragma GCC ivdep
 		for (integer d = 0; d != NDIM; ++d) {
-			c[d] = tmp2[d];
+			c[d] = centers(d, iter);
 		}
 	}
 }
@@ -232,28 +231,27 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
-	std::vector<space_vector> const &com0 = *(com_ptr[0]);
+	const auto &com0 = *com_ptr[0];
 	for (integer i = 0; i != G_NX; ++i) {
 		for (integer j = 0; j != G_NX; ++j) {
 			for (integer k = 0; k != G_NX; ++k) {
 				const integer iii1 = gindex(i, j, k);
 				const integer iii0 = gindex(i + H_BW, j + H_BW, k + H_BW);
-				space_vector const &com0iii1 = com0[iii1];
-				multipole const &Miii1 = M[iii1];
+
 				for (integer n = 0; n != NDIM; ++n) {
 					real mass;
 					if (is_leaf) {
 						mass = mon[iii1];
 					} else {
-						mass = Miii1();
+						mass = M(0, iii1);
 					}
-					this_com[n] += mass * com0iii1[n];
+					this_com[n] += mass * com0(n, iii1);
 					mtot += mass;
 					for (integer m = 0; m != NDIM; ++m) {
 						if (!is_leaf) {
-							quad_moment[n][m] += Miii1(n, m);
+							quad_moment[n][m] += M(multipole::index(n, m), iii1);
 						}
-						quad_moment[n][m] += mass * com0iii1[n] * com0iii1[m];
+						quad_moment[n][m] += mass * com0(n, iii1) * com0(m, iii1);
 					}
 				}
 			}
@@ -284,7 +282,7 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 void grid::solve_gravity(gsolve_type type) {
 	compute_multipoles(type);
 	compute_interactions(type);
-	compute_expansions(type);
+	compute_expansions_in_place(type);
 }
 
 // constexpr int to_ab_idx_map3[3][3] = {
@@ -334,8 +332,8 @@ void grid::compute_interactions(gsolve_type type) {
 	// L should be L, (10) in the paper
 	// L_c stores the correction for angular momentum
 	// L_c, (20) in the paper (Dominic)
-	std::fill(std::begin(L), std::end(L), ZERO);
-	std::fill(std::begin(L_c), std::end(L_c), ZERO);
+	L.fill(ZERO);
+	L_c.fill(ZERO);
 
 	// Non-leaf nodes use taylor expansion
 	// For leaf node, calculates the gravitational potential between two particles
@@ -347,14 +345,13 @@ void grid::compute_interactions(gsolve_type type) {
 
 		// Space vector is a vector pack (David)
 		// Center of masses of each cell (com_ptr1 is the center of mass of the parent cell)
-		std::vector<space_vector> const &com0 = (*(com_ptr[0]));
+		const auto &com0 = *com_ptr[0];
 		// Do 8 cell-cell interactions at the same time (simd.hpp) (Dominic)
 		// This could lead to problems either on Haswell or on KNL as the number is hardcoded
 		// (David)
 		// It is unclear what the underlying vectorization library does, if simd_len > architectural
 		// length (David)
 		hpx::experimental::for_loop_strided(for_loop_policy, 0, list_size, simd_len, [&com0, &this_ilist, list_size, type, this](std::size_t li) {
-
 
 			// dX is distance between X and Y
 			// X and Y are the two cells interacting
@@ -370,9 +367,7 @@ void grid::compute_interactions(gsolve_type type) {
 			taylor<4, simd_vector> n0;
 			taylor<4, simd_vector> n1;
 
-			// vector of multipoles (== taylor<4>s)
-			// here the multipoles are used as a storage of expansion coefficients
-			auto &M = *M_ptr;
+			const auto &M = *M_ptr;
 
 			// FIXME: replace with vector-pack gather-loads
 			// TODO: only uses first 10 coefficients? ask Dominic
@@ -382,20 +377,17 @@ void grid::compute_interactions(gsolve_type type) {
 			for (integer i = 0; i != simd_len && integer(li + i) < list_size; ++i) {
 				const integer iii0 = this_ilist[li + i].first;
 				const integer iii1 = this_ilist[li + i].second;
-				space_vector const &com0iii0 = com0[iii0];
-				space_vector const &com0iii1 = com0[iii1];
+
 				for (integer d = 0; d < NDIM; ++d) {
 					// load the 3D center of masses
-					X[d][i] = com0iii0[d];
-					Y[d][i] = com0iii1[d];
+					X[d][i] = com0(d, iii0);
+					Y[d][i] = com0(d, iii1);
 				}
 
 				// cell specific taylor series coefficients
-				multipole const &Miii0 = M[iii0];
-				multipole const &Miii1 = M[iii1];
 				for (integer j = 0; j != taylor_sizes[3]; ++j) {
-					m0[j][i] = Miii1[j];
-					m1[j][i] = Miii0[j];
+					m0[j][i] = M(j, iii1);
+					m1[j][i] = M(j, iii0);
 				}
 
 				// RHO computes the gravitational potential based on the mass density
@@ -403,14 +395,14 @@ void grid::compute_interactions(gsolve_type type) {
 				if (type == RHO) {
 					// this branch computes the angular momentum correction, (20) in the paper
 					// divide by mass of other cell
-					real const tmp1 = Miii1() / Miii0();
-					real const tmp2 = Miii0() / Miii1();
+					real const tmp1 = M(0, iii1) / M(0, iii0);
+					real const tmp2 = M(0, iii0) / M(0, iii1);
 					// calculating the coefficients for formula (M are the octopole moments)
 					// the coefficients are calculated in (17) and (18)
 					// TODO: Dominic
 					for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
-						n0[j][i] = Miii1[j] - Miii0[j] * tmp1;
-						n1[j][i] = Miii0[j] - Miii1[j] * tmp2;
+						n0[j][i] = M(j, iii1) - M(j, iii0) * tmp1;
+						n1[j][i] = M(j, iii0) - M(j, iii1) * tmp2;
 					}
 				}
 			}
@@ -553,30 +545,22 @@ void grid::compute_interactions(gsolve_type type) {
                 std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
 
-			// potential and correction have been computed, no scatter the results
 			for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
 				const integer iii0 = this_ilist[li + i].first;
 				const integer iii1 = this_ilist[li + i].second;
-
-				expansion tmp1, tmp2;
 #pragma GCC ivdep
-			for (integer j = 0; j != taylor_sizes[3]; ++j) {
-				tmp1[j] = A0[j][i];
-				tmp2[j] = A1[j][i];
-			}
-			L[iii0] += tmp1;
-			L[iii1] += tmp2;
-
-			if (type == RHO) {
-				space_vector &L_ciii0 = L_c[iii0];
-				space_vector &L_ciii1 = L_c[iii1];
-				for (integer j = 0; j != NDIM; ++j) {
-					L_ciii0[j] += BB0[j][i];
-					L_ciii1[j] += B1[j][i];
+				for (integer j = 0; j != taylor_sizes[3]; ++j) {
+					L(j, iii0) += A0[j][i];
+					L(j, iii1) += A1[j][i];
+				}
+				if (type == RHO) {
+					for (integer j = 0; j != NDIM; ++j) {
+						L_c(j, iii0) += BB0[j][i];
+						L_c(j, iii1) += B1[j][i];
+					}
 				}
 			}
-		}
-	}	);
+		});
 	} else {
 		// first compute potential and the the three components of the force
 		// vectorizing across the dimensions, therefore 1 component for the potential + 3
@@ -606,13 +590,16 @@ void grid::compute_interactions(gsolve_type type) {
 			// fetch both interacting bodies (monopoles) (David)
 			// broadcasts a single value
 #if defined(OCTOTIGER_LEGACY_VC)
-			L[iii0] += mon[iii1] * ele.four * d0;
-			L[iii1] += mon[iii0] * ele.four * d1;
+			const auto &four = ele.four;
 #else
             v4sd four{ele.four[0], ele.four[1], ele.four[2], ele.four[3]};
-			L[iii0] += mon[iii1] * four * d0;
-			L[iii1] += mon[iii0] * four * d1;
 #endif
+			const auto a0 = mon[iii1] * four * d0;
+			const auto a1 = mon[iii0] * four * d1;
+			for (integer j = 0; j != 4; ++j) {
+				L(j, iii0) += a0[j];
+				L(j, iii1) += a1[j];
+			}
 		}
 	}
 
@@ -642,7 +629,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
 
-	std::vector<space_vector> const &com0 = *(com_ptr[0]);
+	const auto &com0 = *com_ptr[0];
 	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
@@ -665,15 +652,15 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 #endif
 		for (integer i = 0; i != simd_len && li + i < list_size; ++i) {
 			const integer iii0 = bnd.first[li + i];
-			space_vector const &com0iii0 = com0[iii0];
+
 			for (integer d = 0; d < NDIM; ++d) {
-				X[d][i] = com0iii0[d];
+				X[d][i] = com0(d, iii0);
 			}
 			if (type == RHO) {
-				multipole const &Miii0 = M[iii0];
-				real const tmp = m0()[i] / Miii0();
+
+				real const tmp = m0()[i] / M(0, iii0);
 				for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
-					n0[j][i] = m0[j][i] - Miii0[j] * tmp;
+					n0[j][i] = m0[j][i] - M(j, iii0) * tmp;
 				}
 			}
 		}
@@ -779,27 +766,21 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
                 std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
-		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
-			const integer iii0 = bnd.first[li + i];
-			expansion &Liii0 = L[iii0];
-
-			expansion tmp;
+			for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
+				const integer iii0 = bnd.first[li + i];
 #pragma GCC ivdep
-		for (integer j = 0; j != taylor_sizes[3]; ++j) {
-			tmp[j] = A0[j][i];
-		}
-		Liii0 += tmp;
-
-		if (type == RHO) {
-			space_vector &L_ciii0 = L_c[iii0];
+				for (integer j = 0; j != taylor_sizes[3]; ++j) {
+					L(j, iii0) += A0[j][i];
+				}
+				if (type == RHO) {
 #pragma GCC ivdep
-		for (integer j = 0; j != NDIM; ++j) {
-			L_ciii0[j] += BB0[j][i];
+					for (integer j = 0; j != NDIM; ++j) {
+						L_c(j, iii0) += BB0[j][i];
+					}
+				}
+			}
 		}
-	}
-}
-}
-}	);
+	});
 
 }
 
@@ -810,7 +791,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
 
-	std::vector<space_vector> const &com0 = *(com_ptr[0]);
+	const auto &com0 = *com_ptr[0];
 	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
@@ -841,9 +822,9 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 		for (integer li = 0; li < list_size; li += simd_len) {
 			for (integer i = 0; i != simd_len && li + i < list_size; ++i) {
 				const integer iii0 = bnd.first[li + i];
-				space_vector const &com0iii0 = com0[iii0];
+
 				for (integer d = 0; d < NDIM; ++d) {
-					X[d][i] = com0iii0[d];
+					X[d][i] = com0(d, iii0);
 				}
 			}
 #pragma GCC ivdep
@@ -918,23 +899,21 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
                 std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
-		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
-			const integer iii0 = bnd.first[li + i];
-			expansion &Liii0 = L[iii0];
+			for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
+				const integer iii0 = bnd.first[li + i];
 #pragma GCC ivdep
-		for (integer j = 0; j != 4; ++j) {
-			Liii0[j] += A0[j][i];
-		}
-		if (type == RHO) {
-			space_vector &L_ciii0 = L_c[iii0];
+				for (integer j = 0; j != 4; ++j) {
+					L(j, iii0) += A0[j][i];
+				}
+				if (type == RHO) {
 #pragma GCC ivdep
-		for (integer j = 0; j != NDIM; ++j) {
-			L_ciii0[j] += BB0[j][i];
+					for (integer j = 0; j != NDIM; ++j) {
+						L_c(j, iii0) += BB0[j][i];
+					}
+				}
+			}
 		}
-	}
-}
-}
-}	);
+	});
 
 }
 
@@ -947,7 +926,7 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 
 	std::array<real, NDIM> Xbase = { X[0][hindex(H_BW, H_BW, H_BW)], X[1][hindex(H_BW, H_BW, H_BW)], X[2][hindex(H_BW, H_BW, H_BW)] };
 
-	std::vector<space_vector> const &com0 = *(com_ptr[0]);
+	const auto &com0 = *com_ptr[0];
 	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &Xbase, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
 		taylor<4, simd_vector> n0;
 		std::array<simd_vector, NDIM> dX;
@@ -967,17 +946,17 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 		for (integer li = 0; li < list_size; li += simd_len) {
 			for (integer i = 0; i != simd_len && li + i < list_size; ++i) {
 				const integer iii0 = bnd.first[li + i];
-				space_vector const &com0iii0 = com0[iii0];
+
 #pragma GCC ivdep
 		for (integer d = 0; d < NDIM; ++d) {
-			X[d][i] = com0iii0[d];
+			X[d][i] = com0(d, iii0);
 		}
 		if (type == RHO) {
-			multipole const &Miii0 = M[iii0];
-			real const tmp = m0[i] / Miii0();
+
+			real const tmp = m0[i] / M(0, iii0);
 #pragma GCC ivdep
 		for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
-			n0[j][i] = -Miii0[j] * tmp;
+			n0[j][i] = -M(j, iii0) * tmp;
 		}
 	}
 }
@@ -1031,26 +1010,21 @@ if (type != RHO) {
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
                 std::lock_guard<hpx::spinlock> lock(*L_mtx);
 #endif
-		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
-			const integer iii0 = bnd.first[li + i];
-
-			expansion tmp;
+			for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
+				const integer iii0 = bnd.first[li + i];
 #pragma GCC ivdep
-		for (integer j = 0; j != taylor_sizes[3]; ++j) {
-			tmp[j] = A0[j][i];
-		}
-		L[iii0] += tmp;
-
-		if (type == RHO) {
-			space_vector &L_ciii0 = L_c[iii0];
+				for (integer j = 0; j != taylor_sizes[3]; ++j) {
+					L(j, iii0) += A0[j][i];
+				}
+				if (type == RHO) {
 #pragma GCC ivdep
-		for (integer j = 0; j != NDIM; ++j) {
-			L_ciii0[j] += BB0[j][i];
+					for (integer j = 0; j != NDIM; ++j) {
+						L_c(j, iii0) += BB0[j][i];
+					}
+				}
+			}
 		}
-	}
-}
-}
-}	);
+	});
 
 }
 
@@ -1081,9 +1055,9 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
             v4sd four{bnd.four[li][0], bnd.four[li][1], bnd.four[li][2], bnd.four[li][3]};
 			auto tmp1 = m0 * four;
 #endif
-			expansion &Liii0 = L[iii0];
+
 			for (integer i = 0; i != 4; ++i) {
-				Liii0[i] += tmp1[i];
+				L(i, iii0) += tmp1[i];
 			}
 		}
 	});
@@ -1303,305 +1277,67 @@ void compute_ilist() {
 	std::cout << "ilist initialized!" << std::endl;
 }
 
-// expansion_pass_type grid::compute_expansions_soa(
-//     gsolve_type type, const expansion_pass_type* parent_expansions) {
-//     // Create return type expansion_pass_type
-//     // which is typedef std::pair<std::vector<expansion>, std::vector<space_vector>>
-//     // expansion_pass_type;
-//     expansion_pass_type exp_ret;
-
-//     // load data into soa arrays
-//     std::vector<expansion>& local_expansions = this->get_L();
-//     auto center_of_masses = std::vector<space_vector>(octotiger::fmm::INNER_CELLS);
-//     std::vector<space_vector> const& com0 = *(com_ptr[0]);
-//     octotiger::fmm::iterate_inner_cells_not_padded([this, &local_expansions, &center_of_masses,
-//         com0](const octotiger::fmm::multiindex<>& i_unpadded, const size_t flat_index_unpadded) {
-//         local_expansions.at(flat_index_unpadded) = L.at(flat_index_unpadded);
-//         center_of_masses.at(flat_index_unpadded) = com0.at(flat_index_unpadded);
-//     });
-
-//     octotiger::fmm::struct_of_array_data<expansion, real, 20, octotiger::fmm::ENTRIES,
-//         octotiger::fmm::SOA_PADDING>
-//         potential_expansions_SoA(local_expansions);
-//     octotiger::fmm::struct_of_array_data<space_vector, real, 3, octotiger::fmm::ENTRIES,
-//         octotiger::fmm::SOA_PADDING>
-//         center_of_masses_SoA(center_of_masses);
-//     // Get parents expansions as dummies
-//     octotiger::fmm::struct_of_array_data<expansion, real, 20, octotiger::fmm::ENTRIES,
-//         octotiger::fmm::SOA_PADDING>
-//         parent_expansions_SoA(local_expansions);
-//     octotiger::fmm::struct_of_array_data<space_vector, real, 3, octotiger::fmm::ENTRIES,
-//         octotiger::fmm::SOA_PADDING>
-//         parent_corrections_SoA(center_of_masses);
-
-//     // get child indices
-//     const integer inx = INX;
-//     const integer nxp = (inx / 2);
-//     auto child_index = [=](
-//         integer ip, integer jp, integer kp, integer ci, integer bw = 0) -> integer {
-//         const integer ic = (2 * (ip) + bw) + ((ci >> 0) & 1);
-//         const integer jc = (2 * (jp) + bw) + ((ci >> 1) & 1);
-//         const integer kc = (2 * (kp) + bw) + ((ci >> 2) & 1);
-//         return (inx + 2 * bw) * (inx + 2 * bw) * ic + (inx + 2 * bw) * jc + kc;
-//     };
-
-//     // Iterate through all cells in this block
-//     // TODO make version with stride for vectorization
-//     octotiger::fmm::iterate_inner_cells_not_padded([this, &local_expansions, &center_of_masses_SoA,
-//                                                     com0, &parent_expansions_SoA, &parent_corrections_SoA, &exp_ret, child_index,
-//         type, inx](const octotiger::fmm::multiindex<>& i_unpadded, const size_t flat_index_unpadded) {
-//         std::array<m2m_vector, NDIM> parent_corrections;
-//         const integer index =
-//             (INX * INX / 4) * (i_unpadded.x) + (INX / 2) * (i_unpadded.y) + (i_unpadded.z);
-//         const integer ic = (2 * (i_unpadded.x));
-//         const integer jc = (2 * (i_unpadded.y));
-//         const integer kc = (2 * (i_unpadded.z));
-
-//         // Get position of child nodes
-//         std::array<std::array<m2m_vector, NDIM>, NCHILD> X;
-//         integer childindex = inx * inx * (ic + 0) + inx * (jc + 0) + (kc + 0);
-//         X[0][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[0][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[0][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 1) + inx * (jc + 0) + (kc + 0);
-//         X[1][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[1][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[1][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 0) + inx * (jc + 1) + (kc + 0);
-//         X[2][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[2][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[2][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 1) + inx * (jc + 1) + (kc + 0);
-//         X[3][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[3][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[3][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 0) + inx * (jc + 0) + (kc + 1);
-//         X[4][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[4][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[4][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 1) + inx * (jc + 0) + (kc + 1);
-//         X[5][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[5][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[5][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 0) + inx * (jc + 1) + (kc + 1);
-//         X[6][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[6][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[6][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex = inx * inx * (ic + 1) + inx * (jc + 1) + (kc + 1);
-//         X[7][0] = center_of_masses_SoA.value<0>(childindex);
-//         X[7][1] = center_of_masses_SoA.value<1>(childindex);
-//         X[7][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         // Get expansions and angular corrections of parent node
-//         // TODO parent expansions contain zeros if we are at the root node
-//         std::array<std::array<m2m_vector, 20>, NCHILD> m_partner;
-//         for (auto i = 0; i < NCHILD; ++i) {
-//             m_partner[i][0] = parent_expansions_SoA.value<0>(index);
-//             m_partner[i][1] = parent_expansions_SoA.value<1>(index);
-//             m_partner[i][2] = parent_expansions_SoA.value<2>(index);
-//             m_partner[i][3] = parent_expansions_SoA.value<3>(index);
-//             m_partner[i][4] = parent_expansions_SoA.value<4>(index);
-//             m_partner[i][5] = parent_expansions_SoA.value<5>(index);
-//             m_partner[i][6] = parent_expansions_SoA.value<6>(index);
-//             m_partner[i][7] = parent_expansions_SoA.value<7>(index);
-//             m_partner[i][8] = parent_expansions_SoA.value<8>(index);
-//             m_partner[i][9] = parent_expansions_SoA.value<9>(index);
-//             m_partner[i][10] = parent_expansions_SoA.value<10>(index);
-//             m_partner[i][11] = parent_expansions_SoA.value<11>(index);
-//             m_partner[i][12] = parent_expansions_SoA.value<12>(index);
-//             m_partner[i][13] = parent_expansions_SoA.value<13>(index);
-//             m_partner[i][14] = parent_expansions_SoA.value<14>(index);
-//             m_partner[i][15] = parent_expansions_SoA.value<15>(index);
-//             m_partner[i][16] = parent_expansions_SoA.value<16>(index);
-//             m_partner[i][17] = parent_expansions_SoA.value<17>(index);
-//             m_partner[i][18] = parent_expansions_SoA.value<18>(index);
-//             m_partner[i][19] = parent_expansions_SoA.value<19>(index);
-//         }
-
-//         if (type == RHO) {
-//             parent_corrections[0] = parent_corrections_SoA.value<0>(index);
-//             parent_corrections[1] = parent_corrections_SoA.value<1>(index);
-//             parent_corrections[2] = parent_corrections_SoA.value<2>(index);
-//         }
-
-//         // Get position of all interaction partners
-//         std::array<std::array<m2m_vector, NDIM>, NCHILD> Y;
-//         childindex = index;
-//         Y[0][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[0][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[0][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[1][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[1][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[1][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[2][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[2][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[2][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[3][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[3][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[3][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[4][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[4][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[4][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[5][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[5][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[5][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[6][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[6][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[6][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         childindex++;
-//         Y[7][0] = center_of_masses_SoA.value<0>(childindex);
-//         Y[7][1] = center_of_masses_SoA.value<1>(childindex);
-//         Y[7][2] = center_of_masses_SoA.value<2>(childindex);
-
-//         // Calculate distances
-//         std::array<std::array<m2m_vector, NDIM>, NCHILD> dX;
-//         for (auto i = 0; i < NCHILD; ++i) {
-//             dX[i][0] = X[i][0] - Y[i][0];
-//             dX[i][1] = X[i][1] - Y[i][1];
-//             dX[i][2] = X[i][2] - Y[i][2];
-//         }
-
-//         // Calculate taylor expansions for this cell (<<=)
-//         taylor_consts tc;
-//         std::array<std::array<m2m_vector, NDIM>, NCHILD> cur_expansion;
-//         for (auto i = 0; i < NCHILD; ++i) {
-//             cur_expansion[i][0] = m_partner[i][0] * dX[i][0];
-//             cur_expansion[i][0] = m_partner[i][1] * dX[i][1];
-//             cur_expansion[i][0] = m_partner[i][2] * dX[i][2];
-//         }
-//         for (auto i = 0; i < NCHILD; ++i) {
-//             for (auto d1 = 0; d1 < NDIM; ++d1) {
-//                 for (auto d2 = 0; d2 < NDIM; ++d2) {
-//                     cur_expansion[i][0] += m_partner[i][tc.map2[d1][d2]] * dX[i][d1] * dX[i][d2] * 0.5;
-//                     cur_expansion[i][1+d1] += m_partner[i][tc.map2[d1][d2]] * dX[i][d2];
-//                 }
-//             }
-//         }
-//         for (auto i = 0; i < NCHILD; ++i) {
-//             for (auto d1 = 0; d1 < NDIM; ++d1) {
-//                 for (auto d2 = 0; d2 < NDIM; ++d2) {
-//                     for (auto d3 = 0; d3 < NDIM; ++d3) {
-//                         cur_expansion[i][0] += m_partner[i][tc.map3[d1][d2][d3]] * dX[i][d1] *
-//                                                dX[i][d2] * dX[i][d3] * 1.0 / 6.0;
-//                         cur_expansion[i][1+d1] += m_partner[i][tc.map3[d1][d2][d3]] * dX[i][d2] * dX[i][d3] * 0.5;
-//                         cur_expansion[i][tc.map2[d1][d3]] += m_partner[i][tc.map3[d1][d2][d3]] * dX[i][d3];
-//                     }
-//                 }
-//             }
-//             for (auto j = 0; j < NDIM; ++j) {
-//                 m_partner[i][j] = cur_expansion[i][j];
-//             }
-
-//         }
-
-//         // TODO Hand down expansions to all childs
-
-//         // TODO Create Multipole expansions which is going to handed down to the children
-
-//     });
-//     // If we are in a leaf: Calculate the actual expansions
-//     // Return multipole expansions which are to be handed down to the children
-//     return exp_ret;
-// }
 expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_pass_type *parent_expansions) {
-	PROFILE();
-
-	expansion_pass_type exp_ret;
+	compute_expansions_in_place(type, parent_expansions);
+	expansion_pass_type result;
 	if (!is_leaf) {
-		exp_ret.first.resize(INX * INX * INX);
+		result.first = L;
 		if (type == RHO) {
-			exp_ret.second.resize(INX * INX * INX);
+			result.second = L_c;
 		}
 	}
-	const integer inx = INX;
-	const integer nxp = (inx / 2);
-	auto child_index = [=](integer ip, integer jp, integer kp, integer ci, integer bw = 0) -> integer {
-		const integer ic = (2 * (ip) + bw) + ((ci >> 0) & 1);
-		const integer jc = (2 * (jp) + bw) + ((ci >> 1) & 1);
-		const integer kc = (2 * (kp) + bw) + ((ci >> 2) & 1);
-		return (inx + 2 * bw) * (inx + 2 * bw) * ic + (inx + 2 * bw) * jc + kc;
-	};
+	return result;
+}
 
-	for (integer ip = 0; ip != nxp; ++ip) {
-		for (integer jp = 0; jp != nxp; ++jp) {
-			for (integer kp = 0; kp != nxp; ++kp) {
-				const integer iiip = nxp * nxp * ip + nxp * jp + kp;
-				std::array<simd_vector, NDIM> X;
-				std::array<simd_vector, NDIM> dX;
-				taylor<4, simd_vector> l;
-				std::array<simd_vector, NDIM> lc;
-				if (!is_root) {
-					const integer index = (INX * INX / 4) * (ip) + (INX / 2) * (jp) + (kp);
-					for (integer j = 0; j != 20; ++j) {
-						l[j] = parent_expansions->first[index][j];
+namespace {
+constexpr integer fmm_child_offset(integer child) {
+	return gindex(child & 1, (child >> 1) & 1, (child >> 2) & 1);
+}
+
+real sum_lanes(const simd_vector &values) {
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+	return values.sum();
+#else
+	return Vc::reduce(values);
+#endif
+}
+} // namespace
+
+void grid::compute_expansions_in_place(gsolve_type type, const expansion_pass_type *parent_expansions) {
+	PROFILE();
+
+	if (!is_root) {
+		constexpr integer parent_width = INX / 2;
+		const auto &centers = *com_ptr[0];
+		const auto &parent_centers = *com_ptr[1];
+		for (integer i = 0; i != parent_width; ++i) {
+			for (integer j = 0; j != parent_width; ++j) {
+				for (integer k = 0; k != parent_width; ++k) {
+					const integer parent = (i * parent_width + j) * parent_width + k;
+					const integer first_child = gindex(2 * i, 2 * j, 2 * k);
+					std::array<simd_vector, NDIM> displacement;
+					for (integer d = 0; d != NDIM; ++d) {
+						for (integer child = 0; child != NCHILD; ++child) {
+							displacement[d][child] = centers(d, first_child + fmm_child_offset(child));
+						}
+						displacement[d] -= parent_centers(d, parent);
+					}
+
+					taylor<4, simd_vector> expansion;
+					for (integer c = 0; c != expansion.size(); ++c) {
+						expansion[c] = parent_expansions->first(c, parent);
+					}
+					expansion <<= displacement;
+					for (integer c = 0; c != expansion.size(); ++c) {
+						for (integer child = 0; child != NCHILD; ++child) {
+							L(c, first_child + fmm_child_offset(child)) += expansion[c][child];
+						}
 					}
 					if (type == RHO) {
-						for (integer j = 0; j != NDIM; ++j) {
-							lc[j] = parent_expansions->second[index][j];
-						}
-					}
-				} else {
-					for (integer j = 0; j != 20; ++j) {
-						l[j] = 0.0;
-					}
-					for (integer j = 0; j != NDIM; ++j) {
-						lc[j] = 0.0;
-					}
-				}
-				for (integer ci = 0; ci != NCHILD; ++ci) {
-					const integer iiic = child_index(ip, jp, kp, ci);
-					for (integer d = 0; d < NDIM; ++d) {
-						X[d][ci] = (*(com_ptr[0]))[iiic][d];
-					}
-				}
-				const auto &Y = (*(com_ptr[1]))[iiip];
-				for (integer d = 0; d < NDIM; ++d) {
-					dX[d] = X[d] - Y[d];
-				}
-				l <<= dX;
-				for (integer ci = 0; ci != NCHILD; ++ci) {
-					const integer iiic = child_index(ip, jp, kp, ci);
-					expansion &Liiic = L[iiic];
-					for (integer j = 0; j != 20; ++j) {
-						Liiic[j] += l[j][ci];
-					}
-
-					space_vector &L_ciiic = L_c[iiic];
-					if (type == RHO) {
-						for (integer j = 0; j != NDIM; ++j) {
-							L_ciiic[j] += lc[j][ci];
-						}
-					}
-
-					if (!is_leaf) {
-						integer index = child_index(ip, jp, kp, ci, 0);
-						for (integer j = 0; j != 20; ++j) {
-							exp_ret.first[index][j] = Liiic[j];
-						}
-
-						if (type == RHO) {
-							for (integer j = 0; j != 3; ++j) {
-								exp_ret.second[index][j] = L_ciiic[j];
+						for (integer d = 0; d != NDIM; ++d) {
+							const real correction = parent_expansions->second(d, parent);
+							for (integer child = 0; child != NCHILD; ++child) {
+								L_c(d, first_child + fmm_child_offset(child)) += correction;
 							}
 						}
 					}
@@ -1618,237 +1354,174 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 					const integer iii0 = h0index(i, j, k);
 					const integer iiih = hindex(i + H_BW, j + H_BW, k + H_BW);
 					if (type == RHO) {
-						G[iii][phi_i] = physcon().G * L[iii]();
+						G[iii][phi_i] = physcon().G * L(0, iii);
 						for (integer d = 0; d < NDIM; ++d) {
-							G[iii][gx_i + d] = -physcon().G * L[iii](d);
+							G[iii][gx_i + d] = -physcon().G * L(expansion::index(d), iii);
 							if (opts().correct_am_grav) {
-								G[iii][gx_i + d] -= physcon().G * L_c[iii][d];
+								G[iii][gx_i + d] -= physcon().G * L_c(d, iii);
 							}
 						}
 						U[pot_i][iiih] = G[iii][phi_i] * U[rho_i][iiih];
 					} else {
-						dphi_dt[iii0] = physcon().G * L[iii]();
+						dphi_dt[iii0] = physcon().G * L(0, iii);
 					}
 				}
 			}
 		}
 	}
-	return exp_ret;
 }
 
 multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_pass_type *child_poles) {
+	return compute_multipoles(type, child_poles ? multipole_pass_type(*child_poles) : multipole_pass_type{});
+}
+
+multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_type &&child_poles) {
 	PROFILE();
 
-	integer lev = 0;
-	const real dx3 = dx * dx * dx;
-	M_ptr = std::make_shared<std::vector<multipole>>();
-	mon_ptr = std::make_shared<std::vector<real>>();
-	auto &M = *M_ptr;
+	// The incoming octants have already been assembled in grid-cell order.
+	if (!M_ptr || M_ptr.use_count() != 1) {
+		M_ptr = std::make_shared<fmm_field<20>>(std::move(child_poles.first));
+	} else {
+		*M_ptr = std::move(child_poles.first);
+	}
+	if (!mon_ptr || mon_ptr.use_count() != 1 || (!is_leaf && mon_ptr->capacity() != 0)) {
+		mon_ptr = std::make_shared<std::vector<real>>();
+	}
 	auto &mon = *mon_ptr;
 	if (is_leaf) {
-		M.resize(0);
-		mon.resize(G_N3);
-	} else {
-		M.resize(G_N3);
-		mon.resize(0);
-	}
-	if (com_ptr[1] == nullptr) {
-		com_ptr[1] = std::make_shared<std::vector<space_vector>>(G_N3 / 8);
-	}
-	if (type == RHO) {
-		com_ptr[0] = std::make_shared<std::vector<space_vector>>(G_N3);
-		const integer iii0 = hindex(H_BW, H_BW, H_BW);
-		const std::array<real, NDIM> x0 = { X[XDIM][iii0], X[YDIM][iii0], X[ZDIM][iii0] };
-		for (integer i = 0; i != G_NX; ++i) {
-			for (integer j = 0; j != G_NX; ++j) {
-				for (integer k = 0; k != G_NX; ++k) {
-					auto &com0iii = (*(com_ptr[0]))[gindex(i, j, k)];
-					com0iii[0] = x0[0] + i * dx;
-					com0iii[1] = x0[1] + j * dx;
-					com0iii[2] = x0[2] + k * dx;
+		mon.clear();
+		mon.reserve(G_N3);
+		const real volume = dx * dx * dx;
+		for (integer i = 0; i != INX; ++i) {
+			for (integer j = 0; j != INX; ++j) {
+				for (integer k = 0; k != INX; ++k) {
+					const real density = type == RHO ? U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)]
+						: dUdt[rho_i][h0index(i, j, k)];
+					mon.push_back(density * volume);
 				}
 			}
 		}
+	} else {
+		assert(M_ptr->size() == G_N3);
 	}
-	if (com_ptr[0] == nullptr) {
+	if (type == RHO) {
+		if (is_leaf) {
+			if (!com_ptr[0] || com_ptr[0].use_count() != 1) {
+				com_ptr[0] = std::make_shared<fmm_field<NDIM>>();
+			}
+			auto &centers = *com_ptr[0];
+			centers.resize(G_N3);
+			const integer first = hindex(H_BW, H_BW, H_BW);
+			for (integer i = 0; i != INX; ++i) {
+				for (integer j = 0; j != INX; ++j) {
+					for (integer k = 0; k != INX; ++k) {
+						const integer cell = gindex(i, j, k);
+						centers(0, cell) = X[0][first] + i * dx;
+						centers(1, cell) = X[1][first] + j * dx;
+						centers(2, cell) = X[2][first] + k * dx;
+					}
+				}
+			}
+		} else {
+			com_ptr[0] = std::make_shared<fmm_field<NDIM>>(std::move(child_poles.second));
+		}
+	}
+	if (!com_ptr[0]) {
 		printf("Failed to call RHO before DRHODT\n");
 		abort();
 	}
-	multipole_pass_type mret;
-	if (!is_root) {
-		mret.first.resize(INX * INX * INX / NCHILD);
-		mret.second.resize(INX * INX * INX / NCHILD);
-	} else {
+	multipole_pass_type result;
+	if (is_root) {
+		return result;
 	}
-	taylor<4, real> MM;
-	integer index = 0;
-	for (integer inx = INX; (inx >= INX / 2); inx >>= 1) {
-		const integer nxp = inx;
-		const integer nxc = (2 * inx);
 
-		auto child_index = [=](integer ip, integer jp, integer kp, integer ci) -> integer {
-			const integer ic = (2 * ip) + ((ci >> 0) & 1);
-			const integer jc = (2 * jp) + ((ci >> 1) & 1);
-			const integer kc = (2 * kp) + ((ci >> 2) & 1);
-			return nxc * nxc * ic + nxc * jc + kc;
-		};
-
-		for (integer ip = 0; ip != nxp; ++ip) {
-			for (integer jp = 0; jp != nxp; ++jp) {
-				for (integer kp = 0; kp != nxp; ++kp) {
-					const integer iiip = nxp * nxp * ip + nxp * jp + kp;
-					if (lev != 0) {
-						if (type == RHO) {
-							simd_vector mc;
-							std::array<simd_vector, NDIM> X;
-							for (integer ci = 0; ci != NCHILD; ++ci) {
-								const integer iiic = child_index(ip, jp, kp, ci);
-								if (is_leaf) {
-									mc[ci] = mon[iiic];
-								} else {
-									mc[ci] = M[iiic]();
-								}
-								for (integer d = 0; d < NDIM; ++d) {
-									X[d][ci] = (*(com_ptr[0]))[iiic][d];
-								}
-							}
-#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
-							real mtot = mc.sum();
-#else
-                            real mtot = Vc::reduce(mc);
-#endif
-							for (integer d = 0; d < NDIM; ++d) {
-#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
-								(*(com_ptr[1]))[iiip][d] = (X[d] * mc).sum() / mtot;
-#else
-                                (*(com_ptr[1]))[iiip][d] = Vc::reduce(X[d] * mc) / mtot;
-#endif
-							}
-						}
-						taylor<4, simd_vector> mc, mp;
-						std::array<simd_vector, NDIM> x, y, dx;
-						for (integer ci = 0; ci != NCHILD; ++ci) {
-
-							const integer iiic = child_index(ip, jp, kp, ci);
-							const space_vector &X = (*(com_ptr[lev - 1]))[iiic];
-							if (is_leaf) {
-
-								mc()[ci] = mon[iiic];
-								for (integer j = 1; j != 20; ++j) {
-									mc.ptr()[j][ci] = 0.0;
-								}
-
-							} else {
-
-								for (integer j = 0; j != 20; ++j) {
-									mc.ptr()[j][ci] = M[iiic].ptr()[j];
-								}
-
-							}
-							for (integer d = 0; d < NDIM; ++d) {
-
-								x[d][ci] = X[d];
-
-							}
-						}
-						const space_vector &Y = (*(com_ptr[lev]))[iiip];
-						for (integer d = 0; d < NDIM; ++d) {
-							dx[d] = x[d] - simd_vector(Y[d]);
-						}
-
-						mp = mc >> dx;
-						for (integer j = 0; j != 20; ++j) {
-#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
-							MM[j] = mp[j].sum();
-#else
-                            MM[j] = Vc::reduce(mp[j]);
-#endif
-						}
-
-					} else {
-
-						if (child_poles == nullptr) {
-							const integer iiih = hindex(ip + H_BW, jp + H_BW, kp + H_BW);
-							const integer iii0 = h0index(ip, jp, kp);
-							if (type == RHO) {
-								mon[iiip] = U[rho_i][iiih] * dx3;
-							} else {
-								mon[iiip] = dUdt[rho_i][iii0] * dx3;
-							}
-						} else {
-							assert(M.size());
-							M[iiip] = child_poles->first[index];
-							if (type == RHO) {
-								(*(com_ptr)[lev])[iiip] = child_poles->second[index];
-							}
-							++index;
-						}
-
+	constexpr integer parent_width = INX / 2;
+	constexpr integer parent_cells = G_N3 / NCHILD;
+	result.first.resize(parent_cells);
+	if (type == RHO) {
+		result.second.resize(parent_cells);
+		if (!com_ptr[1]) {
+			com_ptr[1] = std::make_shared<fmm_field<NDIM>>(parent_cells);
+		}
+	}
+	const auto &centers = *com_ptr[0];
+	auto &parent_centers = *com_ptr[1];
+	const auto &moments = *M_ptr;
+	for (integer i = 0; i != parent_width; ++i) {
+		for (integer j = 0; j != parent_width; ++j) {
+			for (integer k = 0; k != parent_width; ++k) {
+				const integer parent = (i * parent_width + j) * parent_width + k;
+				const integer first_child = gindex(2 * i, 2 * j, 2 * k);
+				taylor<4, simd_vector> child_moments;
+				if (is_leaf) {
+					for (integer child = 0; child != NCHILD; ++child) {
+						child_moments[0][child] = mon[first_child + fmm_child_offset(child)];
 					}
-					if (!is_root && (lev == 1)) {
-
-						mret.first[index] = MM;
-						mret.second[index] = (*(com_ptr[lev]))[iiip];
-						++index;
-
+					for (integer c = 1; c != child_moments.size(); ++c) {
+						child_moments[c] = ZERO;
 					}
+				} else {
+					for (integer c = 0; c != child_moments.size(); ++c) {
+						for (integer child = 0; child != NCHILD; ++child) {
+							child_moments[c][child] = moments(c, first_child + fmm_child_offset(child));
+						}
+					}
+				}
+				std::array<simd_vector, NDIM> displacement;
+				const real mass = type == RHO ? sum_lanes(child_moments[0]) : ZERO;
+				for (integer d = 0; d != NDIM; ++d) {
+					for (integer child = 0; child != NCHILD; ++child) {
+						displacement[d][child] = centers(d, first_child + fmm_child_offset(child));
+					}
+					if (type == RHO) {
+						parent_centers(d, parent) = sum_lanes(displacement[d] * child_moments[0]) / mass;
+						result.second(d, parent) = parent_centers(d, parent);
+					}
+					displacement[d] -= parent_centers(d, parent);
+				}
+
+				const auto translated = child_moments >> displacement;
+				for (integer c = 0; c != child_moments.size(); ++c) {
+					result.first(c, parent) = sum_lanes(translated[c]);
 				}
 			}
 		}
-		++lev;
-		index = 0;
 	}
-
-	return mret;
+	return result;
 }
 
 gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool is_local) {
 	PROFILE();
 
-	//	std::array<integer, NDIM> lb, ub;
 	gravity_boundary_type data;
-	auto &M = *M_ptr;
-	auto &mon = *mon_ptr;
-	if (!is_local) {
-		data.allocate();
-		// constexpr size_t blocksize = INX * INX * INX;
-		// if (is_leaf) {
-		//     data.m->reserve(blocksize);
-		//     for (auto i = 0; i < blocksize; ++i) {
-		//         data.m->push_back(mon[i]);
-		//     }
-		// } else {
-		//     data.M->reserve(blocksize);
-		//     data.x->reserve(blocksize);
-		//     for (auto i = 0; i < blocksize; ++i) {
-		//         data.M->push_back(M[i]);
-		//         data.x->push_back((*(com_ptr[0]))[i]);
-		//     }
-		// }
-		integer iter = 0;
-		const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
-		if (is_leaf) {
-			data.m->reserve(list.size());
-			for (auto i : list) {
-				const integer iii = i.second;
-				data.m->push_back(mon[iii]);
-			}
-		} else {
-			data.M->reserve(list.size());
-			data.x->reserve(list.size());
-			for (auto i : list) {
-				const integer iii = i.second;
-				const integer top = M[iii].size();
-				data.M->push_back(M[iii]);
-				data.x->push_back((*(com_ptr[0]))[iii]);
-			}
-		}
-	} else {
+	if (is_local) {
 		if (is_leaf) {
 			data.m = mon_ptr;
 		} else {
 			data.M = M_ptr;
 			data.x = com_ptr[0];
+		}
+	} else {
+		data.allocate(is_leaf);
+		const auto &list = ilist_n_bnd[dir.flip()];
+		if (is_leaf) {
+			data.m->reserve(list.size());
+			for (const auto &entry : list) {
+				data.m->push_back((*mon_ptr)[entry.second]);
+			}
+		} else {
+			data.M->resize(list.size());
+			data.x->resize(list.size());
+			for (integer c = 0; c != multipole::size(); ++c) {
+				for (std::size_t i = 0; i != list.size(); ++i) {
+					(*data.M)(c, i) = (*M_ptr)(c, list[i].second);
+				}
+			}
+			for (integer d = 0; d != NDIM; ++d) {
+				for (std::size_t i = 0; i != list.size(); ++i) {
+					(*data.x)(d, i) = (*com_ptr[0])(d, list[i].second);
+				}
+			}
 		}
 	}
 
@@ -1859,7 +1532,7 @@ neighbor_gravity_type grid::fill_received_array(neighbor_gravity_type raw_input)
 	PROFILE();
 	const std::vector<boundary_interaction_type> &list = ilist_n_bnd[raw_input.direction];
 	neighbor_gravity_type filled_array;
-	filled_array.data.allocate();
+	filled_array.data.allocate(raw_input.is_monopole);
 	constexpr size_t blocksize = INX * INX * INX;
 	filled_array.direction = raw_input.direction;
 	filled_array.is_monopole = raw_input.is_monopole;
@@ -1868,22 +1541,26 @@ neighbor_gravity_type grid::fill_received_array(neighbor_gravity_type raw_input)
 		filled_array.data.m->resize(blocksize);
 		// Overwrite data that matters
 		int counter = 0;
-		for (auto i : list) {
+		for (const auto &i : list) {
 			const integer iii = i.second;
 			filled_array.data.m->at(iii) = raw_input.data.m->at(counter);
 			counter++;
 		}
 	} else {
-		// fill with unimportant data
 		filled_array.data.M->resize(blocksize);
 		filled_array.data.x->resize(blocksize);
-		// Overwrite data that matters
-		int counter = 0;
-		for (auto i : list) {
-			const integer iii = i.second;
-			filled_array.data.M->at(iii) = raw_input.data.M->at(counter);
-			filled_array.data.x->at(iii) = raw_input.data.x->at(counter);
-			counter++;
+		// A consumer of the expanded block may visit cells absent from the packet.
+		filled_array.data.M->fill(0.0);
+		filled_array.data.x->fill(0.0);
+		for (integer c = 0; c != multipole::size(); ++c) {
+			for (std::size_t i = 0; i != list.size(); ++i) {
+				(*filled_array.data.M)(c, list[i].second) = (*raw_input.data.M)(c, i);
+			}
+		}
+		for (integer d = 0; d != NDIM; ++d) {
+			for (std::size_t i = 0; i != list.size(); ++i) {
+				(*filled_array.data.x)(d, list[i].second) = (*raw_input.data.x)(d, i);
+			}
 		}
 	}
 	return filled_array;

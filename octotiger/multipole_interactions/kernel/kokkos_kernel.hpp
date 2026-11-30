@@ -4,6 +4,7 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 #include "octotiger/common_kernel/interaction_constants.hpp"
+#include "octotiger/common_kernel/fmm_results.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/multipole_interactions/kernel/compute_kernel_templates.hpp"
 #include "octotiger/multipole_interactions/util/calculate_stencil.hpp"
@@ -134,12 +135,12 @@ namespace fmm {
                 });
         }
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
+            typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
-            const kokkos_buffer_t& monopoles, const kokkos_buffer_t& centers_of_mass,
-            const kokkos_buffer_t& multipoles, kokkos_buffer_t& potential_expansions,
-            kokkos_buffer_t& angular_corrections, const double theta, const kokkos_mask_t& masks,
+            const input_t& monopoles, const input_t& centers_of_mass,
+            const input_t& multipoles, output_t& potential_expansions,
+            output_t& angular_corrections, const double theta, const kokkos_mask_t& masks,
             const kokkos_mask_t& indicators, const long number_blocks_dim,
             const Kokkos::Array<long, 5>&& tiling_config) {
             //{1, INX / 2, INX / simd_t::size()}
@@ -155,7 +156,7 @@ namespace fmm {
                 KOKKOS_LAMBDA(int block_id_x, int block_id_y, int idx, int idy, int idz) {
                     constexpr size_t simd_length = simd_t::size();
                     constexpr size_t component_length = ENTRIES + SOA_PADDING;
-                    constexpr size_t component_length_unpadded = INNER_CELLS + SOA_PADDING;
+                    constexpr size_t component_length_unpadded = add_to_grid ? INNER_CELLS : INNER_CELLS + SOA_PADDING;
                     const size_t block_id = block_id_x * number_blocks_dim + block_id_y;
 
                     // Set cell indices
@@ -301,10 +302,14 @@ namespace fmm {
 
                     // Store results in output arrays
                     for (size_t i = 0; i < 20; ++i) {
-                        tmpstore[i].copy_to(potential_expansions.data() +
-                                block_id * NUMBER_POT_EXPANSIONS + i * component_length_unpadded +
-                                cell_flat_index_unpadded,
-                            SIMD_NAMESPACE::element_aligned_tag{});
+                        auto* out = potential_expansions.data() + block_id * NUMBER_POT_EXPANSIONS +
+                            i * component_length_unpadded + cell_flat_index_unpadded;
+                        if constexpr (add_to_grid) {
+                            simd_t previous;
+                            previous.copy_from(out, SIMD_NAMESPACE::element_aligned_tag{});
+                            tmpstore[i] = previous + tmpstore[i];
+                        }
+                        tmpstore[i].copy_to(out, SIMD_NAMESPACE::element_aligned_tag{});
                     }
                     tmp_corrections[0].copy_to(angular_corrections.data() +
                             block_id * NUMBER_ANG_CORRECTIONS + cell_flat_index_unpadded,
@@ -321,11 +326,11 @@ namespace fmm {
         }
         // --------------------------------------- Kernel root rho implementations
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
+            typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_root_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
-            const kokkos_buffer_t& centers_of_mass, const kokkos_buffer_t& multipoles,
-            kokkos_buffer_t& potential_expansions, kokkos_buffer_t& angular_corrections,
+            const input_t& centers_of_mass, const input_t& multipoles,
+            output_t& potential_expansions, output_t& angular_corrections,
             const kokkos_mask_t& indicators, const long number_blocks,
             const Kokkos::Array<long, 4>&& tiling_config) {
             auto policy_1 = Kokkos::Experimental::require(
@@ -338,14 +343,10 @@ namespace fmm {
                 "kernel multipole root rho", policy_1,
                 KOKKOS_LAMBDA(int block_id, int idx, int idy, int idz) {
                     constexpr size_t simd_length = simd_t::size();
-                    constexpr size_t component_length = ENTRIES + SOA_PADDING;
-                    constexpr size_t component_length_unpadded = INNER_CELLS + SOA_PADDING;
+                    constexpr size_t component_length = INNER_CELLS;
+                    constexpr size_t component_length_unpadded = add_to_grid ? INNER_CELLS : INNER_CELLS + SOA_PADDING;
 
                     // Set cell indices
-                    const multiindex<> cell_index(idx + INNER_CELLS_PADDING_DEPTH,
-                        idy + INNER_CELLS_PADDING_DEPTH,
-                        idz * simd_length + INNER_CELLS_PADDING_DEPTH);
-                    const size_t cell_flat_index = to_flat_index_padded(cell_index);
                     multiindex<> cell_index_unpadded(idx, idy, idz * simd_length);
                     const size_t cell_flat_index_unpadded =
                         to_inner_flat_index_not_padded(cell_index_unpadded);
@@ -354,15 +355,15 @@ namespace fmm {
                     simd_t m_cell[20];
                     for (int i = 0; i < 20; i++) {
                         m_cell[i].copy_from(
-                            multipoles.data() + i * component_length + cell_flat_index,
+                            multipoles.data() + i * component_length + cell_flat_index_unpadded,
                             SIMD_NAMESPACE::element_aligned_tag{});
                     }
                     simd_t X[NDIM];
-                    X[0].copy_from(centers_of_mass.data() + cell_flat_index,
+                    X[0].copy_from(centers_of_mass.data() + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
-                    X[1].copy_from(centers_of_mass.data() + 1 * component_length + cell_flat_index,
+                    X[1].copy_from(centers_of_mass.data() + 1 * component_length + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
-                    X[2].copy_from(centers_of_mass.data() + 2 * component_length + cell_flat_index,
+                    X[2].copy_from(centers_of_mass.data() + 2 * component_length + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
 
                     // Create and set result arrays
@@ -415,9 +416,9 @@ namespace fmm {
                                     continue;
                                 }
 
-                                const multiindex<> partner_index(x + INX, y + INX, z + INX);
+                                const multiindex<> partner_index(x, y, z);
                                 const size_t partner_flat_index =
-                                    to_flat_index_padded(partner_index);
+                                    to_inner_flat_index_not_padded(partner_index);
 
                                 // Load data of interaction partner!
                                 // NOTE: We only load ONE partner (the same one) for all SIMD cell
@@ -451,10 +452,14 @@ namespace fmm {
                     }
                     // Store results in output arrays
                     for (size_t i = 0; i < 20; ++i) {
-                        tmpstore[i].copy_to(potential_expansions.data() +
-                                block_id * NUMBER_POT_EXPANSIONS + i * component_length_unpadded +
-                                cell_flat_index_unpadded,
-                            SIMD_NAMESPACE::element_aligned_tag{});
+                        auto* out = potential_expansions.data() + block_id * NUMBER_POT_EXPANSIONS +
+                            i * component_length_unpadded + cell_flat_index_unpadded;
+                        if constexpr (add_to_grid) {
+                            simd_t previous;
+                            previous.copy_from(out, SIMD_NAMESPACE::element_aligned_tag{});
+                            tmpstore[i] = previous + tmpstore[i];
+                        }
+                        tmpstore[i].copy_to(out, SIMD_NAMESPACE::element_aligned_tag{});
                     }
                     tmp_corrections[0].copy_to(angular_corrections.data() +
                             block_id * NUMBER_ANG_CORRECTIONS + cell_flat_index_unpadded,
@@ -471,11 +476,11 @@ namespace fmm {
         }
         // --------------------------------------- Kernel non rho implementations
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
+            typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_non_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
-            const kokkos_buffer_t& monopoles, const kokkos_buffer_t& centers_of_mass,
-            const kokkos_buffer_t& multipoles, kokkos_buffer_t& potential_expansions,
+            const input_t& monopoles, const input_t& centers_of_mass,
+            const input_t& multipoles, output_t& potential_expansions,
             const double theta, const kokkos_mask_t& masks, const kokkos_mask_t& indicators,
             const long number_blocks_dim, const Kokkos::Array<long, 5>&& tiling_config) {
             auto policy_1 = Kokkos::Experimental::require(
@@ -490,7 +495,7 @@ namespace fmm {
                 KOKKOS_LAMBDA(int block_id_x, int block_id_y, int idx, int idy, int idz) {
                     constexpr size_t simd_length = simd_t::size();
                     constexpr size_t component_length = ENTRIES + SOA_PADDING;
-                    constexpr size_t component_length_unpadded = INNER_CELLS + SOA_PADDING;
+                    constexpr size_t component_length_unpadded = add_to_grid ? INNER_CELLS : INNER_CELLS + SOA_PADDING;
                     const size_t block_id = block_id_x * number_blocks_dim + block_id_y;
 
                     // Set cell indices
@@ -624,21 +629,25 @@ namespace fmm {
                     }
                     // Store results in output arrays
                     for (size_t i = 0; i < 20; ++i) {
-                        tmpstore[i].copy_to(potential_expansions.data() +
-                                block_id * NUMBER_POT_EXPANSIONS + i * component_length_unpadded +
-                                cell_flat_index_unpadded,
-                            SIMD_NAMESPACE::element_aligned_tag{});
+                        auto* out = potential_expansions.data() + block_id * NUMBER_POT_EXPANSIONS +
+                            i * component_length_unpadded + cell_flat_index_unpadded;
+                        if constexpr (add_to_grid) {
+                            simd_t previous;
+                            previous.copy_from(out, SIMD_NAMESPACE::element_aligned_tag{});
+                            tmpstore[i] = previous + tmpstore[i];
+                        }
+                        tmpstore[i].copy_to(out, SIMD_NAMESPACE::element_aligned_tag{});
                     }
                 });
         }
 
         // --------------------------------------- Kernel non rho root implementations
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
+            typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_root_non_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
-            const kokkos_buffer_t& centers_of_mass, const kokkos_buffer_t& multipoles,
-            kokkos_buffer_t& potential_expansions, const kokkos_mask_t& indicators,
+            const input_t& centers_of_mass, const input_t& multipoles,
+            output_t& potential_expansions, const kokkos_mask_t& indicators,
             const long number_blocks, const Kokkos::Array<long, 4>&& tiling_config) {
             auto policy_1 = Kokkos::Experimental::require(
                 Kokkos::MDRangePolicy<decltype(executor.instance()), Kokkos::Rank<4>>(
@@ -650,24 +659,20 @@ namespace fmm {
                 "kernel multipole root non-rho", policy_1,
                 KOKKOS_LAMBDA(int block_id, int idx, int idy, int idz) {
                     constexpr size_t simd_length = simd_t::size();
-                    constexpr size_t component_length = ENTRIES + SOA_PADDING;
-                    constexpr size_t component_length_unpadded = INNER_CELLS + SOA_PADDING;
+                    constexpr size_t component_length = INNER_CELLS;
+                    constexpr size_t component_length_unpadded = add_to_grid ? INNER_CELLS : INNER_CELLS + SOA_PADDING;
 
                     // Set cell indices
-                    const multiindex<> cell_index(idx + INNER_CELLS_PADDING_DEPTH,
-                        idy + INNER_CELLS_PADDING_DEPTH,
-                        idz * simd_length + INNER_CELLS_PADDING_DEPTH);
-                    const size_t cell_flat_index = to_flat_index_padded(cell_index);
                     multiindex<> cell_index_unpadded(idx, idy, idz * simd_length);
                     const size_t cell_flat_index_unpadded =
                         to_inner_flat_index_not_padded(cell_index_unpadded);
 
                     simd_t X[NDIM];
-                    X[0].copy_from(centers_of_mass.data() + cell_flat_index,
+                    X[0].copy_from(centers_of_mass.data() + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
-                    X[1].copy_from(centers_of_mass.data() + 1 * component_length + cell_flat_index,
+                    X[1].copy_from(centers_of_mass.data() + 1 * component_length + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
-                    X[2].copy_from(centers_of_mass.data() + 2 * component_length + cell_flat_index,
+                    X[2].copy_from(centers_of_mass.data() + 2 * component_length + cell_flat_index_unpadded,
                         SIMD_NAMESPACE::element_aligned_tag{});
 
                     // Create and set result arrays
@@ -720,9 +725,9 @@ namespace fmm {
                                     continue;
                                 }
 
-                                const multiindex<> partner_index(x + INX, y + INX, z + INX);
+                                const multiindex<> partner_index(x, y, z);
                                 const size_t partner_flat_index =
-                                    to_flat_index_padded(partner_index);
+                                    to_inner_flat_index_not_padded(partner_index);
 
                                 // Load data of interaction partner!
                                 // NOTE: We only load ONE partner (the same one) for all SIMD cell
@@ -755,20 +760,24 @@ namespace fmm {
                     }
                     // Store results in output arrays
                     for (size_t i = 0; i < 20; ++i) {
-                        tmpstore[i].copy_to(potential_expansions.data() +
-                                block_id * NUMBER_POT_EXPANSIONS + i * component_length_unpadded +
-                                cell_flat_index_unpadded,
-                            SIMD_NAMESPACE::element_aligned_tag{});
+                        auto* out = potential_expansions.data() + block_id * NUMBER_POT_EXPANSIONS +
+                            i * component_length_unpadded + cell_flat_index_unpadded;
+                        if constexpr (add_to_grid) {
+                            simd_t previous;
+                            previous.copy_from(out, SIMD_NAMESPACE::element_aligned_tag{});
+                            tmpstore[i] = previous + tmpstore[i];
+                        }
+                        tmpstore[i].copy_to(out, SIMD_NAMESPACE::element_aligned_tag{});
                     }
                 });
         }
 
         // --------------------------------------- Launch Interface implementations
 
-        template <typename executor_t,
+        template <typename executor_t, typename input_t,
             std::enable_if_t<is_kokkos_device_executor<executor_t>::value, int> = 0>
-        void launch_interface(executor_t& exec, const host_buffer<double>& monopoles,
-            const host_buffer<double>& centers_of_mass, const host_buffer<double>& multipoles,
+        void launch_interface(executor_t& exec, const input_t& monopoles,
+            const input_t& centers_of_mass, const input_t& multipoles,
             host_buffer<double>& potential_expansions, host_buffer<double>& angular_corrections,
             const double theta, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
             auto gpu_id = device_id;
@@ -780,23 +789,23 @@ namespace fmm {
                 get_device_masks<device_buffer<int>, host_buffer<int>, executor_t>(exec, true, gpu_id);
             // input buffers
             // std::cout << "device buffer creation" << std::endl;
-            device_buffer<double> device_monopoles(gpu_id, NUMBER_LOCAL_MONOPOLE_VALUES);
+            device_buffer<double> device_monopoles(gpu_id, use_root_stencil ? 1 : NUMBER_LOCAL_MONOPOLE_VALUES);
             if (!use_root_stencil) {
                 // std::cout << "device buffer deep copy" << std::endl;
                 Kokkos::deep_copy(exec.instance(), device_monopoles, monopoles);
             }
             // std::cout << "device buffer creation" << std::endl;
-            device_buffer<double> device_multipoles(gpu_id, NUMBER_LOCAL_EXPANSION_VALUES);
+            device_buffer<double> device_multipoles(gpu_id, multipoles.extent(0));
             // std::cout << "device buffer deep copy" << std::endl;
             Kokkos::deep_copy(exec.instance(), device_multipoles, multipoles);
             // std::cout << "device buffer creation" << std::endl;
-            device_buffer<double> device_centers(gpu_id, NUMBER_MASS_VALUES);
+            device_buffer<double> device_centers(gpu_id, centers_of_mass.extent(0));
             // std::cout << "device buffer deep copy" << std::endl;
             Kokkos::deep_copy(exec.instance(), device_centers, centers_of_mass);
             // result buffers
             // std::cout << "device buffer creation" << std::endl;
             device_buffer<double> device_expansions(gpu_id, NUMBER_POT_EXPANSIONS);
-            device_buffer<double> device_corrections(gpu_id, NUMBER_ANG_CORRECTIONS);
+            device_buffer<double> device_corrections(gpu_id, type == RHO ? NUMBER_ANG_CORRECTIONS : 1);
 
             int number_blocks = NUMBER_MULTIPOLE_BLOCKS * NUMBER_MULTIPOLE_BLOCKS;
             int number_blocks_dim = NUMBER_MULTIPOLE_BLOCKS;
@@ -816,18 +825,19 @@ namespace fmm {
                 assert(number_blocks_dim * number_blocks_dim == number_blocks);
             }
 
-            device_buffer<double> tmp_device_corrections(gpu_id, number_blocks * NUMBER_ANG_CORRECTIONS);
+            device_buffer<double> tmp_device_corrections(gpu_id,
+                type == RHO ? number_blocks * NUMBER_ANG_CORRECTIONS : 1);
             device_buffer<double> tmp_device_expansions(gpu_id, 
                 number_blocks * NUMBER_POT_EXPANSIONS);
             if (type == RHO) {
                 // Launch kernel with angular corrections
                 if (!use_root_stencil) {
-                    multipole_kernel_rho_impl<device_simd_t, device_simd_mask_t>(exec,
+                    multipole_kernel_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
                         tmp_device_corrections, theta, device_masks, device_indicators,
                         number_blocks_dim, {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
-                    multipole_kernel_root_rho_impl<device_simd_t, device_simd_mask_t>(exec,
+                    multipole_kernel_root_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
                         device_centers, device_multipoles, tmp_device_expansions,
                         tmp_device_corrections, device_indicators, number_blocks,
                         {1, 1, INX, INX / device_simd_t::size()});
@@ -842,12 +852,12 @@ namespace fmm {
             } else {
                 // Launch kernel without angular corrections
                 if (!use_root_stencil) {
-                    multipole_kernel_non_rho_impl<device_simd_t, device_simd_mask_t>(exec,
+                    multipole_kernel_non_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
                         theta, device_masks, device_indicators, number_blocks_dim,
                         {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
-                    multipole_kernel_root_non_rho_impl<device_simd_t, device_simd_mask_t>(exec,
+                    multipole_kernel_root_non_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
                         device_centers, device_multipoles, tmp_device_expansions, device_indicators,
                         number_blocks, {1, 1, INX, INX / device_simd_t::size()});
                 }
@@ -862,11 +872,11 @@ namespace fmm {
             fut.get();
         }
 
-        template <typename executor_t,
+        template <typename executor_t, typename input_t, typename output_t,
             std::enable_if_t<is_kokkos_host_executor<executor_t>::value, int> = 0>
-        void launch_interface(executor_t& exec, const host_buffer<double>& monopoles,
-            const host_buffer<double>& centers_of_mass, const host_buffer<double>& multipoles,
-            host_buffer<double>& potential_expansions, host_buffer<double>& angular_corrections,
+        void launch_interface(executor_t& exec, const input_t& monopoles,
+            const input_t& centers_of_mass, const input_t& multipoles,
+            output_t& potential_expansions, output_t& angular_corrections,
             const double theta, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
             const host_buffer<int>& host_masks = get_host_masks<host_buffer<int>>(false);
             const host_buffer<int>& host_indicators = get_host_masks<host_buffer<int>>(true);
@@ -887,7 +897,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-rho kokkos");
 #endif
-                    multipole_kernel_rho_impl<host_simd_t, host_simd_mask_t>(exec, monopoles,
+                    multipole_kernel_rho_impl<host_simd_t, host_simd_mask_t, true>(exec, monopoles,
                         centers_of_mass, multipoles, potential_expansions, angular_corrections,
                         theta, host_masks, host_indicators, 1,
                         {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X, INX / NUMBER_MULTIPOLE_TASKS_Y,
@@ -900,7 +910,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-root-rho kokkos");
 #endif
-                    multipole_kernel_root_rho_impl<host_simd_t, host_simd_mask_t>(exec,
+                    multipole_kernel_root_rho_impl<host_simd_t, host_simd_mask_t, true>(exec,
                         centers_of_mass, multipoles, potential_expansions, angular_corrections,
                         host_indicators, 1, {1, INX / NUMBER_MULTIPOLE_TASKS_X,
                         INX / NUMBER_MULTIPOLE_TASKS_Y, INX / host_simd_t::size()});
@@ -915,7 +925,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-non-rho kokkos");
 #endif
-                    multipole_kernel_non_rho_impl<host_simd_t, host_simd_mask_t>(exec, monopoles,
+                    multipole_kernel_non_rho_impl<host_simd_t, host_simd_mask_t, true>(exec, monopoles,
                         centers_of_mass, multipoles, potential_expansions, theta, host_masks,
                         host_indicators, 1, {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X,
                         INX / NUMBER_MULTIPOLE_TASKS_Y, INX / host_simd_t::size()});
@@ -927,7 +937,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-root-non-rho kokkos");
 #endif
-                    multipole_kernel_root_non_rho_impl<host_simd_t, host_simd_mask_t>(exec,
+                    multipole_kernel_root_non_rho_impl<host_simd_t, host_simd_mask_t, true>(exec,
                         centers_of_mass, multipoles, potential_expansions, host_indicators, 1,
                         {1, INX / NUMBER_MULTIPOLE_TASKS_X, INX / NUMBER_MULTIPOLE_TASKS_Y,
                         INX / host_simd_t::size()});
@@ -943,42 +953,43 @@ namespace fmm {
 
         template <typename executor_t>
         void multipole_kernel(executor_t& exec, std::vector<real>& monopoles,
-            std::vector<multipole>& M_ptr,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            const fmm_field<20>& M_ptr,
+            const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx, real theta,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::array<real, NDIM> xbase, std::shared_ptr<grid> grid, const bool use_root_stencil,
             const size_t device_id) {
-            // input buffers
-            host_buffer<double> host_monopoles(NUMBER_LOCAL_MONOPOLE_VALUES);
-            host_buffer<double> host_multipoles(NUMBER_LOCAL_EXPANSION_VALUES);
-            host_buffer<double> host_masses(NUMBER_MASS_VALUES);
-            // result buffers
-            host_buffer<double> host_expansions(NUMBER_POT_EXPANSIONS);
-            host_buffer<double> host_corrections(NUMBER_ANG_CORRECTIONS);
-            // convert input AoS into SoA input buffers
-            multipole_interactions::update_input(monopoles, M_ptr, com_ptr, neighbors, type, dx,
-                xbase, host_monopoles, host_multipoles, host_masses, grid, use_root_stencil);
-            // launch kernel (and copy data to device if necessary)
-            launch_interface(exec, host_monopoles, host_masses, host_multipoles, host_expansions,
-                host_corrections, theta, type, use_root_stencil, device_id);
-            // Add results back into non-SoA array
-            std::vector<expansion>& org = grid->get_L();
-            for (size_t component = 0; component < 20; component++) {
-                for (size_t entry = 0; entry < INNER_CELLS; entry++) {
-                    org[entry][component] +=
-                        host_expansions[component * (INNER_CELLS + SOA_PADDING) + entry];
+            auto run = [&](const auto& masses, const auto& positions, const auto& moments) {
+                if constexpr (is_kokkos_host_executor<executor_t>::value) {
+                    // Each host work item owns its target cells.
+                    auto& L = grid->get_L();
+                    auto& L_c = grid->get_L_c();
+                    kokkos_um_array<double> expansions(L.data(), 20 * L.size());
+                    kokkos_um_array<double> corrections(L_c.data(), 3 * L_c.size());
+                    launch_interface(exec, masses, positions, moments, expansions, corrections,
+                        theta, type, use_root_stencil, device_id);
+                } else {
+                    host_buffer<double> expansions(NUMBER_POT_EXPANSIONS);
+                    host_buffer<double> corrections(type == RHO ? NUMBER_ANG_CORRECTIONS : 1);
+                    launch_interface(exec, masses, positions, moments, expansions, corrections,
+                        theta, type, use_root_stencil, device_id);
+                    store_fmm_results<true, 20>(grid->get_L(), expansions.data(), INNER_CELLS + SOA_PADDING);
+                    if (type == RHO)
+                        store_fmm_results<false, 3>(grid->get_L_c(), corrections.data(), INNER_CELLS + SOA_PADDING);
                 }
-            }
-            // Copy angular corrections back into non-SoA
-            if (type == RHO) {
-                std::vector<space_vector>& corrections = grid->get_L_c();
-                for (size_t component = 0; component < 3; component++) {
-                    for (size_t entry = 0; entry < INNER_CELLS; entry++) {
-                        corrections[entry][component] =
-                            host_corrections[component * (INNER_CELLS + SOA_PADDING) + entry];
-                    }
-                }
+            };
+            if (use_root_stencil) {
+                kokkos_um_array<const double> moments(M_ptr.data(), 20 * INNER_CELLS);
+                kokkos_um_array<const double> positions(com_ptr[0]->data(), 3 * INNER_CELLS);
+                kokkos_um_array<const double> unused_monopoles;
+                run(unused_monopoles, positions, moments);
+            } else {
+                host_buffer<double> masses(NUMBER_LOCAL_MONOPOLE_VALUES);
+                host_buffer<double> moments(NUMBER_LOCAL_EXPANSION_VALUES);
+                host_buffer<double> positions(NUMBER_MASS_VALUES);
+                update_input(M_ptr, *com_ptr[0], neighbors, dx, xbase, masses.data(), moments.data(),
+                    positions.data(), *grid);
+                run(masses, positions, moments);
             }
         }
 

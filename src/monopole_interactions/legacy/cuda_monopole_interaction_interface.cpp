@@ -11,10 +11,13 @@
 #include "octotiger/monopole_interactions/legacy/monopole_cuda_kernel.hpp"
 #include "octotiger/monopole_interactions/util/calculate_stencil.hpp"
 
+#include "octotiger/common_kernel/fmm_results.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/options.hpp"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <vector>
 
 #include <buffer_manager.hpp>
@@ -88,7 +91,7 @@ namespace fmm {
           , theta(opts().theta) {}
 
         void cuda_monopole_interaction_interface::compute_interactions(std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid>& grid_ptr, const bool contains_multipole_neighbor) {
@@ -122,7 +125,11 @@ namespace fmm {
                 // Pick device and stream
                 stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy> executor{device_id};
 
-                cuda_expansion_result_buffer_t potential_expansions_SoA;
+                host_buffer_t<real> potential_expansions_SoA(NUMBER_POT_EXPANSIONS_SMALL);
+#ifndef NDEBUG
+                std::fill(potential_expansions_SoA.begin(), potential_expansions_SoA.end(),
+                    std::numeric_limits<real>::signaling_NaN());
+#endif
                 cuda_monopole_buffer_t local_monopoles(ENTRIES);
                 device_buffer_t<double> device_local_monopoles(ENTRIES, device_id);
                 device_buffer_t<double> tmp_ergs(NUMBER_P2P_BLOCKS * NUMBER_POT_EXPANSIONS_SMALL, device_id);
@@ -183,25 +190,11 @@ namespace fmm {
                       hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
                           cudaMemsetAsync, device_erg_corrs.device_side_buffer, 0,
                           (INNER_CELLS + SOA_PADDING) * 3 * sizeof(double));
-                    // Convert and move inner cells coms to device
-                    std::vector<space_vector> const& com0 = *(com_ptr[0]);
-                    struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>
-                        center_of_masses_inner_cells_staging_area;
-                    iterate_inner_cells_padded(
-                        [&center_of_masses_inner_cells_staging_area, com0](const multiindex<>& i,
-                            const size_t flat_index, const multiindex<>& i_unpadded,
-                            const size_t flat_index_unpadded) {
-                            center_of_masses_inner_cells_staging_area.set_AoS_value(
-                                std::move(com0.at(flat_index_unpadded)), flat_index_unpadded);
-                        });
-                    device_buffer_t<double> center_of_masses_inner_cells(
-                        (INNER_CELLS + SOA_PADDING) * 3, device_id);
+                    device_buffer_t<double> center_of_masses_inner_cells((INNER_CELLS + SOA_PADDING) * 3, device_id);
                     hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                        cudaMemcpyAsync, center_of_masses_inner_cells.device_side_buffer,
-                        center_of_masses_inner_cells_staging_area.get_pod(),
-                        (INNER_CELLS + SOA_PADDING) * 3 * sizeof(double), cudaMemcpyHostToDevice);
-
+                        cudaMemcpy2DAsync, center_of_masses_inner_cells.device_side_buffer,
+                        (INNER_CELLS + SOA_PADDING) * sizeof(real), com_ptr[0]->data(),
+                        INNER_CELLS * sizeof(real), INNER_CELLS * sizeof(real), 3, cudaMemcpyHostToDevice);
 
                     // Check how many p2m kernels of each type we need to launch
                     for (const geo::direction& dir : geo::direction::full_set()) {
@@ -285,22 +278,21 @@ namespace fmm {
                                 else
                                     size *= STENCIL_MAX;
                             }
-                            // Convert AoS input into the appropriate SoA datastructure
-                            // for the correct p2m kernel size
+                            // Assemble this neighbor slab for its P2M kernel.
                             if (size == INX * INX * STENCIL_MAX) {
-                                update_neighbor_input(dir, com_ptr, neighbors, type,
+                                update_neighbor_input(dir, neighbor,
                                     local_expansions_staging_area_type1[counter_kernel_type1],
                                     center_of_masses_staging_area_type1[counter_kernel_type1],
                                     grid_ptr, buffer_size_kernel_type1 + SOA_PADDING);
                                 counter_kernel_type1++;
                             } else if (size == INX * STENCIL_MAX * STENCIL_MAX) {
-                                update_neighbor_input(dir, com_ptr, neighbors, type,
+                                update_neighbor_input(dir, neighbor,
                                     local_expansions_staging_area_type2[counter_kernel_type2],
                                     center_of_masses_staging_area_type2[counter_kernel_type2],
                                     grid_ptr, buffer_size_kernel_type2 + SOA_PADDING);
                                 counter_kernel_type2++;
                             } else if (size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX) {
-                                update_neighbor_input(dir, com_ptr, neighbors, type,
+                                update_neighbor_input(dir, neighbor,
                                     local_expansions_staging_area_type3[counter_kernel_type3],
                                     center_of_masses_staging_area_type3[counter_kernel_type3],
                                     grid_ptr, buffer_size_kernel_type3 + SOA_PADDING);
@@ -465,22 +457,20 @@ namespace fmm {
 
                     // Handle results of both p2p and p2m kernels
                     // as they share their results buffers
-                    cuda_angular_result_t angular_corrections_SoA;
                     if (type == RHO) {
                         hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                            cudaMemcpyAsync, angular_corrections_SoA.get_pod(),
-                            device_erg_corrs.device_side_buffer, angular_corrections_size,
+                            cudaMemcpy2DAsync, grid_ptr->get_L_c().data(), INNER_CELLS * sizeof(real),
+                            device_erg_corrs.device_side_buffer, (INNER_CELLS + SOA_PADDING) * sizeof(real),
+                            INNER_CELLS * sizeof(real), 3,
                             cudaMemcpyDeviceToHost);
                     }
                     auto fut = hpx::async(
                         static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                        cudaMemcpyAsync, potential_expansions_SoA.get_pod(), erg.device_side_buffer,
+                        cudaMemcpyAsync, potential_expansions_SoA.data(), erg.device_side_buffer,
                         potential_expansions_small_size, cudaMemcpyDeviceToHost);
-                    angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
                     fut.get();
-                    potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
-                    if (type == RHO)
-                        angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
+                    store_fmm_results<true, 4>(grid_ptr->get_L(), potential_expansions_SoA.data(),
+                        INNER_CELLS + SOA_PADDING);
                 }
 #endif
 
@@ -489,13 +479,13 @@ namespace fmm {
                 if (!contains_multipole_neighbor) {
                     auto fut = hpx::async(
                         static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                        cudaMemcpyAsync, potential_expansions_SoA.get_pod(), erg.device_side_buffer,
+                        cudaMemcpyAsync, potential_expansions_SoA.data(), erg.device_side_buffer,
                         potential_expansions_small_size, cudaMemcpyDeviceToHost);
                     // Wait for stream to finish and allow thread to jump away in the meantime
                     fut.get();
 
-                    // Copy results back into non-SoA array
-                    potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
+                    store_fmm_results<true, 4>(grid_ptr->get_L(), potential_expansions_SoA.data(),
+                        INNER_CELLS + SOA_PADDING);
                 }
             }
         }

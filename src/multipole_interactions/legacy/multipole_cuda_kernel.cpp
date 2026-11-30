@@ -220,9 +220,6 @@ namespace fmm {
             double* angular_corrections) {
             int index_x = threadIdx.x + blockIdx.x;
             // Set cell indices
-            const octotiger::fmm::multiindex<> cell_index(index_x + INNER_CELLS_PADDING_DEPTH,
-                threadIdx.y + INNER_CELLS_PADDING_DEPTH, threadIdx.z + INNER_CELLS_PADDING_DEPTH);
-            const size_t cell_flat_index = octotiger::fmm::to_flat_index_padded(cell_index);
             octotiger::fmm::multiindex<> cell_index_unpadded(index_x, threadIdx.y, threadIdx.z);
             const size_t cell_flat_index_unpadded =
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
@@ -231,11 +228,11 @@ namespace fmm {
             double m_cell[20];
 #pragma unroll
             for (int i = 0; i < 20; i++)
-                m_cell[i] = multipoles[i * component_length + cell_flat_index];
+                m_cell[i] = multipoles[i * INNER_CELLS + cell_flat_index_unpadded];
             double X[NDIM];
-            X[0] = center_of_masses[cell_flat_index];
-            X[1] = center_of_masses[1 * component_length + cell_flat_index];
-            X[2] = center_of_masses[2 * component_length + cell_flat_index];
+            X[0] = center_of_masses[cell_flat_index_unpadded];
+            X[1] = center_of_masses[1 * INNER_CELLS + cell_flat_index_unpadded];
+            X[2] = center_of_masses[2 * INNER_CELLS + cell_flat_index_unpadded];
 
             // Create and set result arrays
             double tmpstore[20];
@@ -269,16 +266,16 @@ namespace fmm {
                             continue;
                         }
                     }
-                    const multiindex<> partner_index(x + INX, y + INX, z + INX);
-                    const size_t partner_flat_index = to_flat_index_padded(partner_index);
+                    const multiindex<> partner_index(x, y, z);
+                    const size_t partner_flat_index = to_inner_flat_index_not_padded(partner_index);
 
                     // Load data of interaction partner
                     Y[0] = center_of_masses[partner_flat_index];
-                    Y[1] = center_of_masses[1 * component_length + partner_flat_index];
-                    Y[2] = center_of_masses[2 * component_length + partner_flat_index];
+                    Y[1] = center_of_masses[1 * INNER_CELLS + partner_flat_index];
+                    Y[2] = center_of_masses[2 * INNER_CELLS + partner_flat_index];
 #pragma unroll
                     for (size_t i = 0; i < 20; ++i)
-                        m_partner[i] = multipoles[i * component_length + partner_flat_index];
+                        m_partner[i] = multipoles[i * INNER_CELLS + partner_flat_index];
 
                     // Do the actual calculations
                     compute_kernel_rho(X, Y, m_partner, tmpstore, tmp_corrections, m_cell,
@@ -495,17 +492,14 @@ namespace fmm {
             const double* multipoles, double* potential_expansions) {
             int index_x = threadIdx.x + blockIdx.x;
             // Set cell indices
-            const octotiger::fmm::multiindex<> cell_index(index_x + INNER_CELLS_PADDING_DEPTH,
-                threadIdx.y + INNER_CELLS_PADDING_DEPTH, threadIdx.z + INNER_CELLS_PADDING_DEPTH);
-            const size_t cell_flat_index = octotiger::fmm::to_flat_index_padded(cell_index);
             octotiger::fmm::multiindex<> cell_index_unpadded(index_x, threadIdx.y, threadIdx.z);
             const size_t cell_flat_index_unpadded =
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
             double X[NDIM];
-            X[0] = center_of_masses[cell_flat_index];
-            X[1] = center_of_masses[1 * component_length + cell_flat_index];
-            X[2] = center_of_masses[2 * component_length + cell_flat_index];
+            X[0] = center_of_masses[cell_flat_index_unpadded];
+            X[1] = center_of_masses[1 * INNER_CELLS + cell_flat_index_unpadded];
+            X[2] = center_of_masses[2 * INNER_CELLS + cell_flat_index_unpadded];
 
             // Create and set result arrays
             double tmpstore[20];
@@ -536,16 +530,16 @@ namespace fmm {
                             continue;
                         }
                     }
-                    const multiindex<> partner_index(x + INX, y + INX, z + INX);
-                    const size_t partner_flat_index = to_flat_index_padded(partner_index);
+                    const multiindex<> partner_index(x, y, z);
+                    const size_t partner_flat_index = to_inner_flat_index_not_padded(partner_index);
                     // Load data of interaction partner
                     Y[0] = center_of_masses[partner_flat_index];
-                    Y[1] = center_of_masses[1 * component_length + partner_flat_index];
-                    Y[2] = center_of_masses[2 * component_length + partner_flat_index];
+                    Y[1] = center_of_masses[1 * INNER_CELLS + partner_flat_index];
+                    Y[2] = center_of_masses[2 * INNER_CELLS + partner_flat_index];
 
 #pragma unroll
                     for (size_t i = 0; i < 20; ++i)
-                        m_partner[i] = multipoles[i * component_length + partner_flat_index] * mask;
+                        m_partner[i] = multipoles[i * INNER_CELLS + partner_flat_index] * mask;
 
                     // Do the actual calculations
                     compute_kernel_non_rho(X, Y, m_partner, tmpstore,

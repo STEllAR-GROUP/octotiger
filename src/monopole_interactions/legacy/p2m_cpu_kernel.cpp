@@ -39,7 +39,7 @@ namespace fmm {
 
         void p2m_kernel::apply_stencil(const cpu_expansion_buffer_t& local_expansions_SoA,
             const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const std::vector<multiindex<>>& stencil,
             gsolve_type type, bool (&z_skip)[3][3][3], bool (&y_skip)[3][3], bool (&x_skip)[3]) {
             // for (multiindex<>& stencil_element : stencil) {
@@ -134,7 +134,7 @@ namespace fmm {
 
         void p2m_kernel::blocked_interaction_rho(const cpu_expansion_buffer_t& local_expansions_SoA,
             const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA,
             const multiindex<>& __restrict__ cell_index, const size_t cell_flat_index,
             const multiindex<m2m_int_vector>& __restrict__ cell_index_coarse,
@@ -235,7 +235,7 @@ namespace fmm {
         void p2m_kernel::blocked_interaction_non_rho(
             const cpu_expansion_buffer_t& local_expansions_SoA,
             const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
@@ -327,6 +327,21 @@ namespace fmm {
             tmpstore[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
         }
 
+        // A boundary SIMD group may extend into the old stencil buffer's tail padding.
+        inline void load_leaf_centers(m2m_vector (&position)[NDIM], const fmm_field<3>& centers,
+            size_t first) {
+            if (first + m2m_vector::size() <= centers.size()) {
+                for (size_t d = 0; d < NDIM; ++d)
+                    position[d] = m2m_vector(centers.component(d) + first);
+            } else {
+                for (size_t d = 0; d < NDIM; ++d) {
+                    position[d] = 0.0;
+                    for (size_t lane = 0; lane < centers.size() - first; ++lane)
+                        position[d][lane] = centers(d, first + lane);
+                }
+            }
+        }
+
         template <size_t buffer_size>
         void neighbor_interaction_rho(const multiindex<>& neighbor_size,
             const multiindex<>& start_index, const multiindex<>& end_index,
@@ -336,10 +351,8 @@ namespace fmm {
             const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
                 center_of_masses_SoA,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_inner_cells_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            const fmm_field<3>& centers,
+            p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
@@ -347,12 +360,7 @@ namespace fmm {
             // Load position and init tmp stores & constants
             const m2m_vector theta_rec_squared(sqr(1.0 / theta));
             m2m_vector X[NDIM];
-            X[0] = center_of_masses_inner_cells_SoA.template value<0, m2m_vector>(
-                cell_flat_index_unpadded);
-            X[1] = center_of_masses_inner_cells_SoA.template value<1, m2m_vector>(
-                cell_flat_index_unpadded);
-            X[2] = center_of_masses_inner_cells_SoA.template value<2, m2m_vector>(
-                cell_flat_index_unpadded);
+            load_leaf_centers(X, centers, cell_flat_index_unpadded);
             m2m_vector tmpstore[4];
             m2m_vector tmp_corrections[3];
 
@@ -518,21 +526,14 @@ namespace fmm {
             const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
                 center_of_masses_SoA,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_inner_cells_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA, const multiindex<>& cell_index,
+            const fmm_field<3>& centers,
+            p2m_result_buffer_t& potential_expansions_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
             const std::vector<bool>& stencil_masks, const geo::direction& dir, const double theta) {
             const m2m_vector theta_rec_squared(sqr(1.0 / theta));
             m2m_vector X[NDIM];
-            X[0] = center_of_masses_inner_cells_SoA.template value<0, m2m_vector>(
-                cell_flat_index_unpadded);
-            X[1] = center_of_masses_inner_cells_SoA.template value<1, m2m_vector>(
-                cell_flat_index_unpadded);
-            X[2] = center_of_masses_inner_cells_SoA.template value<2, m2m_vector>(
-                cell_flat_index_unpadded);
+            load_leaf_centers(X, centers, cell_flat_index_unpadded);
             m2m_vector tmpstore[4];
 
             for (size_t x = start_index.x; x < end_index.x; x++) {
@@ -683,10 +684,8 @@ namespace fmm {
             const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
                 center_of_masses_SoA,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_inner_cells_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            const fmm_field<3>& centers,
+            p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const std::vector<bool>& stencil_masks,
             gsolve_type type, const geo::direction& dir) {
             const double theta = opts().theta;
@@ -732,14 +731,14 @@ namespace fmm {
                         if (type == RHO) {
                             neighbor_interaction_rho<buffer_size>(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
-                                center_of_masses_SoA, center_of_masses_inner_cells_SoA,
+                                center_of_masses_SoA, centers,
                                 potential_expansions_SoA, angular_corrections_SoA, cell_index,
                                 cell_flat_index, cell_index_coarse, cell_index_unpadded,
                                 cell_flat_index_unpadded, stencil_masks, dir, theta);
                         } else {
                             neighbor_interaction_non_rho<buffer_size>(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
-                                center_of_masses_SoA, center_of_masses_inner_cells_SoA,
+                                center_of_masses_SoA, centers,
                                 potential_expansions_SoA, cell_index, cell_flat_index,
                                 cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
                                 stencil_masks, dir, theta);
@@ -755,9 +754,8 @@ namespace fmm {
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
             const struct_of_array_data<space_vector, real, 3, ((INX == STENCIL_MAX)? INX+1 : INX) * ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            cpu_expansion_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
+            const fmm_field<3>&,
+            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
             gsolve_type, const geo::direction&);
         template void p2m_kernel::apply_stencil_neighbor<((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX * STENCIL_MAX>(
             const multiindex<>&, const multiindex<>&, const multiindex<>&,
@@ -765,9 +763,8 @@ namespace fmm {
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
             const struct_of_array_data<space_vector, real, 3, ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            cpu_expansion_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
+            const fmm_field<3>&,
+            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
             gsolve_type, const geo::direction&);
         template void p2m_kernel::apply_stencil_neighbor<STENCIL_MAX * STENCIL_MAX * STENCIL_MAX>(
             const multiindex<>&, const multiindex<>&, const multiindex<>&,
@@ -775,9 +772,8 @@ namespace fmm {
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
             const struct_of_array_data<space_vector, real, 3, STENCIL_MAX * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            cpu_expansion_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
+            const fmm_field<3>&,
+            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
             gsolve_type, const geo::direction&);
     }    // namespace monopole_interactions
 }    // namespace fmm
