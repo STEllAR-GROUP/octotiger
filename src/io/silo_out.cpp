@@ -1,9 +1,13 @@
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstddef>
+#include <ctime>
+#include <string>
+#include <vector>
+
 #include <hpx/config/compiler_specific.hpp>
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
-
-#include <cerrno>
-#include <ctime>
-
 #include <hpx/modules/runtime_local.hpp>
 #include <sys/stat.h>
 
@@ -50,10 +54,12 @@ struct node_list_t {
 
 struct mesh_vars_t {
 	std::vector<silo_var_t> vars;
+	std::vector<silo_var_t> ghost_vars;
 	std::vector<std::string> var_names;
 	std::vector<std::pair<std::string, real>> outflow;
 	std::string mesh_name;
 	std::vector<std::vector<real>> X;
+	std::array<std::vector<real>, NDIM> ghost_X;
 	std::array<int, NDIM> X_dims;
 	std::array<int, NDIM> var_dims;
 	node_location location;
@@ -71,10 +77,124 @@ struct mesh_vars_t {
 			for (int i = 0; i < X_dims[d0]; i++) {
 				X[d0][i] = (o + i * dx) * opts().code_to_cm;
 			}
+			if (opts().silo_ghost_zones) {
+				ghost_X[d].resize(H_NX + 1);
+				for (int i = 0; i <= H_NX; i++) {
+					ghost_X[d][i] = (o + (i - H_BW) * dx) * opts().code_to_cm;
+				}
+			}
 		}
 		mesh_name = oct_to_str(loc.to_id());
 	}
 };
+
+// This is a snapshot of stored halos, including physical-boundary and AMR
+// halos. It deliberately does not exchange or reconstruct boundary values.
+static void write_hydro_ghosts(DBfile *db, mesh_vars_t const &snapshot, int cycle, double time) {
+	DBMkDir(db, "hydro_ghosts");
+	DBSetDir(db, "hydro_ghosts");
+	real const *coordinate_data[NDIM];
+	int node_dims[NDIM];
+	int zone_dims[NDIM];
+	int offsets[NDIM];
+	for (int d = 0; d < NDIM; d++) {
+		node_dims[d] = H_NX + 1;
+		zone_dims[d] = H_NX;
+		offsets[d] = H_BW;
+		coordinate_data[d] = snapshot.ghost_X[d].data();
+	}
+	int hidden = 1;
+	auto *mesh_options = DBMakeOptlist(5);
+	DBAddOption(mesh_options, DBOPT_CYCLE, &cycle);
+	DBAddOption(mesh_options, DBOPT_DTIME, &time);
+	DBAddOption(mesh_options, DBOPT_LO_OFFSET, offsets);
+	DBAddOption(mesh_options, DBOPT_HI_OFFSET, offsets);
+	DBAddOption(mesh_options, DBOPT_HIDE_FROM_GUI, &hidden);
+	char const *coordinate_names[NDIM] = {"x", "y", "z"};
+	DBPutQuadmesh(db, "mesh", coordinate_names, coordinate_data, node_dims,
+		NDIM, DB_DOUBLE, DB_COLLINEAR, mesh_options);
+	DBFreeOptlist(mesh_options);
+
+	auto *variable_options = DBMakeOptlist(3);
+	DBAddOption(variable_options, DBOPT_CYCLE, &cycle);
+	DBAddOption(variable_options, DBOPT_DTIME, &time);
+	DBAddOption(variable_options, DBOPT_HIDE_FROM_GUI, &hidden);
+	for (auto const &field : snapshot.ghost_vars) {
+		DBPutQuadvar1(db, field.name(), "mesh", field.data(), zone_dims,
+			NDIM, nullptr, 0, DB_DOUBLE, DB_ZONECENT, variable_options);
+	}
+	std::vector<int> regions(H_N3);
+	std::vector<int> ghosts(H_N3);
+	std::vector<int> levels(H_N3, snapshot.location.level());
+	int index = 0;
+	for (int z = 0; z < H_NX; z++) {
+		int const sz = z < H_BW ? -1 : (z >= H_BW + INX ? 1 : 0);
+		for (int y = 0; y < H_NX; y++) {
+			int const sy = y < H_BW ? -1 : (y >= H_BW + INX ? 1 : 0);
+			for (int x = 0; x < H_NX; x++) {
+				int const sx = x < H_BW ? -1 : (x >= H_BW + INX ? 1 : 0);
+				int const direction = (sx + 1) + 3 * (sy + 1) + 9 * (sz + 1);
+				regions[index] = direction == 13 ? 0 : (direction < 13 ? direction + 1 : direction);
+				ghosts[index] = direction != 13;
+				index++;
+			}
+		}
+	}
+	DBPutQuadvar1(db, "is_ghost", "mesh", ghosts.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
+	DBPutQuadvar1(db, "ghost_region", "mesh", regions.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
+	DBPutQuadvar1(db, "level", "mesh", levels.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
+	DBFreeOptlist(variable_options);
+	DBSetDir(db, "..");
+}
+
+static void write_hydro_ghost_multimesh(DBfile *db, std::string const &filename,
+		std::vector<std::pair<int, node_location>> const &blocks, int cycle, double time) {
+	DBMkDir(db, "hydro_ghosts");
+	DBSetDir(db, "hydro_ghosts");
+	std::vector<std::string> prefixes;
+	for (auto const &block : blocks) {
+		prefixes.push_back(filename + ".silo.data/" + std::to_string(block.first)
+			+ ".silo:/" + oct_to_str(block.second.to_id()) + "/hydro_ghosts/");
+	}
+	std::vector<std::string> references(blocks.size());
+	std::vector<char const *> names(blocks.size());
+	std::vector<int> types(blocks.size(), DB_QUADMESH);
+	for (size_t i = 0; i < blocks.size(); i++) {
+		references[i] = prefixes[i] + "mesh";
+		names[i] = references[i].c_str();
+	}
+	auto *mesh_options = DBMakeOptlist(2);
+	DBAddOption(mesh_options, DBOPT_CYCLE, &cycle);
+	DBAddOption(mesh_options, DBOPT_DTIME, &time);
+	// The expanded blocks overlap. Do not reuse the ordinary mesh's abutting
+	// designation, interior-only bounds, zone counts, or variable extrema.
+	DBPutMultimesh(db, "mesh", blocks.size(), names.data(), types.data(), mesh_options);
+	DBFreeOptlist(mesh_options);
+	auto field_names = grid::get_hydro_field_names();
+	field_names.insert(field_names.end(), {"is_ghost", "ghost_region", "level"});
+	std::fill(types.begin(), types.end(), DB_QUADVAR);
+	char mesh_name[] = "/hydro_ghosts/mesh";
+	auto *variable_options = DBMakeOptlist(3);
+	DBAddOption(variable_options, DBOPT_CYCLE, &cycle);
+	DBAddOption(variable_options, DBOPT_DTIME, &time);
+	DBAddOption(variable_options, DBOPT_MMESH_NAME, mesh_name);
+	for (auto const &field : field_names) {
+		for (size_t i = 0; i < blocks.size(); i++) {
+			references[i] = prefixes[i] + field;
+			names[i] = references[i].c_str();
+		}
+		DBPutMultivar(db, field.c_str(), blocks.size(), names.data(), types.data(), variable_options);
+	}
+	DBFreeOptlist(variable_options);
+	char const policy[] = "stored_at_output_request_no_halo_refresh";
+	int policy_size = sizeof(policy);
+	DBWrite(db, "snapshot_policy", policy, &policy_size, 1, DB_CHAR);
+	write_silo_var<integer>()(db, "allocated_ghost_width", H_BW);
+	DBSetDir(db, "/");
+}
 
 struct mesh_vars_t;
 
@@ -111,6 +231,9 @@ void output_stage1(std::string fname, int cycle) {
 				const std::string suffix = oct_to_str(loc.to_id());
 				const grid &gridref = this_ptr->get_hydro_grid();
 				rc.vars = gridref.var_data();
+				if (opts().silo_ghost_zones) {
+					rc.ghost_vars = gridref.hydro_ghost_data();
+				}
 				rc.outflow = gridref.get_outflows();
 				return std::move(rc);
 			}, i->first, i->second));
@@ -240,6 +363,9 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				count++;
 				DBFreeOptlist(optlist_var);
 			}
+			if (!mesh_vars.ghost_vars.empty()) {
+				write_hydro_ghosts(db, mesh_vars, cycle, dtime);
+			}
 			DBSetDir(db, "/");
 		}
 		DBFreeOptlist(optlist_mesh);
@@ -335,6 +461,9 @@ void output_stage4(std::string fname, int cycle) {
 		printf("Writing %i total sub-grids\n", n_total_domains);
 		DBPutMultimesh(db, "quadmesh", n_total_domains, mesh_names.data(), nullptr, optlist);
 		DBFreeOptlist(optlist);
+		if (opts().silo_ghost_zones) {
+			write_hydro_ghost_multimesh(db, fname, node_locs, cycle, dtime);
+		}
 		char mmesh[] = "quadmesh";
 		for (int f = 0; f < nfields; f++) {
 			optlist = DBMakeOptlist(100);

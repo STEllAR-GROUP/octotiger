@@ -378,6 +378,7 @@ public:
 	std::pair<real, real> virial() const;
 
 	std::vector<silo_var_t> var_data() const;
+	std::vector<silo_var_t> hydro_ghost_data() const;
 	void set(const std::string name, real *data, int);
 	friend class node_server;
 };
