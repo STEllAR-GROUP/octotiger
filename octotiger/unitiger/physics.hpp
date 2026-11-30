@@ -58,7 +58,7 @@ struct physics {
 
 	static void set_fgamma(safe_real fg);
 
-	static void to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real& c, int dim);
+	static void to_prim(const std::vector<safe_real> &u, safe_real &p, safe_real &v, safe_real& c, int dim);
 	// static void to_prim_experimental(const double rho, const double sx, const double tau, const double egas, safe_real &p, safe_real &v, safe_real& c, int dim);
 	static void to_prim_experimental(const std::vector<double> &u, double &p, double &v, double &cs, const int dim) noexcept;
 
@@ -79,15 +79,15 @@ struct physics {
 	static void set_degenerate_eos(safe_real, safe_real);
         static void set_ideal_plus_rad_eos(safe_real, safe_real, safe_real, int, bool, safe_real);
 
-	template<int INX>
-	static void source(hydro::state_type &dudt, const hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type X, safe_real omega, safe_real dx);
+	template<int INX, class Flux>
+	static void source(hydro::state_type &dudt, const hydro::state_type &U, const Flux &, const hydro::x_type &X, safe_real omega, safe_real dx);
 
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega);
+	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const &X, safe_real omega);
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega);
+	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X, safe_real omega);
 	template<int INX>
 	using comp_type = hydro_computer<NDIM, INX, physics<NDIM>>;
 
@@ -107,7 +107,7 @@ struct physics {
 
 	static void update_n_field();
 
-	static safe_real get_mu_average(std::vector<safe_real> u);
+	static safe_real get_mu_average(const std::vector<safe_real> &u);
 
 	static void set_mu(std::vector<safe_real>, std::vector<safe_real>);
 

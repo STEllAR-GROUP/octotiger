@@ -17,6 +17,8 @@
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/profiler.hpp"
 
+#include <stdexcept>
+
 template<int NDIM>
 int physics<NDIM>::field_count() {
 	return nf_;
@@ -59,7 +61,7 @@ safe_real physics<NDIM>::pres_IPR_dft(safe_real t, const safe_real a0, const saf
 }
 
 template<int NDIM>
-safe_real physics<NDIM>::get_mu_average(std::vector<safe_real> u) {
+safe_real physics<NDIM>::get_mu_average(const std::vector<safe_real> &u) {
 	safe_real mu_avg_inv = 0.0;
         for (int s = 0; s < n_species_; s++) {
                 mu_avg_inv += (u[spc_i + s] / u[rho_i]) / mu_[s];
@@ -69,7 +71,7 @@ safe_real physics<NDIM>::get_mu_average(std::vector<safe_real> u) {
 }
 
 template<int NDIM>
-void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
+void physics<NDIM>::to_prim(const std::vector<safe_real> &u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
 	const auto rho = u[rho_i];
 	const auto rhoinv = INVERSE(rho);
 	double hdeg = 0.0, pdeg = 0.0, edeg = 0.0, dpdeg_drho = 0.0;
@@ -179,7 +181,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 	static const cell_geometry<NDIM, INX> geo;
 	constexpr
 	auto dir = geo.direction();
-	const static auto is = geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW);
+	const auto &is = geo.get_indexes(geo.H_BW, geo.NDIR / 2);
 	for (auto i : is) {
 		double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
 		if (A_ != 0.0) {
@@ -221,7 +223,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 			}
 			r = std::sqrt(r);
 			if (r < rho_sink_radius_) {
-				for (int s = 0; s < spc_i; s++) {
+				for (int s = 0; s < n_species_; s++) {
 					U[spc_i + s][i] = rho_sink_floor_ / n_species_;
 				}
 				U[rho_i][i] = rho_sink_floor_;
@@ -237,12 +239,14 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 }
 
 template<int NDIM>
-template<int INX>
-void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type X, safe_real omega,
+template<int INX, class Flux>
+void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, const Flux &, const hydro::x_type &X, safe_real omega,
 		safe_real dx) {
 	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
-	for (const auto &i : geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW)) {
+	if (omega == 0.0 && GM_ == 0.0) {
+		return;
+	}
+	for (const auto i : geo.get_indexes(geo.H_BW, geo.NDIR / 2)) {
 		if HOST_CONSTEXPR (NDIM == 3) {
 			dudt[lx_i][i] += U[ly_i][i] * omega;
 			dudt[ly_i][i] -= U[lx_i][i] * omega;
@@ -251,26 +255,23 @@ void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, 
 			dudt[sx_i][i] += U[sy_i][i] * omega;
 			dudt[sy_i][i] -= U[sx_i][i] * omega;
 		}
-		safe_real r = 0.0;
-		for (int dim = 0; dim < NDIM; dim++) {
-			r += X[dim][i] * X[dim][i];
+		if (GM_ == 0.0) {
+			continue;
 		}
-		r = std::sqrt(r);
-		for (int dim = 0; dim < NDIM; dim++) {
-			const auto f = sx_i + dim;
-			const auto x = X[dim][i];
-			double a;
-			double r0 = 0.00;
-			const auto c0 = std::max(U[rho_i][i] - 1.0e-5, 0.0) / U[rho_i][i];
-			if (r > r0) {
-				const auto r3inv = 1.0 / (r * r * r) * c0;
-				a = x * r3inv * GM_;
-			} else {
-				const auto r30inv = 1.0 / (r0 * r0 * r0) * c0;
-				a = x * r30inv * GM_;
+		safe_real r2 = 0.0;
+		for (int dim = 0; dim < NDIM; ++dim) {
+			r2 += X[dim][i] * X[dim][i];
+		}
+		if (r2 > 0.0) {
+			const auto rho = U[rho_i][i];
+			const auto active_density = std::max(rho - 1.0e-5, 0.0);
+			const auto force = GM_ * active_density / (r2 * std::sqrt(r2));
+			for (int dim = 0; dim < NDIM; ++dim) {
+				const auto f = sx_i + dim;
+				const auto momentum_source = X[dim][i] * force;
+				dudt[f][i] -= momentum_source;
+				dudt[egas_i][i] -= U[f][i] / rho * momentum_source;
 			}
-			dudt[f][i] -= a;
-			dudt[egas_i][i] -= U[f][i] * a;
 		}
 	}
 
@@ -280,10 +281,9 @@ void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, 
 
 template<int NDIM>
 template<int INX>
-hydro::state_type const &physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega) {
+hydro::state_type const &physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const &X, safe_real omega) {
 	PROFILE();
 	static const cell_geometry<NDIM, INX> geo;
-	static const auto indices = geo.find_indices(0, geo.H_NX);
 	static thread_local hydro::state_type V;
 	V = U;
 	for (int j = 0; j < geo.H_NX_X; j++) {
@@ -447,10 +447,9 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 
 template<int NDIM>
 template<int INX>
-void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega) {
+void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X, safe_real omega) {
 	PROFILE();
 	static const cell_geometry<NDIM, INX> geo;
-	static const auto indices = geo.find_indices(2, geo.H_NX - 2);
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 	const auto xloc = geo.xloc();
 	static constexpr auto levi_civita = geo.levi_civita();
@@ -587,7 +586,7 @@ void physics<NDIM>::analytic_solution(test_type test, hydro::state_type &U, cons
 		double den = 0, vel = 0, pre = 0;
 
 		if (test == BLAST) {
-#if defined(OCTOTIGER_HAVE_BLAT_TEST)
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
 			sedov::solution(time + 7e-4, r, rmax, den, vel, pre, NDIM);
 			for (int dim = 0; dim < NDIM; dim++) {
 				U[sx_i + dim][i] = den * vel * X[dim][i] / r;
@@ -645,183 +644,111 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 		hydro::x_type &X) {
 	static const cell_geometry<NDIM, INX> geo;
 
-	std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> bc(2 * NDIM);
-
-	for (int i = 0; i < 2 * NDIM; i++) {
-		bc[i] = hydro_computer<NDIM, INX, physics<NDIM>>::OUTFLOW;
-	}
-
-	switch (t) {
-	case SOD:
-		break;
-	case BLAST:
-		break;
-	case KEPLER:
-		rho_sink_radius_ = 0.05;
-		rho_sink_floor_ = 1.0e-10;
-		set_central_force(1);
-		break;
-	case KH:
-	case CONTACT:
-		for (int i = 0; i < 2 * NDIM; i++) {
-			bc[i] = hydro_computer<NDIM, INX, physics<NDIM>>::PERIODIC;
+	using computer = hydro_computer<NDIM, INX, physics<NDIM>>;
+	if HOST_CONSTEXPR (NDIM == 1) {
+		if (t == KEPLER || t == KH) {
+			throw std::invalid_argument("Kepler and Kelvin-Helmholtz tests require at least two dimensions");
 		}
-		break;
 	}
-	const auto xlocs = geo.xloc();
-	const auto weights = geo.volume_weight();
-	std::array < safe_real, NDIM > x;
-	safe_real rho = 0, vx = 0, vy = 0, vz = 0, p = 0, r;
-	safe_real x2, xsum;
-	for (int dim = 0; dim < NDIM; dim++) {
-		X[dim].resize(geo.H_N3);
+	const bool periodic = t == KH || t == CONTACT;
+	std::vector<typename computer::bc_type> bc(2 * NDIM, periodic ? computer::PERIODIC : computer::OUTFLOW);
+	rho_sink_radius_ = t == KEPLER ? 0.05 : 0.0;
+	rho_sink_floor_ = t == KEPLER ? 1.0e-10 : 0.0;
+	set_central_force(t == KEPLER ? 1.0 : 0.0);
+
+	X.resize(NDIM);
+	for (auto &coordinate : X) {
+		coordinate.clear();
+		coordinate.reserve(geo.H_N3);
 	}
-	for (int f = 0; f < nf_; f++) {
-		U[f].resize(geo.H_N3, 0.0);
+	U.resize(nf_);
+	for (auto &field : U) {
+		field.clear();
+		field.reserve(geo.H_N3);
 	}
 
 	const safe_real dx = 1.0 / INX;
-
-	for (int i = 0; i < geo.H_N3; i++) {
-		int k = i;
-		int j = 0;
-		for (int dim = 0; dim < NDIM; dim++) {
-			X[NDIM - 1 - dim][i] = (((k % geo.H_NX) - geo.H_BW) + 0.5) * dx - 0.5;
-			k /= geo.H_NX;
-			j++;
-		}
-	}
-
-	for (int i = 0; i < geo.H_N3; i++) {
-		for (int f = 0; f < nf_; f++) {
-			U[f][i] = 0.0;
-		}
-		const auto xlocs = geo.xloc();
-		const auto weights = geo.volume_weight();
-		std::array < safe_real, NDIM > x;
-		double rho = 0, vx = 0, vy = 0, vz = 0, p = 0, r;
-		safe_real x2, xsum, xhalf;
-		xhalf = -X[0][geo.to_index(geo.H_BW, geo.H_BW, geo.H_BW)] / 2;
-		for (int dim = 0; dim < NDIM; dim++) {
-			x[dim] = X[dim][i];
-		}
-		xsum = 0.0;
-		for (int dim = 0; dim < NDIM; dim++) {
+	const safe_real xhalf = (0.5 - 0.5 * dx) / 2.0;
+	for (int i = 0; i < geo.H_N3; ++i) {
+		const auto cell = index_to_dims<NDIM, geo.H_NX>(i);
+		std::array<safe_real, NDIM> x;
+		safe_real xsum = 0.0, r2 = 0.0;
+		for (int dim = 0; dim < NDIM; ++dim) {
+			x[dim] = (cell[dim] - geo.H_BW + 0.5) * dx - 0.5;
+			X[dim].push_back(x[dim]);
 			xsum += x[dim];
+			r2 += x[dim] * x[dim];
 		}
-		const auto eps = []() {
-			return (rand() + 0.5) / RAND_MAX * 1.0e-3;
-		};
-
-		x2 = 0.0;
-		for (int dim = 0; dim < NDIM; dim++) {
-			x2 += x[dim] * x[dim];
-		}
-		r = sqrt(x2);
-
+		safe_real rho, p;
+		std::array<safe_real, NDIM> velocity{};
+		int species = 0;
 		switch (t) {
 		case CONTACT:
 			p = 1.0;
-			vx = 10.0;
+			velocity[0] = 10.0;
 			rho = 1.0 + 1.0e-6 * sin(2.0 * M_PI * x[0]);
-			U[rho_i][i] += rho;
-			U[spc_i][i] += rho;
 			break;
 		case SOD:
-			if (xsum < -xhalf / 2.0) {
-				rho = 1.0;
-				p = 1.0;
-			} else {
-				rho = 0.125;
-				p = 0.1;
-			}
-			U[rho_i][i] += rho;
-			if (xsum < -xhalf) {
-				U[spc_i + 0][i] += rho;
-			} else if (xsum < 0.0) {
-				U[spc_i + 1][i] += rho;
-			} else if (xsum < xhalf) {
-				U[spc_i + 2][i] += rho;
-			} else {
-				U[spc_i + 3][i] += rho;
-			}
+			rho = xsum < -xhalf / 2.0 ? 1.0 : 0.125;
+			p = xsum < -xhalf / 2.0 ? 1.0 : 0.1;
+			species = (xsum >= -xhalf) + (xsum >= 0.0) + (xsum >= xhalf);
 			break;
-		case BLAST:
-#if defined(OCTOTIGER_HAVE_BLAT_TEST)
-
+		case BLAST: {
+#if defined(OCTOTIGER_HAVE_BLAST_TEST)
+			const auto r = std::sqrt(r2);
 			double v;
 			sedov::solution(7e-4, r, std::sqrt(3) + 5.0 * dx, rho, v, p, NDIM);
 			p = std::max((fgamma_ - 1.0) * 1.0e-20, p);
-//				/***************/
-//				if( r < 1.5*dx ) {
-//					p = 1.0e+3;
-//				} else {
-//					p = 1.0e-3;
-//				}
-//				rho = 1.0;
-//				/**************/
-			vx = v * X[0][i] / r;
-			if constexpr (NDIM >= 2) {
-				vy = v * X[1][i] / r;
-			}
-			if constexpr (NDIM == 3) {
-				vz = v * X[2][i] / r;
-			}
-			U[rho_i][i] += rho;
-			U[spc_i][i] += rho;
-			break;
-#else
-			std::cout << "ERROR! Octo-Tiger was not compiled with BLAST test support!" << std::endl;
-			exit(EXIT_FAILURE);
-#endif
-		case KH:
-
-			U[physics < NDIM > ::tau_i][i] = 1.0;
-			p = 1.0;
-			if (x[1] < 0.0) {
-				rho = 1.0 + eps();
-				vx = -0.5;
-			} else {
-				rho = 2.0 + eps();
-				vx = +0.5;
-			}
-			U[rho_i][i] += rho;
-			U[spc_i][i] += rho;
-			break;
-		case KEPLER:
-			p = 1.0e-10 / 100.0;
-			vx = -X[1][i] * std::pow(r, -1.5);
-			vy = +X[0][i] * std::pow(r, -1.5);
-			if (r > 0.1 && r < 0.4) {
-				rho = 1.0;
-			} else {
-				rho = 1.0e-10;
-			}
-			vz = 0.0;
-			U[rho_i][i] += rho;
-			U[spc_i][i] += rho;
-			break;
-
-		}
-		U[sx_i][i] += (rho * vx);
-		U[egas_i][i] += (p / (fgamma_ - 1.0) + 0.5 * rho * vx * vx);
-		U[tau_i][i] += (std::pow(p / (fgamma_ - 1.0), 1.0 / fgamma_));
-		if HOST_CONSTEXPR (NDIM >= 2) {
-			U[sy_i][i] += rho * vy;
-			U[egas_i][i] += 0.5 * rho * vy * vy;
-		}
-		if HOST_CONSTEXPR (NDIM >= 3) {
-			U[sz_i][i] += rho * vz;
-			U[egas_i][i] += 0.5 * rho * vz * vz;
-		}
-		static constexpr auto levi_civita = geo.levi_civita();
-		for (int n = 0; n < geo.NANGMOM; n++) {
-			U[lx_i + n][i] = 0.0;
-			for (int m = 0; m < NDIM; m++) {
-				for (int l = 0; l < NDIM; l++) {
-					U[lx_i + n][i] += levi_civita[n][m][l] * X[m][i] * U[sx_i + l][i];
+			if (r > 0.0) {
+				for (int dim = 0; dim < NDIM; ++dim) {
+					velocity[dim] = v * x[dim] / r;
 				}
 			}
+			break;
+#else
+			std::cerr << "Unitiger requires BLAST test support for this problem.\n";
+			std::exit(EXIT_FAILURE);
+#endif
+		}
+		case KH:
+			p = 1.0;
+			rho = (x[1] < 0.0 ? 1.0 : 2.0) + (rand() + 0.5) / RAND_MAX * 1.0e-3;
+			velocity[0] = x[1] < 0.0 ? -0.5 : 0.5;
+			break;
+		case KEPLER: {
+			const auto r = std::sqrt(r2);
+			p = 1.0e-12;
+			rho = r > 0.1 && r < 0.4 ? 1.0 : 1.0e-10;
+			if (r > 0.0) {
+				const auto angular_velocity = std::pow(r, -1.5);
+				velocity[0] = -x[1] * angular_velocity;
+				velocity[1] = x[0] * angular_velocity;
+			}
+			break;
+		}
+		}
+		U[rho_i].push_back(rho);
+		const auto internal_energy = p / (fgamma_ - 1.0);
+		auto energy = internal_energy;
+		for (int dim = 0; dim < NDIM; ++dim) {
+			U[sx_i + dim].push_back(rho * velocity[dim]);
+			energy += 0.5 * rho * velocity[dim] * velocity[dim];
+		}
+		U[egas_i].push_back(energy);
+		U[tau_i].push_back((t == KH ? 1.0 : 0.0) + std::pow(internal_energy, 1.0 / fgamma_));
+		U[pot_i].push_back(0.0);
+		static constexpr auto levi_civita = geo.levi_civita();
+		for (int n = 0; n < geo.NANGMOM; ++n) {
+			safe_real angular_momentum = 0.0;
+			for (int m = 0; m < NDIM; ++m) {
+				for (int l = 0; l < NDIM; ++l) {
+					angular_momentum += levi_civita[n][m][l] * x[m] * U[sx_i + l][i];
+				}
+			}
+			U[lx_i + n].push_back(angular_momentum);
+		}
+		for (int s = 0; s < n_species_; ++s) {
+			U[spc_i + s].push_back(s == species ? rho : 0.0);
 		}
 	}
 
