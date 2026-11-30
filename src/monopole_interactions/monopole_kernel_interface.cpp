@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
+#include <iostream>
 #include <vector>
 
 #include <aligned_buffer_util.hpp>
@@ -99,12 +101,22 @@ namespace fmm {
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid>& grid_ptr, const bool contains_multipole_neighbor) {
+            interaction_host_kernel_type host_type = opts().monopole_host_kernel_type;
+            interaction_device_kernel_type device_type = opts().monopole_device_kernel_type;
+
+            // Only the legacy host kernels evaluate the particle interactions of a RHOM solve.
+            if (type == RHOM && (host_type != interaction_host_kernel_type::LEGACY ||
+                                    device_type != interaction_device_kernel_type::OFF)) {
+                std::cerr << "Error: a gravity solve with particles reached a monopole kernel without "
+                             "particle support. Use monopole_host_kernel_type=LEGACY and "
+                             "monopole_device_kernel_type=OFF." << std::endl;
+                std::terminate();
+            }
+
             if (grid_ptr->get_root() && grid_ptr->get_leaf()) {
                 grid_ptr->compute_interactions(type);
                 return;
             }
-            interaction_host_kernel_type host_type = opts().monopole_host_kernel_type;
-            interaction_device_kernel_type device_type = opts().monopole_device_kernel_type;
 
             // Try accelerator implementation
             if (device_type != interaction_device_kernel_type::OFF) {

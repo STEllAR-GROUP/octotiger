@@ -21,6 +21,8 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
+#include <iostream>
 #include <vector>
 
 #include <aligned_buffer_util.hpp>
@@ -77,6 +79,15 @@ namespace fmm {
             std::array<real, NDIM> xbase, std::shared_ptr<grid> grid, const bool use_root_stencil) {
             interaction_host_kernel_type host_type = opts().multipole_host_kernel_type;
             interaction_device_kernel_type device_type = opts().multipole_device_kernel_type;
+
+            // Only the legacy host kernels evaluate the particle interactions of a RHOM solve.
+            if (type == RHOM && (host_type != interaction_host_kernel_type::LEGACY ||
+                                    device_type != interaction_device_kernel_type::OFF)) {
+                std::cerr << "Error: a gravity solve with particles reached a multipole kernel without "
+                             "particle support. Use multipole_host_kernel_type=LEGACY and "
+                             "multipole_device_kernel_type=OFF." << std::endl;
+                std::terminate();
+            }
 
             // Try accelerator implementation
             if (device_type != interaction_device_kernel_type::OFF) {

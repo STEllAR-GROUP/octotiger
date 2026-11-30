@@ -72,7 +72,7 @@ public:
     OCTOTIGER_EXPORT node_client(future<hpx::id_type>&& fut);
     OCTOTIGER_EXPORT node_client(const hpx::id_type& _id);
     future<scf_data_t> scf_params() const;
-    future<void> rho_mult(real, real) const;
+    future<void> rho_mult(real, real, real, real) const;
     future<void> rho_move(real) const;
     future<void> check_channels() const;
     future<real> scf_update(
@@ -80,6 +80,8 @@ public:
     future<std::pair<real,real>> amr_error() const;
     void send_hydro_children(
         std::vector<real>&&, const geo::octant& ci, std::size_t cycle) const;
+    void send_particle_children(
+        std::vector<particle>&&, const geo::octant& ci, std::size_t cycle) const;
     void send_hydro_flux_correct(std::vector<real>&&, const geo::face& face,
         const geo::octant& ci) const;
     void send_read_flux_correct(std::vector<real>&&, const geo::face& face,
@@ -108,6 +110,10 @@ public:
         std::size_t cycle) const;
     void send_hydro_amr_boundary(std::vector<real>&&, const geo::direction& dir,
         std::size_t cycle) const;
+    void send_particle_boundary(std::vector<particle>&&, const geo::direction& dir,
+        std::size_t cycle) const;
+    void send_particle_amr_boundary(std::vector<particle>&&, const geo::direction& dir,
+        std::size_t cycle) const;
     void send_rad_amr_boundary(std::vector<real>&&, const geo::direction& dir,
         std::size_t cycle) const;
     void send_gravity_boundary(gravity_boundary_type&&, const geo::direction&,
@@ -118,7 +124,7 @@ public:
     future<real> step(integer) const;
     future<void> solve_gravity(bool ene, bool aonly) const;
     future<hpx::id_type> copy_to_locality(const hpx::id_type&) const;
-    future<void> set_grid(std::vector<real>&&, std::vector<real>&&) const;
+    future<void> set_grid(std::vector<real>&&, std::vector<real>&&, std::vector<particle>&&) const;
     void timestep_driver_ascend(timestep_t) const;
     void set_local_timestep(integer, timestep_t) const;
     future<void> velocity_inc(const space_vector&) const;

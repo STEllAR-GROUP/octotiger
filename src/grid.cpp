@@ -20,6 +20,7 @@
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/grid.hpp"
+#include "octotiger/grid_scf.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/problem.hpp"
@@ -69,6 +70,21 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 	U_out[rho_i] = 0.0;
 	for (integer s = 0; s < opts().n_species; s++) {
 		U_out[rho_i] += U_out[spc_i + s];
+	}
+}
+
+void grid::set_particles(std::vector<std::vector<real>> p) {
+	// Layout written by the Silo output: positions, mass, id, velocities and optionally the type, in cgs.
+	bool const has_type = p.size() > NDIM + 5;
+	for (integer i = 0; i < p[0].size(); i++) {
+		space_vector part_pos;
+		space_vector part_vel;
+		for (int d = 0; d < NDIM; d++) {
+			part_pos[d] = p[d][i] / opts().code_to_cm;
+			part_vel[d] = p[NDIM + 2 + d][i] * opts().code_to_s / opts().code_to_cm;
+		}
+		integer const type = has_type ? integer(p[NDIM + 5][i]) : particle_type_gravitating;
+		particles.push_back(particle(p[NDIM][i] / opts().code_to_g, part_pos, part_vel, integer(p[NDIM + 1][i]), type));
 	}
 }
 
@@ -411,9 +427,11 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 							real X;
 							real Z;
 							mean_ion_weight(species, mmw, X, Z);
-							rc.Trad0 = rad_grid_ptr->get_field(0, j-H_BW+R_BW, k-H_BW+R_BW, l-H_BW+R_BW);
-							rc.Trad0 /= 4.0 * physcon().sigma / physcon().c;
-							rc.Trad0 = pow(rc.Trad0, 0.25);
+							if (opts().radiation) {
+								rc.Trad0 = rad_grid_ptr->get_field(0, j-H_BW+R_BW, k-H_BW+R_BW, l-H_BW+R_BW);
+								rc.Trad0 /= 4.0 * physcon().sigma / physcon().c;
+								rc.Trad0 = pow(rc.Trad0, 0.25);
+							}
 							rc.Tgas0 = POWER(U[tau_i][iii], fgamma) / U[rho_i][iii] / physcon().kb * (physcon().mh * mmw) * (fgamma-1.0);
 
 						}
@@ -452,6 +470,11 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 					if (opts().gravity) {
 						rc.virial += (2.0 * ek + 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
 						rc.virial_norm += (2.0 * ek - 0.5 * U[rho_i][iii] * G[iiig][phi_i] + 3.0 * p) * (dx * dx * dx);
+						for (integer d = 0; d != NDIM; d++) {
+							const real ftmp = G[iiig][gx_i + d] * U[rho_i][iii] * dV;
+							rc.fsum[d] += ftmp;
+							rc.fsum_abs[d] += std::abs(ftmp);
+						}
 					} else {
 						rc.virial_norm = 1.0;
 					}
@@ -465,6 +488,26 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 				}
 			}
 		}
+		if (opts().particles) {
+			for (auto p : particles) {
+				real e_p = ZERO;
+                		e_p += HALF * pow(p.vel[XDIM], 2) * p.mass;
+                        	e_p += HALF * pow(p.vel[YDIM], 2) * p.mass;
+                        	e_p += HALF * pow(p.vel[ZDIM], 2) * p.mass;
+				e_p += HALF * p.pot * p.mass;
+				rc.grid_sum[egas_i] += e_p;
+				rc.grid_sum[pot_i] += p.pot * p.mass;
+				rc.grid_sum[rho_i] += p.mass;
+				for (integer d = 0; d != NDIM; ++d) {
+					rc.grid_sum[sx_i + d] += p.mass * p.vel[d];
+					const real ftmp = p.g[d] * p.mass;
+					rc.fsum[d] += ftmp;
+					rc.fsum_abs[d] += std::abs(ftmp);
+				}			
+				//printf("pid %i, m %e, x (%e, %e, %e), phi %e, v (%e, %e, %e), etot %e\n", p.id, p.mass, p.pos[0], p.pos[1], p.pos[2], p.pot, 
+			//									p.vel[0], p.vel[1], p.vel[2], e_p);
+			}
+		} 
 		for (integer f = 0; f != opts().n_fields; ++f) {
 			rc.grid_out[f] += U_out[f];
 		}
@@ -754,6 +797,66 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 					rc.com_dot[s][YDIM] += vy * rho[s] * dV;
 					rc.com_dot[s][ZDIM] += vz * rho[s] * dV;
 				}
+
+				auto const parts_in_cell = get_particles_inds(particles, iiig);
+				for (auto p_ind : parts_in_cell) {
+					auto const p = particles[p_ind];
+                                        real e_k = ZERO;
+					e_k += HALF * pow(p.vel[XDIM], 2) * p.mass;
+                                        e_k += HALF * pow(p.vel[YDIM], 2) * p.mass;
+                                        e_k += HALF * pow(p.vel[ZDIM], 2) * p.mass;
+                                        real const e_p = HALF * p.pot * p.mass;
+                                        rc.grid_sum[egas_i] += e_p + e_k;
+                                        rc.grid_sum[rho_i] += p.mass;
+                                        for (integer d = 0; d != NDIM; ++d) {
+                                                rc.grid_sum[sx_i + d] += p.mass * p.vel[d];
+                                        }
+					integer star_i;
+					if (rho[0] > 0.0) {
+						star_i = 0;
+					} else if (rho[1] > 0.0){
+						star_i = 1;
+					} else {
+						printf("particle in neither cores!!\n iii: %i, x: %e, y: %e, z: %e, pid: %i, pmass: %e, rho1: %e, rho2: %e\n", iii, x, y, z, p.id, p.mass, rho[0], rho[1]);
+						//abort();
+						break;
+					}
+				//	printf("particle diagnostics...\niii: %i, x: %e, y: %e, z: %e, pid: %i, pmass: %e, in star: %i\n", iii, x, y, z, p.id, p.mass, star_i);
+                                  //      printf("diag stage %i, cur, masses: %e, %e, coms: (%e, %e, %e), (%e, %e, %e), grid_com: (%e, %e, %e)\n", diags.stage, diags.m[0], diags.m[1], diags.com[0][0], diags.com[0][1], diags.com[0][2], diags.com[1][0], diags.com[1][1], diags.com[1][2], diags.grid_com[0], diags.grid_com[1], diags.grid_com[2]);
+                                        rc.m[star_i] += p.mass;
+                                        rc.com[star_i][XDIM] += p.pos[XDIM] * p.mass;
+                                        rc.com[star_i][YDIM] += p.pos[YDIM] * p.mass;
+                                        rc.com[star_i][ZDIM] += p.pos[ZDIM] * p.mass;
+                                        rc.com_dot[star_i][XDIM] += p.vel[XDIM] * p.mass;
+                                        rc.com_dot[star_i][YDIM] += p.vel[YDIM] * p.mass;
+                                        rc.com_dot[star_i][ZDIM] += p.vel[ZDIM] * p.mass;
+					if (diags.stage > 1) {
+                                                rc.ekin[star_i] += e_k;
+                                                rc.epot[star_i] += e_p;
+						const real dX[NDIM] = { (p.pos[XDIM] - diags.com[star_i][XDIM]), (p.pos[YDIM] - diags.com[star_i][YDIM]), (p.pos[ZDIM] - diags.com[star_i][ZDIM]) };
+                                                const real r = SQRT(dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2]);
+                                                for (integer n = 0; n != NDIM; ++n) {
+                                                        for (integer m = 0; m <= n; ++m) {
+                                                                rc.mom[star_i](n, m) += 3.0 * dX[n] * dX[m] * p.mass;
+                                                        }
+                                                        rc.mom[star_i](n, n) -= r * r * p.mass;
+                                                }
+                                                rc.z_moment[star_i] += (dX[0] * dX[0] + dX[1] * dX[1]) * p.mass;
+                                                rc.js[star_i] += dX[0] * p.vel[YDIM] * p.mass;
+                                                rc.js[star_i] -= dX[1] * p.vel[XDIM] * p.mass;
+						safe_real const lz = (p.pos[XDIM] * p.vel[YDIM] - p.pos[YDIM] * p.vel[XDIM]) * p.mass;
+                                                rc.lz2[star_i] += lz;
+						rc.nonvacj += lz;
+                                                rc.Ts[star_i] += dX[XDIM] * p.g[YDIM] * p.mass;
+                                                rc.Ts[star_i] -= dX[YDIM] * p.g[XDIM] * p.mass;
+                                                rc.g[star_i][XDIM] += p.g[XDIM] * p.mass;
+                                                rc.g[star_i][YDIM] += p.g[YDIM] * p.mass;
+                                                rc.g[star_i][ZDIM] += p.g[ZDIM] * p.mass;
+						if ((e_k + e_p) > 0.0) {
+							rc.munbound1 += p.mass;
+						}
+					}
+        			}
 			}
 		}
 	}
@@ -830,6 +933,17 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 	return data;
 }
 
+std::vector<particle> grid::get_prolong_particles(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub) {
+	space_vector bmin, bmax;
+        integer const lind = hindex(lb[XDIM] / 2, lb[YDIM] / 2, lb[ZDIM] / 2);
+        integer const uind = hindex(ub[XDIM] / 2, ub[YDIM] / 2, ub[ZDIM] / 2);
+        for (integer i = 0; i < NDIM; i++) {
+                bmin[i] = X[i][lind] - 0.5 * dx;
+                bmax[i] = X[i][uind] - 0.5 * dx;
+        }
+        return load_particles(particles, bmin, bmax);
+}
+
 std::vector<real> grid::get_restrict() const {
 	PROFILE();
 	integer Size = opts().n_fields * INX * INX * INX / NCHILD + opts().n_fields;
@@ -860,6 +974,9 @@ std::vector<real> grid::get_restrict() const {
 	}
 	return data;
 }
+std::vector<particle> grid::get_restrict_particles() const {
+	return particles;
+}
 
 void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant) {
 	PROFILE();
@@ -881,6 +998,22 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 	}
 }
 
+void grid::set_restrict_particles(std::vector<particle> &parts, const geo::octant &octant) {
+        for (particle &p : parts) {
+	/*	//printf("grid (%e, %e, %e), dx %e, %i particles in grid, %i particles to add, cur id %i\n", xmin[0], xmin[1], xmin[2], dx, particles.size(), parts.size(), p.id);
+		const integer i_part = std::min(int((p.pos[XDIM] - xmin[XDIM]) / dx), INX - 1);
+		const integer j_part = std::min(int((p.pos[YDIM] - xmin[YDIM]) / dx), INX - 1);
+		const integer k_part = std::min(int((p.pos[ZDIM] - xmin[ZDIM]) / dx), INX - 1);
+		const std::array<integer, NDIM> p_in_cell = { int(i_part), int(j_part), int(k_part) };
+		p.update_cell_indexes(p_in_cell, p_in_cell); */
+                particles.push_back(std::move(p));
+	}
+}
+
+void grid::empty_particles() {
+        particles.clear();
+}
+
 void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
@@ -899,6 +1032,10 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 			}
 		}
 	}
+}
+
+void grid::set_particle_boundary(const std::vector<particle> &data, const geo::direction &dir) {
+	particles.insert(particles.end(), data.begin(), data.end());
 }
 
 std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
@@ -928,6 +1065,35 @@ std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energ
 	}
 	return data;
 
+}
+
+std::vector<particle> grid::get_particle_boundary(const geo::direction &dir) {
+	const auto &bw = field_bw;
+        std::vector<particle> parts;
+        std::array<integer, NDIM> lb, ub;
+        space_vector bmin, bmax;
+        integer const size = get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[rho_i]);
+        integer const lind = hindex(lb[XDIM], lb[YDIM], lb[ZDIM]);
+        integer const uind = hindex(std::min(int(ub[XDIM]), H_NX - 1), std::min(int(ub[YDIM]), H_NX - 1), std::min(int(ub[ZDIM]), H_NX - 1));
+        for (integer i = 0; i < NDIM; i++) {
+                bmin[i] = X[i][lind] - 0.5 * dx;
+                bmax[i] = X[i][uind] - 0.5 * dx;
+                if (ub[i] == H_NX) {
+	                bmax[i] += dx;
+                }
+        }
+	auto const leaves = [&bmin, &bmax](particle const &p) {
+		particle q = p;
+		return q.is_in_boundary(bmin, bmax);
+	};
+	// Move the departing particles to the end without disturbing the others. std::remove_if cannot be
+	// used for this: it leaves unspecified values, not the removed particles, behind the kept range.
+	auto const first_leaving = std::stable_partition(particles.begin(), particles.end(), [&leaves](particle const &p) {
+		return !leaves(p);
+	});
+	parts.assign(first_leaving, particles.end());
+	particles.erase(first_leaving, particles.end());
+	return parts;
 }
 
 line_of_centers_t grid::line_of_centers(const std::pair<space_vector, space_vector> &line) {
@@ -1127,10 +1293,11 @@ void grid::set_flux_restrict(const std::vector<real> &data, const std::array<int
 	}
 }
 
-void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflows) {
+void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflows, std::vector<particle> &&parts) {
 	PROFILE();
 	integer index = 0;
 	U_out = std::move(outflows);
+	particles = std::move(parts);
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -1547,7 +1714,7 @@ bool grid::refine_me(integer lev, integer last_ngrids) const {
 	return rc;
 }
 
-void grid::rho_mult(real f0, real f1) {
+void grid::rho_mult(real f0, real f1, real f_p0, real f_p1) {
 	for (integer i = 0; i != H_NX; ++i) {
 		for (integer j = 0; j != H_NX; ++j) {
 			for (integer k = 0; k != H_NX; ++k) {
@@ -1556,19 +1723,32 @@ void grid::rho_mult(real f0, real f1) {
 				constexpr integer spc_ae_i = spc_i + 1;
 				constexpr integer spc_dc_i = spc_i + 2;
 				constexpr integer spc_de_i = spc_i + 3;
-
-				U[spc_ac_i][hindex(i, j, k)] *= f0;
-				U[spc_dc_i][hindex(i, j, k)] *= f1;
-				U[spc_ae_i][hindex(i, j, k)] *= f0;
-				U[spc_de_i][hindex(i, j, k)] *= f1;
-				U[rho_i][hindex(i, j, k)] = 0.0;
+        
+				const integer iii = hindex(i, j, k);
+				
+				U[spc_ac_i][iii] *= f0;
+				U[spc_dc_i][iii] *= f1;
+				U[spc_ae_i][iii] *= f0;
+				U[spc_de_i][iii] *= f1;
+				U[rho_i][iii] = 0.0;
 				for (integer si = 0; si != opts().n_species; ++si) {
-					U[rho_i][hindex(i, j, k)] += U[spc_i + si][hindex(i, j, k)];
+					U[rho_i][iii] += U[spc_i + si][iii];
+				}
+				if ((i >= H_BW) && (i < H_NX - H_BW) && (j >= H_BW) && (j < H_NX - H_BW) && (k >= H_BW) && (k < H_NX - H_BW)) {
+					const bool majority_accretor = U[spc_ae_i][iii] + U[spc_ac_i][iii] > 0.5 * U[rho_i][iii];
+                                	const bool majority_donor = U[spc_de_i][iii] + U[spc_dc_i][iii] > 0.5 * U[rho_i][iii];
+					const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
+					
+					auto const parts_in_cell = get_particles_inds(particles, iiig);
+	                                for (auto p_ind : parts_in_cell) {
+						auto &p = particles[p_ind];
+						p.mass *= majority_accretor? f_p0 : majority_donor? f_p1 : 1.0;
+					}
+						
 				}
 			}
 		}
 	}
-
 }
 
 void grid::rho_move(real x) {
@@ -1591,6 +1771,14 @@ void grid::rho_move(real x) {
 				U[rho_i][hindex(i, j, k)] = std::max((double) U[rho_i][hindex(i, j, k)], opts().scf_rho_floor);
 			}
 		}
+	}
+	for (auto &p: particles) {
+		p.pos[XDIM] -= x;
+                const integer i_part = std::min(int((p.pos[XDIM] - xmin[XDIM]) / dx), INX - 1);
+                const integer j_part = p.containing_cell_index[YDIM];
+                const integer k_part = p.containing_cell_index[ZDIM];
+                const std::array<integer, NDIM> p_in_cell = { int(i_part), int(j_part), int(k_part) };
+                p.update_cell_indexes(p_in_cell, p.containing_parent_cell_index);
 	}
 }
 /*
@@ -1622,12 +1810,19 @@ space_vector grid::center_of_mass() const {
 			}
 		}
 	}
+	if (is_leaf) {
+		for (auto p : particles) {
+			m += p.mass;
+                        for (auto &dim : geo::dimension::full_set()) {
+                        	this_com[dim] += p.mass * p.pos[dim];
+                        }
+		}
+	}
 	if (m != ZERO) {
 		for (auto &dim : geo::dimension::full_set()) {
 			this_com[dim] /= m;
 		}
 	}
-//	printf( "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk %e %e %e\n", this_com[0], this_com[1], this_com[2] );
 	return this_com;
 }
 
@@ -1830,6 +2025,7 @@ void grid::allocate() {
 	U_out0 = std::vector<real>(opts().n_fields, ZERO);
 	U_out = std::vector<real>(opts().n_fields, ZERO);
 	dphi_dt = std::vector<real>(INX * INX * INX);
+	phi_part = std::vector<real>(INX * INX * INX);
 	G.resize(G_N3);
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		X[dim].resize(H_N3);
@@ -1872,6 +2068,12 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 
 	dx = _dx;
 	xmin = _xmin;
+        space_vector bmin, bmax;
+        for (integer i = 0; i < NDIM; i++) {
+                bmin[i] = _xmin[i];
+                bmax[i] = _xmin[i] + _dx * INX;
+        }
+        particles = load_particles(bmin, bmax);
 	allocate();
 	for (integer i = 0; i != H_NX; ++i) {
 		for (integer j = 0; j != H_NX; ++j) {
@@ -1886,6 +2088,12 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 						for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
 							rad_grid_ptr->set_field(this_u[field], field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
 									k - H_BW + R_BW);
+						}
+					}
+					if (opts().problem == DWD) {
+						std::vector<particle> parts = load_particles(scf_binary_particles(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx), bmin, bmax);
+						for (auto p : parts) {
+							particles.push_back(p);
 						}
 					}
 				} else {
@@ -2017,6 +2225,11 @@ void grid::store() {
 		}
 	}
 	U_out0 = U_out;
+	if (opts().particles) {
+		for (auto &p : particles) {
+			p.store_step_begin();
+		}
+	}
 }
 
 void grid::restore() {
@@ -2191,6 +2404,22 @@ void grid::compute_sources(real t, real rotational_time) {
 					src[egas_i][iii0] -= omega * X[YDIM][iii] * rho * G[iiig][gx_i];
 					src[egas_i][iii0] += omega * X[XDIM][iii] * rho * G[iiig][gy_i];
 				}
+                                if (opts().damping_period > 0.0) {
+                                        const auto tau2 = opts().damping_period;
+                                        const auto tau1 = tau2 / 10.0; 
+                                        real tau = 0.0;
+                                        if (rotational_time < 2.0 * tau2) {
+                                                tau = tau1;
+                                        } else if (rotational_time < 5.0 * tau2) {
+                                                const real expo = (rotational_time - 2.0 * tau2) / (3.0 * tau2);
+                                                tau = tau1 * std::pow(tau2 / tau1, expo); 
+                                        }
+                                        if (tau > 0) {
+                                                src[sx_i][iii0] -= U[sx_i][iii] / tau;
+                                                src[sy_i][iii0] -= U[sy_i][iii] / tau;
+                                                src[sz_i][iii0] -= U[sz_i][iii] / tau;
+                                        }                                       
+                                }
 				if (opts().driving_rate != 0.0) {
 					const real period_len = 2.0 * M_PI / grid::omega;
 					if (opts().driving_time > rotational_time / (2.0 * M_PI)) {
@@ -2294,7 +2523,11 @@ void grid::compute_dudt() {
 				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
 				const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
 				if (opts().gravity) {
-					dUdt[egas_i][iii0] -= (dUdt[rho_i][iii0] * G[iiig][phi_i]) * HALF;
+					if (opts().particles) {
+						dUdt[egas_i][iii0] -= (dUdt[rho_i][iii0] * G[iiig][phi_i]);
+					} else {
+						dUdt[egas_i][iii0] -= (dUdt[rho_i][iii0] * G[iiig][phi_i]) * HALF;
+					}
 				}
 			}
 		}
@@ -2319,6 +2552,33 @@ void grid::egas_to_etot() {
 	}
 }
 
+void grid::egas_to_etot_particles() {
+	egas_to_etot();
+	if (opts().gravity && particles.size() > 0 && is_leaf) {
+    		const real dVinv = INVERSE(dx * dx * dx);
+                for (integer i = H_BW; i != H_NX - H_BW; ++i) {
+	      		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
+#pragma GCC ivdep
+       				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
+               				const integer iii = hindex(i, j, k);
+                        		space_vector bmin;
+	                        	bmin[0] = xmin[0] + (i - H_BW) * dx;
+	        	                bmin[1] = xmin[1] + (j - H_BW) * dx;
+        	        	        bmin[2] = xmin[2] + (k - H_BW) * dx;
+                	        	space_vector bmax;
+	                	        for (integer d = 0; d < NDIM; d++) {
+        	                	     	bmax[d] = bmin[d] + dx;
+	                	        }
+		                        auto parts_in_cell = load_particles(particles, bmin, bmax);
+        		                for (auto p : parts_in_cell) {
+						U[egas_i][iii] += (p.pot * p.mass * HALF) * dVinv;
+		                        }                                                                                     
+                                }
+                        }
+                }
+	}
+}
+
 void grid::etot_to_egas() {
 	PROFILE();
 	if (opts().gravity) {
@@ -2335,6 +2595,33 @@ void grid::etot_to_egas() {
 	}
 }
 
+void grid::etot_to_egas_particles() {
+	etot_to_egas();
+        if (opts().gravity && particles.size() > 0 && is_leaf) {
+                const real dVinv = INVERSE(dx * dx * dx);
+                for (integer i = H_BW; i != H_NX - H_BW; ++i) {
+                        for (integer j = H_BW; j != H_NX - H_BW; ++j) {
+#pragma GCC ivdep
+                                for (integer k = H_BW; k != H_NX - H_BW; ++k) {
+                                        const integer iii = hindex(i, j, k);
+                                        space_vector bmin;
+                                        bmin[0] = xmin[0] + (i - H_BW) * dx;
+                                        bmin[1] = xmin[1] + (j - H_BW) * dx;
+                                        bmin[2] = xmin[2] + (k - H_BW) * dx;
+                                        space_vector bmax;
+                                        for (integer d = 0; d < NDIM; d++) {
+                                                bmax[d] = bmin[d] + dx;
+                                        }
+                                        auto parts_in_cell = load_particles(particles, bmin, bmax);
+                                        for (auto p : parts_in_cell) {
+						U[egas_i][iii] -= (p.pot * p.mass * HALF) * dVinv;
+					}
+                                }
+                        }
+                }
+        }
+}
+
 void grid::next_u(integer rk, real t, real dt) {
 	PROFILE();
   hpx::annotated_function([&]() {
@@ -2349,7 +2636,9 @@ void grid::next_u(integer rk, real t, real dt) {
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
 				const integer iii = hindex(i, j, k);
-				dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				if (!opts().particles) {
+					dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				}
 			}
 		}
 	}
@@ -2480,6 +2769,33 @@ void grid::next_u(integer rk, real t, real dt) {
 		}
 	}
   }, "nonrefined_step::next_u")();
+}
+
+void grid::next_particles(integer rk, real t, real dt) {
+	for (integer i = 0; i < particles.size(); i++) {
+		particle& p = particles[i];
+		if (rk == 0) {
+			printf("      p id %i, mass %e, pos (%e, %e, %e), vel (%e, %e, %e), g (%e, %e, %e)\n", p.id, p.mass, (real)p.pos[0], (real)p.pos[1], (real)p.pos[2],
+                                                                               (real)p.vel[0], (real)p.vel[1], (real)p.vel[2],
+										(real)p.g[0], (real)p.g[1], (real)p.g[2]);
+		}
+		if (opts().p_evol == RUTH) {
+	 		for (integer d = 0; d < NDIM; d++) {
+		        	p.vel[d] += part_c[rk] * p.g[d] * dt;
+				p.pos[d] += part_d[rk] * p.vel[d] * dt;
+			}
+		} else if (opts().p_evol == RK3) {
+			for (integer d = 0; d < NDIM; d++) {
+				const real tmp_v = p.vel[d] + p.g[d] * dt;
+				const real tmp_x = p.pos[d] + p.vel[d] * dt;
+				p.vel[d] = (ONE - rk_beta[rk]) * p.vel0[d] + rk_beta[rk] * tmp_v;
+				p.pos[d] = (ONE - rk_beta[rk]) * p.pos0[d] + rk_beta[rk] * tmp_x;
+			}
+		} else {
+                        printf("Unknown particle evolution type!\n");
+                        abort();			
+		}
+	}
 }
 
 void grid::dual_energy_update() {

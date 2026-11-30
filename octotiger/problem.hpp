@@ -52,6 +52,9 @@ OCTOTIGER_EXPORT std::vector<real> double_solid_sphere_analytic_phi(
 OCTOTIGER_EXPORT bool refine_test_center(integer level, integer maxl, real, real,
     real, std::vector<real> const& U,
     std::array<std::vector<real>, NDIM> const& dudx);
+OCTOTIGER_EXPORT bool refine_test_sphere_center(integer level, integer maxl, real, real,
+    real, std::vector<real> const& U,
+    std::array<std::vector<real>, NDIM> const& dudx);
 OCTOTIGER_EXPORT bool refine_test(integer level, integer maxl, real, real, real,
     std::vector<real> const& U,
     std::array<std::vector<real>, NDIM> const& dudx);

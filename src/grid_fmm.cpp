@@ -11,6 +11,7 @@
 #include "octotiger/grid_flattened_indices.hpp"
 #include "octotiger/grid_fmm.hpp"
 #include "octotiger/options.hpp"
+#include "octotiger/particle_gravity.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/profiler.hpp"
 #include "octotiger/real.hpp"
@@ -179,6 +180,104 @@ void load_multipole(taylor<4, T> &m, space_vector &c, const gravity_boundary_typ
 	}
 }
 
+real compute_part_pot(real r) {
+        if (opts().p_smooth == EXACT) {
+                return -1.0 / r;
+        } else if (opts().p_smooth == RUFFERT) { // As in Ruffert 1993 (as well as in Sandquist et al. 1998)
+                const real r2 = sqr(r);
+                const real l2 = sqr(opts().p_smooth_l);
+                const real denom = sqrt(r2 + l2 * exp(-r2/l2));
+                return -1.0 / denom;
+        }
+        else if ((opts().p_smooth == MONAGHAN) || (opts().p_smooth == MONAGHAN_MULTI)) { // As in Monaghan 1992
+                const real h = opts().p_smooth_l;
+                if ( h <= 0.0 ) {
+                        std::cerr << "Could not procceed with zero smoothing length!";
+                        abort();
+                } else {
+                        const real x = r / h;
+                        if ((0.0 <= x) && (x <= 1.0)) {
+                        	const real pol = (2.0 / 3.0) * pow(x, 2) - 0.3 * pow(x, 4) + 0.1 * pow(x, 5) - 1.4;
+                        	return pol / h;
+                        } else if ((1.0 <= x) && (x <= 2.0)) {
+                                const real pol = (4.0 / 3.0) * pow(x, 2) - 1.0 * pow(x, 3) + 0.3 * pow(x, 4) - (1.0 / 30.0) * pow(x, 5) - 1.6 + 1.0 / (15.0 * x);
+                                return pol / h;
+                        } else {
+                                return -1.0 / r;
+                        }
+                }
+        } else {
+                std::cerr << "Could not find particles smoothing type!";
+                abort();
+        }
+        return 0;
+}
+
+real compute_part_force(real r, real y) {
+        if (opts().p_smooth == EXACT) {
+                return y / (r * r * r);
+        } else if (opts().p_smooth == RUFFERT) { // As in Ruffert 1993 (as well as in Sandquist et al. 1998)
+                const real r2 = sqr(r);
+                const real l2 = sqr(opts().p_smooth_l);
+                const real denom = sqrt(r2 + l2 * exp(-r2/l2));
+                return y * (1.0 - exp(-r2/l2)) / (denom * denom * denom);
+        }
+        else if ((opts().p_smooth == MONAGHAN) || (opts().p_smooth == MONAGHAN_MULTI)) { // As in Monaghan 1992
+                const real h = opts().p_smooth_l;
+                const real x = r / h;
+                if ( h <= 0.0 ) {
+                        std::cerr << "Could not procceed with zero smoothing length!";
+                        abort();
+                }
+                else {
+                        if ((0.0 <= x) && (x <= 1.0)) {
+                                const real pol = (4.0 / 3.0) - 1.2 * pow(x, 2) + 0.5 * pow(x, 3);
+                                return y * pol / (h * h * h);
+                        } else if ((1.0 <= x) && (x <= 2.0)) {
+                                const real pol = (8.0 / 3.0) - 3 * x + 1.2 * pow(x, 2) - (1.0 / 6.0) * pow(x, 3) - 1.0 / (15.0 * x * x * x);
+                                return y * pol / (h * h * h);
+                        } else {
+                                return y / (r * r * r);
+                        }
+                }
+        } else {
+                std::cerr << "Could not find particles smoothing type!";
+                abort();
+        }
+        return 0;
+}
+
+v4sd make_four(space_vector orig, space_vector dest) {
+	auto x = dest[XDIM] - orig[XDIM];
+	auto y = dest[YDIM] - orig[YDIM];
+	auto z = dest[ZDIM] - orig[ZDIM];
+        const real tmp = sqr(x) + sqr(y) + sqr(z);
+        const real r = (tmp == 0) ? 0 : std::sqrt(tmp);
+        const real r3 = r * r * r;
+        v4sd four;
+        if (r > 0.0) {
+                four[0] = compute_part_pot(r);
+                four[1] = compute_part_force(r, x);
+                four[2] = compute_part_force(r, y);
+                four[3] = compute_part_force(r, z);
+        } else {
+        	for (integer i = 0; i != 4; ++i) {
+		        four[i] = 0.0;
+        	}
+        }
+	return four;
+}
+
+v4sd make_four_partner(v4sd four) {
+	v4sd partner;
+        partner[0] = four[0];
+        partner[1] = -four[1];
+        partner[2] = -four[2];
+        partner[3] = -four[3];
+	return partner;
+}
+
+
 void find_eigenvectors(real q[3][3], real e[3][3], real lambda[3]) {
 
 	real b0[3], b1[3], A, bdif;
@@ -337,6 +436,11 @@ void grid::compute_interactions(gsolve_type type) {
 	std::fill(std::begin(L), std::end(L), ZERO);
 	std::fill(std::begin(L_c), std::end(L_c), ZERO);
 
+	for (auto &p : particles) {
+		p.L = ZERO;
+		p.L_c = ZERO;
+	}
+
 	if (is_leaf && is_root) {
 		auto const &centers = *com_ptr[0];
 		for (size_t i = 0; i < mon.size(); ++i) {
@@ -355,6 +459,31 @@ void grid::compute_interactions(gsolve_type type) {
 					real const gradient = displacement[d] * inverse_cube;
 					L[i](d) += mon[j] * gradient;
 					L[j](d) -= mon[i] * gradient;
+				}
+			}
+		}
+		if (type == RHOM) {
+			bool const includeSameCell = opts().part_self_interact;
+			for (size_t i = 0; i < particles.size(); ++i) {
+				auto &p = particles[i];
+				auto const &cell = p.containing_cell_index;
+				size_t const ownCell = gindex(cell[XDIM], cell[YDIM], cell[ZDIM]);
+				for (size_t j = 0; j < mon.size(); ++j) {
+					if (j == ownCell && !includeSameCell) {
+						continue;
+					}
+					auto const four = make_four(centers[j], p.pos);
+					p.L += mon[j] * four;
+					L[j] += p.mass * make_four_partner(four);
+				}
+				for (size_t j = i + 1; j < particles.size(); ++j) {
+					auto &partner = particles[j];
+					if (!includeSameCell && cell == partner.containing_cell_index) {
+						continue;
+					}
+					auto const four = make_four(partner.pos, p.pos);
+					p.L += partner.mass * four;
+					partner.L += p.mass * make_four_partner(four);
 				}
 			}
 		}
@@ -424,7 +553,7 @@ void grid::compute_interactions(gsolve_type type) {
 
 				// RHO computes the gravitational potential based on the mass density
 				// non-RHO computes the time derivative (hydrodynamics code V_t)
-				if (type == RHO) {
+				if (type == RHO || type == RHOM) {
 					// this branch computes the angular momentum correction, (20) in the paper
 					// divide by mass of other cell
 					real const tmp1 = Miii1() / Miii0();
@@ -439,7 +568,7 @@ void grid::compute_interactions(gsolve_type type) {
 				}
 			}
 
-			if (type != RHO) {
+			if (type == DRHODT) {
 #pragma GCC ivdep
 			for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 				n0[j] = ZERO;
@@ -465,13 +594,45 @@ void grid::compute_interactions(gsolve_type type) {
 
 			// calculates all D-values, calculate all coefficients of 1/r (not the potential),
 			// formula (6)-(9) and (19)
-			D.set_basis(dX);
-
+                        if ((type != RHOM) || (opts().p_smooth != MONAGHAN_MULTI) || (particles.size() == 0) || (/*(octotiger::fmm::STENCIL_WIDTH - */1.0 * dx > 2.0 * opts().p_smooth_l)) {
+                                D.set_basis(dX);
+                        } else {
+                                const auto is_smooth = contain_particles(particles, X, opts().p_smooth_multi_f * dx) + contain_particles(particles, Y, opts().p_smooth_multi_f * dx);
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+                                const real has_particles = is_smooth.sum();
+#else
+                                const real has_particles = Vc::reduce(is_smooth);
+#endif
+                                if (has_particles == 0) {
+                                        D.set_basis(dX);
+                                } else {
+/*					if (has_particles > 1.0) {
+						const auto contain1 = contain_particles(particles, X, opts().p_smooth_multi_f * dx);
+						const auto contain2 = contain_particles(particles, Y, opts().p_smooth_multi_f * dx);
+						const real has_particles1 = contain1.sum();
+						const real has_particles2 = contain2.sum();
+						printf("contain 1 %e, Xcom (%e, %e, %e), contain 2 %e, Ycom (%e, %e, %e)\n", has_particles1, (contain1 * X[0]).sum(), (contain1 * X[1]).sum(), (contain1 * X[2]).sum(), has_particles2, (contain2 * Y[0]).sum(), (contain2 * Y[1]).sum(), (contain2 * Y[2]).sum());
+					}
+					auto dx_r = sqrt(sqr(dX[0]) + sqr(dX[1]) + sqr(dX[2]));
+					real dx_r_min = dx_r[0];
+					for (integer i = 1; i != simd_len; ++i) {
+						if (dx_r[i] < dx_r_min) {
+							dx_r_min = dx_r[i];
+						}
+					}
+					if (dx_r_min < 2*opts().p_smooth_l) {
+						printf("set basis MULTI in multi-multi, dx %e, smooth: %e, 2smooth: %e, min r: %e\n", dx, opts().p_smooth_l, 2*opts().p_smooth_l, dx_r_min);
+						printf("particle in (%e, %e, %e), Xcom in (%e, %e, %e) Ycom (%e, %e, %e), has particles %e\n", particles[0].pos[0], particles[0].pos[1], particles[0].pos[2], (is_smooth * X[0]).sum(), (is_smooth * X[1]).sum(), (is_smooth * X[2]).sum(), (is_smooth * Y[0]).sum(), (is_smooth * Y[1]).sum(), (is_smooth * Y[2]).sum(), has_particles);
+					}*/
+					set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
+                                }
+                        }
+			
 			// the following loops calculate formula (10), potential from A->B and B->A
 			// (basically alternating)
 			A0[0] = m0[0] * D[0];
 			A1[0] = m1[0] * D[0];
-			if (type != RHO) {
+			if (type == DRHODT) {
 				for (integer i = taylor_sizes[0]; i != taylor_sizes[1]; ++i) {
 					A0[0] -= m0[i] * D[i];
 					A1[0] += m1[i] * D[i];
@@ -510,7 +671,7 @@ void grid::compute_interactions(gsolve_type type) {
 				A0(a) = m0() * D(a);
 				A1(a) = -m1() * D(a);
 				for (integer i = 0; i != 6; ++i) {
-					if (type != RHO && i < 3) {
+					if (type == DRHODT && i < 3) {
 						A0(a) -= m0(i) * D[ab_idx_map[i]];
 						A1(a) -= m1(i) * D[ab_idx_map[i]];
 					}
@@ -521,7 +682,7 @@ void grid::compute_interactions(gsolve_type type) {
 				}
 			}
 
-			if (type == RHO) {
+			if (type == RHO || type == RHOM) {
 //                     for (integer a = 0; a != NDIM; ++a) {
 //                         for (integer b = 0; b != NDIM; ++b) {
 //                             for (integer c = b; c != NDIM; ++c) {
@@ -591,7 +752,7 @@ void grid::compute_interactions(gsolve_type type) {
 			L[iii0] += tmp1;
 			L[iii1] += tmp2;
 
-			if (type == RHO) {
+			if (type == RHO || type == RHOM) {
 				space_vector &L_ciii0 = L_c[iii0];
 				space_vector &L_ciii1 = L_c[iii1];
 				for (integer j = 0; j != NDIM; ++j) {
@@ -637,9 +798,75 @@ void grid::compute_interactions(gsolve_type type) {
 			L[iii0] += mon[iii1] * four * d0;
 			L[iii1] += mon[iii0] * four * d1;
 #endif
+
+			if (type == RHOM) {
+
+                        	space_vector const &com_f = (*(com_ptr[0]))[iii0];
+                        	space_vector const &com_s = (*(com_ptr[0]))[iii1];
+
+                        	std::vector<integer> particles_f = get_particles_inds(particles, iii0);
+                        	std::vector<integer> particles_s = get_particles_inds(particles, iii1);
+			
+				// particles in cell 1 interact with cell 2 - p1c2
+				for (auto f_ind : particles_f) {
+					particle& p_f = particles[f_ind]; 
+                        		v4sd four = make_four(com_s, p_f.pos);
+                                        v4sd four_partner = make_four_partner(four);
+                                	//printf("mono-mono interaction of particle %i, (%e, %e, %e) with second cell (%e, %e, %e), rel (%e, %e, %e), m %e phi %e, g (%e, %e, %e)\n", p_f.id, p_f.pos[0], p_f.pos[1], p_f.pos[2], com_s[0], com_s[1], com_s[2], (com_s[0] - com_f[0]) / dx, (com_s[1] - com_f[1]) / dx, (com_s[2] - com_f[2]) / dx, mon[iii0], mon[iii0] * four[0], mon[iii0] * four[1], mon[iii0] * four[2], mon[iii0] * four[3]);
+                                        L[iii1] +=  p_f.mass * four_partner;
+                                        p_f.L += mon[iii1] * four;
+
+					// p1p2 interactions
+		                        for (auto s_ind : particles_s) {
+						particle& p_s = particles[s_ind];
+                	                        v4sd four = make_four(p_s.pos, p_f.pos);
+                        	                v4sd four_partner = make_four_partner(four);
+                                	        p_s.L +=  p_f.mass * four_partner;
+                                        	p_f.L +=  p_s.mass * four;
+						//printf("pf L %e ps L %e\n", p_f.L[0], p_s.L[0]);
+		                        }
+				}
+				// p2c1 interactions
+                        	for (auto s_ind : particles_s) {
+					particle& p_s = particles[s_ind];
+                                        v4sd four = make_four(com_f, p_s.pos);
+                                        v4sd four_partner = make_four_partner(four);
+					//printf("mono-mono interaction of particle %i, (%e, %e, %e) with first cell (%e, %e, %e), m %e phi %e, g (%e, %e, %e)\n", p_s.id, p_s.pos[0], p_s.pos[1], p_s.pos[2], com_f[0], com_f[1], com_f[2], mon[iii0], mon[iii0] * four[0], mon[iii0] * four[1], mon[iii0] * four[2], mon[iii0] * four[3]);
+                                        L[iii0] +=  p_s.mass * four_partner;
+                                        p_s.L += mon[iii0] * four;
+                        	}
+			}
+		}
+		if (opts().part_self_interact && type == RHOM) {
+			// particles can interact with the particles within the same cell and with the containing cell itself
+	                for (auto &p : particles) {
+
+				// particles interact with the containing cell (pc interactions)
+	                        const auto p_inds = p.containing_cell_index;
+               		        const integer iii0 = gindex(p_inds[XDIM], p_inds[YDIM], p_inds[ZDIM]);
+				space_vector const &com_cell = (*(com_ptr[0]))[iii0];
+
+                                v4sd four = make_four(com_cell, p.pos);
+                                v4sd four_partner = make_four_partner(four);
+                                L[iii0] +=  p.mass * four_partner;
+				//printf("mono-mono interaction of particle %i, (%e, %e, %e) with containing cell (%e, %e, %e), m %e phi %e, g (%e, %e, %e)\n", p.id, p.pos[0], p.pos[1], p.pos[2], com_cell[0], com_cell[1], com_cell[2], mon[iii0], mon[iii0] * four[0], mon[iii0] * four[1], mon[iii0] * four[2], mon[iii0] * four[3]);
+                                p.L += mon[iii0] * four;
+
+				auto particles_in_cells = get_particles_inds(particles, iii0);
+				// pp interactions - needs factor half because of double iterations
+                                for (auto partner_ind : particles_in_cells) {
+					particle& p_partner = particles[partner_ind];
+					if (p_partner.id != p.id) {
+                               	        	v4sd four = make_four(p_partner.pos, p.pos);
+                                       		v4sd four_partner = make_four_partner(four);
+                                        	p_partner.L += 0.5 * p.mass * four_partner;
+       	                                	p.L += 0.5 * p_partner.mass * four;
+					}
+				}
+
+			}
 		}
 	}
-
 }
 
 void grid::compute_boundary_interactions(gsolve_type type, const geo::direction &dir, bool is_monopole, const gravity_boundary_type &mpoles) {
@@ -665,9 +892,13 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
+        std::vector<particle> p_bnd(0); // particles in exterior multipole
+        if (mpoles.has_particles()) {
+                p_bnd = (*(mpoles).p)[0];
+        }
 
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
-	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &M, &p_bnd](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
 		taylor<4, simd_vector> n0;
@@ -681,7 +912,6 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 		load_multipole(m0, Y, mpoles, index, false);
 
 		std::array<simd_vector, NDIM> simdY = { simd_vector(real(Y[0])), simd_vector(real(Y[1])), simd_vector(real(Y[2])), };
-
 		const integer list_size = bnd.first.size();
 		for (integer li = 0; li < list_size; li += simd_len) {
 #ifndef __GNUG__
@@ -693,7 +923,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 			for (integer d = 0; d < NDIM; ++d) {
 				X[d][i] = com0iii0[d];
 			}
-			if (type == RHO) {
+			if (type == RHO || type == RHOM) {
 				multipole const &Miii0 = M[iii0];
 				real const tmp = m0()[i] / Miii0();
 				for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
@@ -701,7 +931,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 				}
 			}
 		}
-		if (type != RHO) {
+		if (type == DRHODT) {
 #pragma GCC ivdep
 		for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 			n0[j] = ZERO;
@@ -716,9 +946,40 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 		taylor<4, simd_vector> A0;
 		std::array<simd_vector, NDIM> BB0 = { simd_vector(0.0), simd_vector(0.0), simd_vector(0.0) };
 
-		D.set_basis(dX);
+                if ((type != RHOM) || (opts().p_smooth != MONAGHAN_MULTI) || ((p_bnd.size() == 0) && (particles.size() == 0)) || (dx > 2 * opts().p_smooth_l)) {
+                        D.set_basis(dX);
+                } else {
+                        const auto is_smooth = contain_particles(particles, X, opts().p_smooth_multi_f * dx) + contain_particles(p_bnd, simdY, opts().p_smooth_multi_f * dx);
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+                        const real has_particles = is_smooth.sum();
+#else
+                        const real has_particles = Vc::reduce(is_smooth);
+#endif
+                        if (has_particles == 0) {
+                                D.set_basis(dX);
+                        } else {
+/*	                        auto dx_r = sqrt(sqr(dX[0]) + sqr(dX[1]) + sqr(dX[2]));
+                                real dx_r_min = dx_r[0];
+                                for (integer i = 1; i != simd_len; ++i) {
+                	                if (dx_r[i] < dx_r_min) {
+        	        	                dx_r_min = dx_r[i];
+                                        }
+                                }
+				if (dx_r_min < 2 * opts().p_smooth_l) {
+					printf("set basis MULTI in boundary multi-multi, dx = %e, p in grid: %i, p in bnd: %i, smooth: %e, 2smooth: %e, min r: %e\n", dx, particles.size(), p_bnd.size(), opts().p_smooth_l, 2*opts().p_smooth_l, dx_r_min);
+					if (particles.size() > 0) {
+						printf("particle in (%e, %e, %e), X in (%e, %e, %e)\n", particles[0].pos[0], particles[0].pos[1], particles[0].pos[2], (is_smooth * X[0]).sum(), (is_smooth * X[1]).sum(), (is_smooth * X[2]).sum());
+					} else {
+                                        	printf("particle in bnd (%e, %e, %e), Ybnd in (%e, %e, %e), has particles %e\n", p_bnd[0].pos[0], p_bnd[0].pos[1], p_bnd[0].pos[2], Y[0],  Y[1], Y[2], has_particles);
+
+					}
+				}*/
+				set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
+                        }
+                }
+
 		A0[0] = m0[0] * D[0];
-		if (type != RHO) {
+		if (type == DRHODT) {
 			for (integer i = taylor_sizes[0]; i != taylor_sizes[1]; ++i) {
 				A0[0] -= m0[i] * D[i];
 			}
@@ -748,7 +1009,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 
 			A0(a) = m0() * D(a);
 			for (integer i = 0; i != 6; ++i) {
-				if (type != RHO && i < 3) {
+				if (type == DRHODT && i < 3) {
 					A0(a) -= m0(i) * D[ab_idx_map[i]];
 				}
 				const integer cb_idx = cb_idx_map[i];
@@ -757,7 +1018,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 			}
 		}
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 //                     for (integer a = 0; a < NDIM; ++a) {
 //                         for (integer b = 0; b < NDIM; ++b) {
 //                             for (integer c = b; c < NDIM; ++c) {
@@ -814,7 +1075,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 		}
 		Liii0 += tmp;
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 			space_vector &L_ciii0 = L_c[iii0];
 #pragma GCC ivdep
 		for (integer j = 0; j != NDIM; ++j) {
@@ -833,9 +1094,13 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
+        std::vector<particle> p_bnd(0); // particles in exterior multipole
+        if (mpoles.has_particles()) {
+                p_bnd = (*(mpoles).p)[0];
+        }
 
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
-	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this](std::size_t si) {
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &com0, &ilist_n_bnd, type, this, &p_bnd](std::size_t si) {
 
 		taylor<4, simd_vector> m0;
 		taylor<4, simd_vector> n0;
@@ -850,7 +1115,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 
 		std::array<simd_vector, NDIM> simdY = { simd_vector(real(Y[0])), simd_vector(real(Y[1])), simd_vector(real(Y[2])), };
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 #pragma GCC ivdep
 		for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 			n0[j] = m0[j];
@@ -879,9 +1144,24 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 		taylor<2, simd_vector> A0;
 		std::array<simd_vector, NDIM> BB0 = { simd_vector(0.0), simd_vector(0.0), simd_vector(0.0) };
 
-		D.set_basis(dX);
+                if ((type != RHOM) || (opts().p_smooth != MONAGHAN_MULTI) || (p_bnd.size() == 0)) {
+                        D.set_basis(dX);
+                } else {
+                        const auto is_smooth = contain_particles(p_bnd, simdY, opts().p_smooth_multi_f * dx);
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+                        const real has_particles = is_smooth.sum();
+#else
+                        const real has_particles = Vc::reduce(is_smooth);
+#endif
+                        if (has_particles == 0) {
+                                D.set_basis(dX);
+                        } else {
+				set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
+                        }
+                }
+
 		A0[0] = m0[0] * D[0];
-		if (type != RHO) {
+		if (type == DRHODT) {
 			for (integer i = taylor_sizes[0]; i != taylor_sizes[1]; ++i) {
 				A0[0] -= m0[i] * D[i];
 			}
@@ -910,7 +1190,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 
 			A0(a) = m0() * D(a);
 			for (integer i = 0; i != 6; ++i) {
-				if (type != RHO && i < 3) {
+				if (type == DRHODT && i < 3) {
 					A0(a) -= m0(i) * D[ab_idx_map[i]];
 				}
 				const integer cb_idx = cb_idx_map[i];
@@ -918,7 +1198,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 			}
 		}
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 //                     for (integer a = 0; a < NDIM; ++a) {
 //                         for (integer b = 0; b < NDIM; ++b) {
 //                             for (integer c = b; c < NDIM; ++c) {
@@ -949,7 +1229,7 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 		for (integer j = 0; j != 4; ++j) {
 			Liii0[j] += A0[j][i];
 		}
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 			space_vector &L_ciii0 = L_c[iii0];
 #pragma GCC ivdep
 		for (integer j = 0; j != NDIM; ++j) {
@@ -958,9 +1238,91 @@ void grid::compute_boundary_interactions_multipole_monopole(gsolve_type type, co
 	}
 }
 }
-}	);
+if ((type == RHOM) && (particles.size() > 0)) {
+		// adding multipoles from boundary to particles within the cells
+                for (integer li = 0; li < list_size; li++) {
+                	const integer iii0 = bnd.first[li];
+                	//space_vector const &com0iii0 = com0[iii0];
+			std::vector<integer> part_mono = get_particles_inds(particles, iii0);
+			// assume no more than simd_len (8) particles in one cell
+			if (part_mono.size() > 0) {
+                            for (integer i = 0; i != simd_len && i < part_mono.size(); ++i) {
+                                space_vector const part_pos = particles[part_mono[i]].pos;
+                                for (integer d = 0; d < NDIM; ++d) {
+                                        X[d][i] = part_pos[d];
+                                }
+                            }
+#pragma GCC ivdep
+                for (integer d = 0; d < NDIM; ++d) {
+                        dX[d] = X[d] - simdY[d];
+                }
 
-}
+                taylor<5, simd_vector> D;
+                taylor<2, simd_vector> A0;
+                std::array<simd_vector, NDIM> BB0 = { simd_vector(0.0), simd_vector(0.0), simd_vector(0.0) };
+                
+		if ((opts().p_smooth != MONAGHAN_MULTI)) { // || ((octotiger::fmm::STENCIL_WIDTH - 1) * dx > 2.0 * opts().p_smooth_l)) {
+                        D.set_basis(dX);
+                } else {
+			set_basis_monaghan(D, dX, opts().p_smooth_l, int_simd_vector(1));
+		}
+
+                A0[0] = m0[0] * D[0];
+                for (integer i = taylor_sizes[1]; i != taylor_sizes[2]; ++i) {
+                        A0[0] += m0[i] * D[i] * (factor[i] * HALF);
+                }
+                for (integer i = taylor_sizes[2]; i != taylor_sizes[3]; ++i) {
+                        A0[0] -= m0[i] * D[i] * (factor[i] * SIXTH);
+                }
+
+                for (integer a = 0; a < NDIM; ++a) {
+                        int const *ab_idx_map = to_ab_idx_map3[a];
+                        int const *abc_idx_map = to_abc_idx_map3[a];
+
+                        A0(a) = m0() * D(a);
+                        for (integer i = 0; i != 6; ++i) {
+                                if (type == DRHODT && i < 3) {
+                                        A0(a) -= m0(a) * D[ab_idx_map[i]];
+                                }
+                                const integer cb_idx = cb_idx_map[i];
+                                A0(a) += m0[cb_idx] * D[abc_idx_map[i]] * (factor[cb_idx] * HALF);
+                        }
+                }
+                for (integer a = 0; a < NDIM; ++a) {
+                	int const *abcd_idx_map = to_abcd_idx_map3[a];
+                	for (integer i = 0; i != 10; ++i) {
+                		const integer bcd_idx = bcd_idx_map[i];
+                		const auto tmp = D[abcd_idx_map[i]] * (factor[bcd_idx] * SIXTH);
+                        	BB0[a] -= n0[bcd_idx] * tmp;
+                        }
+                }
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+#endif
+		space_vector const &com0iii0 = com0[iii0];
+		auto const &Liii0 = L[iii0];
+                for (integer i = 0; i != simd_len && i < part_mono.size(); ++i) {
+                        particle& p = particles[part_mono[i]];
+			//printf("interaction of part %i, (%e, %e, %e) in cell (%e, %e, %e) with multipole (%e, %e, %e)\n", p.id, p.pos[0], p.pos[1], p.pos[2], com0iii0[0], com0iii0[1], com0iii0[2], Y[0], Y[1], Y[2]);
+			//printf("before %e (%e, %e, %e)\n", p.L(), p.L_c[0], p.L_c[1], p.L_c[2]);
+#pragma GCC ivdep
+                	for (integer j = 0; j != 4; ++j) {
+			//	printf("adding to p.L[%i]\n", j);
+                        	p.L[j] += A0[j][i];
+                	}
+#pragma GCC ivdep
+                	for (integer j = 0; j != NDIM; ++j) {
+			//	printf("adding to p.L_c[%i]\n", j);
+                        	p.L_c[j] += BB0[j][i];
+               		}
+			//printf("after %e (%e, %e, %e), cell %e\n", p.L(), p.L_c[0], p.L_c[1], p.L_c[2], Liii0());
+        	}
+            } // close if part_mono > 0
+	} //close ilist loop
+} // close type==RHO condition
+}	); // close hpx loop
+
+} // close function
 
 void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, const std::vector<boundary_interaction_type> &ilist_n_bnd,
 		const gravity_boundary_type &mpoles) {
@@ -996,7 +1358,7 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 		for (integer d = 0; d < NDIM; ++d) {
 			X[d][i] = com0iii0[d];
 		}
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 			multipole const &Miii0 = M[iii0];
 			real const tmp = m0[i] / Miii0();
 #pragma GCC ivdep
@@ -1006,7 +1368,7 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 	}
 }
 
-if (type != RHO) {
+if (type == DRHODT) {
 #pragma GCC ivdep
 		for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 			n0[j] = ZERO;
@@ -1021,7 +1383,21 @@ if (type != RHO) {
 		taylor<4, simd_vector> A0;
 		std::array<simd_vector, NDIM> BB0 = { simd_vector(0.0), simd_vector(0.0), simd_vector(0.0) };
 
-		D.set_basis(dX);
+                if ((type != RHOM) || (opts().p_smooth != MONAGHAN_MULTI) || (particles.size() == 0)) {
+                        D.set_basis(dX);
+                } else {
+                        const auto is_smooth = contain_particles(particles, X, opts().p_smooth_multi_f * dx);
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+                        const real has_particles = is_smooth.sum();
+#else
+                        const real has_particles = Vc::reduce(is_smooth);
+#endif
+                        if (has_particles == 0) {
+                                D.set_basis(dX);
+                        } else {
+                                set_basis_monaghan(D, dX, opts().p_smooth_l, is_smooth);
+                        }
+                }
 
 		A0[0] = m0 * D[0];
 		for (integer i = taylor_sizes[0]; i != taylor_sizes[2]; ++i) {
@@ -1031,7 +1407,7 @@ if (type != RHO) {
 			A0[i] = m0 * D[i];
 		}
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 //                     for (integer a = 0; a != NDIM; ++a) {
 //                         for (integer b = 0; b != NDIM; ++b) {
 //                             for (integer c = b; c != NDIM; ++c) {
@@ -1065,7 +1441,7 @@ if (type != RHO) {
 		}
 		L[iii0] += tmp;
 
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 			space_vector &L_ciii0 = L_c[iii0];
 #pragma GCC ivdep
 		for (integer j = 0; j != NDIM; ++j) {
@@ -1074,8 +1450,86 @@ if (type != RHO) {
 	}
 }
 }
-}	);
+	if (type == RHOM) {
+                std::vector<particle> p_bnd(0); // particles in exterior cell
+                if (mpoles.has_particles()) {
+                        p_bnd = (*(mpoles).p)[si];
+                }
+		for (auto p : p_bnd) {
+	                m0 = p.mass;
+	                for (integer d = 0; d != NDIM; ++d) {
+				Y[d] = (real)p.pos[d];
+			}
+        	        for (integer li = 0; li < list_size; li += simd_len) {
+                	        for (integer i = 0; i != simd_len && li + i < list_size; ++i) {
+                        	        const integer iii0 = bnd.first[li + i];
+                                	space_vector const &com0iii0 = com0[iii0];
+#pragma GCC ivdep
+	                		for (integer d = 0; d < NDIM; ++d) {
+	        		                X[d][i] = com0iii0[d];
+        		        	}
+		        	        multipole const &Miii0 = M[iii0];
+                			real const tmp = m0[i] / Miii0();
+#pragma GCC ivdep
+	 		               for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
+        	        		        n0[j][i] = -Miii0[j] * tmp;
+		                	}	        		
+				}
+		                for (integer d = 0; d < NDIM; ++d) {
+        		                dX[d] = X[d] - Y[d];
+		                }
 
+                		taylor<5, simd_vector> D;
+		                taylor<4, simd_vector> A0;
+                		std::array<simd_vector, NDIM> BB0 = { simd_vector(0.0), simd_vector(0.0), simd_vector(0.0) };
+
+                                if ((opts().p_smooth != MONAGHAN_MULTI)) { // || ((octotiger::fmm::STENCIL_WIDTH - 1) * dx > 2.0 * opts().p_smooth_l)) {
+                                        D.set_basis(dX);
+                                } else {
+					set_basis_monaghan(D, dX, opts().p_smooth_l, int_simd_vector(1));
+				}
+
+ 		                A0[0] = m0 * D[0];
+                		for (integer i = taylor_sizes[0]; i != taylor_sizes[2]; ++i) {
+		                        A0[i] = m0 * D[i];
+                		}
+		                for (integer i = taylor_sizes[2]; i != taylor_sizes[3]; ++i) {
+                		        A0[i] = m0 * D[i];
+		                }
+
+	                        for (integer a = 0; a != NDIM; ++a) {
+        	                        int const *abcd_idx_map = to_abcd_idx_map3[a];
+                	                for (integer i = 0; i != 10; ++i) {
+                        	                const integer bcd_idx = bcd_idx_map[i];
+                                	        const auto tmp = D[abcd_idx_map[i]] * (factor[bcd_idx] * SIXTH);
+                                        	BB0[a] -= n0[bcd_idx] * tmp;
+	                                }
+        	                }                
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+		                std::lock_guard<hpx::lcos::local::spinlock> lock(*L_mtx);
+#endif
+                		for (integer i = 0; i != simd_len && i + li < list_size; ++i) {
+		                        const integer iii0 = bnd.first[li + i];
+
+                	        	expansion tmp;
+#pragma GCC ivdep
+			                for (integer j = 0; j != taylor_sizes[3]; ++j) {
+        	        		        tmp[j] = A0[j][i];
+			                }
+                			L[iii0] += tmp;
+
+                        		space_vector &L_ciii0 = L_c[iii0];
+#pragma GCC ivdep
+			                for (integer j = 0; j != NDIM; ++j) {
+        	        	        	L_ciii0[j] += BB0[j][i];
+	                		}
+
+				}
+			}
+		}
+	}
+}
+);
 }
 
 void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, const std::vector<boundary_interaction_type> &ilist_n_bnd,
@@ -1089,29 +1543,70 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 	alignas(64) double di0[8] = { 1. / dx, 1. / sqr(dx), 1. / sqr(dx), 1. / sqr(dx) };
 	const v4sd d0(di0, Vc::Aligned);
 
-	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &ilist_n_bnd, &d0, this](std::size_t si) {
-
+	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&type, &mpoles, &ilist_n_bnd, &d0, this](std::size_t si) {
+	// iterating over the exterior cells
 		boundary_interaction_type const &bnd = ilist_n_bnd[si];
 		const integer dsize = bnd.first.size();
 		integer index = (mpoles.local_semaphore != nullptr) ? bnd.second : si;
 		v4sd m0 = (*(mpoles).m)[index];
-		m0 *= d0;
+		v4sd m0_d0 = m0 * d0;
 
-		for (integer li = 0; li < dsize; ++li) {
+                std::vector<particle> p_bnd(0); // particles in exterior cell
+                if (mpoles.has_particles()) {
+                        p_bnd = (*(mpoles).p)[si];
+                }
+
+                const std::array<real, NDIM> Xbase = { X[0][hindex(H_BW, H_BW, H_BW)], X[1][hindex(H_BW, H_BW, H_BW)], X[2][hindex(H_BW, H_BW, H_BW)] };
+                space_vector bnd_pos;
+                for (integer d = 0; d < NDIM; ++d) {
+                        bnd_pos[d] = Xbase[d] + bnd.x[d] * dx;
+                }
+
+		for (integer li = 0; li < dsize; ++li) { // iterating over all interior cells that interact with the exterior cell
+			// exterior cell interacting with interior cell
 			const integer iii0 = bnd.first[li];
 #if defined(OCTOTIGER_LEGACY_VC)
-            auto tmp1 = m0 * bnd.four[li];
+            auto tmp1 = m0_d0 * bnd.four[li];
 #else
             v4sd four{bnd.four[li][0], bnd.four[li][1], bnd.four[li][2], bnd.four[li][3]};
-			auto tmp1 = m0 * four;
+			auto tmp1 = m0_d0 * four;
 #endif
 			expansion &Liii0 = L[iii0];
 			for (integer i = 0; i != 4; ++i) {
 				Liii0[i] += tmp1[i];
 			}
+
+			if (type == RHOM) { 
+				// particles in interior cell interacting with exterior cell
+                        	std::vector<integer> particles_in_cell = get_particles_inds(particles, iii0);
+                        	for (auto p_ind : particles_in_cell) {
+                                	particle& pcell = particles[p_ind];
+                                	v4sd four = make_four(bnd_pos, pcell.pos);
+                                	pcell.L += m0 * four;
+                        	}
+				// interior cell interacting with particles in exterior cell
+				if (p_bnd.size() > 0) {
+                                	space_vector const &com_cell = (*(com_ptr[0]))[iii0];
+                                	std::vector<integer> particles_in_cell = get_particles_inds(particles, iii0);
+                                	for (auto p : p_bnd) {
+						// interior cell interacting with particles in exterior cell
+                                        	v4sd four = make_four(p.pos, com_cell);
+                                        	auto tmp1 = p.mass * four;
+                                        	expansion &Liii0 = L[iii0];
+                                        	for (integer i = 0; i != 4; ++i) {
+                                                	Liii0[i] += tmp1[i];
+                                        	}
+						// particles in interior cell interacting with particles in exterior cell
+                                        	for (auto p_ind : particles_in_cell) {
+                                                	particle& pcell = particles[p_ind];
+                                                	v4sd four = make_four(p.pos, pcell.pos);
+                                                	pcell.L += p.mass * four;
+                                        	}
+                                	}
+                        	}
+			}	
 		}
 	});
-
 }
 
 void compute_ilist() {
@@ -1222,9 +1717,9 @@ void compute_ilist() {
 							const integer i0_c = (i0 + INX) / 2 - INX / 2;
 							const integer j0_c = (j0 + INX) / 2 - INX / 2;
 							const integer k0_c = (k0 + INX) / 2 - INX / 2;
-							const integer i1_c = (i1 + INX) / 2 - INX / 2;
-							const integer j1_c = (j1 + INX) / 2 - INX / 2;
-							const integer k1_c = (k1 + INX) / 2 - INX / 2;
+                                                        const integer i1_c = (i1 + INX) / 2 - INX / 2;
+                                                        const integer j1_c = (j1 + INX) / 2 - INX / 2;
+                                                        const integer k1_c = (k1 + INX) / 2 - INX / 2;
 							const real theta_f = theta(i0, j0, k0, i1, j1, k1);
 							const real theta_c = theta(i0_c, j0_c, k0_c, i1_c, j1_c, k1_c);
 							const integer iii0 = gindex(i0, j0, k0);
@@ -1240,6 +1735,10 @@ void compute_ilist() {
 								if (interior(i1, j1, k1) && interior(i0, j0, k0)) {
 									if (iii1 > iii0) {
 										ilist_n0.push_back(np);
+//										if ((iii0 == gindex(4, 0, 0)) || (iii1 == gindex(4, 0, 0))) {
+//											printf("i0 = (%i, %i, %i), i1 = (%i, %i, %i), n len = %i\n",
+//											i0, j0, k0, i1, j1, k1, ilist_n0.size());
+//										}
 									}
 								} else if (interior(i0, j0, k0)) {
 									ilist_n0_bnd[neighbor_dir(i1, j1, k1)].push_back(np);
@@ -1256,6 +1755,10 @@ void compute_ilist() {
 								if (interior(i1, j1, k1) && interior(i0, j0, k0)) {
 									if (iii1 > iii0) {
 										ilist_d0.push_back(dp);
+//										if ((iii0 == gindex(4, 0, 0)) || (iii1 == gindex(4, 0, 0))) {
+//                                                                                	printf("i0 = (%i, %i, %i), i1 = (%i, %i, %i), %e, d len = %i\n",
+//                                                                                        i0, j0, k0, i1, j1, k1, r, ilist_d0.size());
+//										}
 									}
 								} else if (interior(i0, j0, k0)) {
 									ilist_d0_bnd[neighbor_dir(i1, j1, k1)].push_back(dp);
@@ -1271,6 +1774,10 @@ void compute_ilist() {
 								if (interior(i1, j1, k1) && interior(i0, j0, k0)) {
 									if (iii1 > iii0) {
 										ilist_r0.push_back(np);
+//										if ((iii0 == gindex(4, 0, 0)) || (iii1 == gindex(4, 0, 0))) {
+//                                                                                	printf("i0 = (%i, %i, %i), i1 = (%i, %i, %i), r len = %i\n",
+//                                                                                        i0, j0, k0, i1, j1, k1, ilist_r0.size());
+//										}
 									}
 								}
 							}
@@ -1289,12 +1796,16 @@ void compute_ilist() {
 	for (auto &dir : geo::direction::full_set()) {
 		auto &d = ilist_d_bnd[dir];
 		auto &d0 = ilist_d0_bnd[dir];
+//		printf("boundary interaction dir %i d0 length: %i\n", dir, d0.size());
 		auto &n = ilist_n_bnd[dir];
 		auto &n0 = ilist_n0_bnd[dir];
 		for (auto i0 : d0) {
 			bool found = false;
 			for (auto &i : d) {
 				if (i.second == i0.second) {
+//					if (i0.first == gindex(4, 0, 0)) {
+//						printf("boundary with first 0, (%e, %e, %e)\n", i0.x[0], i0.x[1], i0.x[2]);
+//					}
 					i.first.push_back(i0.first);
 					i.four.push_back(i0.four);
 					found = true;
@@ -1303,6 +1814,9 @@ void compute_ilist() {
 			}
 			if (!found) {
 				boundary_interaction_type i;
+//				if (i0.first == gindex(4, 0, 0)) {
+//					printf("first boundary with first 0, (%e, %e, %e)\n", i0.x[0], i0.x[1], i0.x[2]);
+//				}
 				i.second = i0.second;
 				i.x = i0.x;
 				n.push_back(i);
@@ -1323,6 +1837,7 @@ void compute_ilist() {
 			}
 			assert(found);
 		}
+//		printf("boundary interaction d length: %i\n", d.size());
 	}
 	std::cout << "ilist initialized!" << std::endl;
 }
@@ -1553,7 +2068,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 	expansion_pass_type exp_ret;
 	if (!is_leaf) {
 		exp_ret.first.resize(INX * INX * INX);
-		if (type == RHO) {
+		if (type == RHO || type == RHOM) {
 			exp_ret.second.resize(INX * INX * INX);
 		}
 	}
@@ -1565,7 +2080,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 		const integer kc = (2 * (kp) + bw) + ((ci >> 2) & 1);
 		return (inx + 2 * bw) * (inx + 2 * bw) * ic + (inx + 2 * bw) * jc + kc;
 	};
-
+	//printf("in expansion\n");
 	for (integer ip = 0; ip != nxp; ++ip) {
 		for (integer jp = 0; jp != nxp; ++jp) {
 			for (integer kp = 0; kp != nxp; ++kp) {
@@ -1574,22 +2089,29 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 				std::array<simd_vector, NDIM> dX;
 				taylor<4, simd_vector> l;
 				std::array<simd_vector, NDIM> lc;
+				std::vector<integer> particles_in_cell;
+                                taylor<4, simd_vector> l_part;
+                                std::array<simd_vector, NDIM> lc_part;
 				if (!is_root) {
 					const integer index = (INX * INX / 4) * (ip) + (INX / 2) * (jp) + (kp);
 					for (integer j = 0; j != 20; ++j) {
 						l[j] = parent_expansions->first[index][j];
+						l_part[j] = parent_expansions->first[index][j];
 					}
-					if (type == RHO) {
+					if (type == RHO || type == RHOM) {
 						for (integer j = 0; j != NDIM; ++j) {
 							lc[j] = parent_expansions->second[index][j];
+							lc_part[j] = parent_expansions->second[index][j];
 						}
 					}
 				} else {
 					for (integer j = 0; j != 20; ++j) {
 						l[j] = 0.0;
+						l_part[j] = 0.0;
 					}
 					for (integer j = 0; j != NDIM; ++j) {
 						lc[j] = 0.0;
+						lc_part[j] = 0.0;
 					}
 				}
 				for (integer ci = 0; ci != NCHILD; ++ci) {
@@ -1597,6 +2119,20 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 					for (integer d = 0; d < NDIM; ++d) {
 						X[d][ci] = (*(com_ptr[0]))[iiic][d];
 					}
+				}
+                                if (is_leaf && !particles.empty()) { // find particles within the parent cell
+                                        space_vector b_min;
+                                        space_vector b_max;
+                                        for (integer d = 0; d < NDIM; ++d) {
+                                                b_min[d] = X[d].min() - 0.5 * dx;
+                                                b_max[d] = X[d].max() + 0.5 * dx;
+                                        }
+                                        for (integer part_i = 0; part_i < particles.size(); ++part_i) {
+                                                particle p = particles[part_i];
+                                                if (p.is_in_boundary(b_min, b_max)) {
+                                                        particles_in_cell.push_back(part_i);
+                                                }
+                                        }
 				}
 				const auto &Y = (*(com_ptr[1]))[iiip];
 				for (integer d = 0; d < NDIM; ++d) {
@@ -1609,9 +2145,8 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 					for (integer j = 0; j != 20; ++j) {
 						Liiic[j] += l[j][ci];
 					}
-
 					space_vector &L_ciiic = L_c[iiic];
-					if (type == RHO) {
+					if (type == RHO || type == RHOM) {
 						for (integer j = 0; j != NDIM; ++j) {
 							L_ciiic[j] += lc[j][ci];
 						}
@@ -1623,13 +2158,49 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 							exp_ret.first[index][j] = Liiic[j];
 						}
 
-						if (type == RHO) {
+						if (type == RHO || type == RHOM) {
 							for (integer j = 0; j != 3; ++j) {
 								exp_ret.second[index][j] = L_ciiic[j];
 							}
 						}
 					}
 				}
+				
+				// compute expansions to particle locations
+				if ((is_leaf) && (type == RHOM)) {
+					if (particles_in_cell.size() > 0) {
+						for (integer ci = 0; ci != NCHILD; ++ci) { // assume no more than NCHILD (8) particles in parent cell
+							if (ci < particles_in_cell.size()) {
+                                        			for (integer d = 0; d < NDIM; ++d) {
+                                                			X[d][ci] = particles[particles_in_cell[ci]].pos[d];
+								}
+							}
+							else {
+                                                                for (integer d = 0; d < NDIM; ++d) {
+                                                                        X[d][ci] = 0.0;
+                                                                }
+							}
+						}
+                                		for (integer d = 0; d < NDIM; ++d) {
+                                        		dX[d] = X[d] - Y[d];
+                                		}
+                                		l_part <<= dX;
+                                
+						for (integer ci = 0; ci != NCHILD; ++ci) {
+							if (ci < particles_in_cell.size()) {
+                                        			particle& p = particles[particles_in_cell[ci]];
+                                        			for (integer j = 0; j != 20; ++j) {
+                                                			p.L[j] += l_part[j][ci];
+                                        			}
+                                        			if (type == RHOM) {
+                                                			for (integer j = 0; j != NDIM; ++j) {
+                                                        			p.L_c[j] += lc_part[j][ci];
+                                                			}
+								}
+                                        		}
+                                        	} 
+					} // end particle size condition
+                                } // end leaf condition
 			}
 		}
 	}
@@ -1641,7 +2212,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 					const integer iii = gindex(i, j, k);
 					const integer iii0 = h0index(i, j, k);
 					const integer iiih = hindex(i + H_BW, j + H_BW, k + H_BW);
-					if (type == RHO) {
+					if (type == RHO || type == RHOM) {
 						G[iii][phi_i] = physcon().G * L[iii]();
 						for (integer d = 0; d < NDIM; ++d) {
 							G[iii][gx_i + d] = -physcon().G * L[iii](d);
@@ -1650,10 +2221,28 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 							}
 						}
 						U[pot_i][iiih] = G[iii][phi_i] * U[rho_i][iiih];
+						if (type == RHOM) {
+							phi_part[iii0] = physcon().G * L[iii]();
+						}
 					} else {
 						dphi_dt[iii0] = physcon().G * L[iii]();
 					}
+                                        //if ((xmin[0] == 0.0) && (xmin[1] == 0.0) && (xmin[2] == 0.0) && (i == 0) && (j == 0) && (k == 0)) {
+					//	printf("after update expansion gx=%e, gy=%e, gz=%e, phi=%e\n", G[iii][gx_i], G[iii][gy_i], G[iii][gz_i], G[iii][phi_i]);
+					//}
 				}
+			}
+		}
+		if (type == RHOM) {
+			for (auto& p : particles) {
+				p.pot = physcon().G * p.L();
+				for (integer d = 0; d < NDIM; ++d) {
+					p.g[d] = -physcon().G * p.L(d);
+                                        if (opts().correct_am_grav) {
+                                        	p.g[d] -= physcon().G * p.L_c[d];
+                                        }
+				}
+				//printf("part %i, (%e, %e, %e), phi %e, m %e, g (%e, %e, %e), v (%e, %e, %e)\n", p.id, p.pos[0], p.pos[1], p.pos[2], p.L[0], p.mass, p.g[0], p.g[1], p.g[2], p.vel[0], p.vel[1], p.vel[2]);
 			}
 		}
 	}
@@ -1679,10 +2268,13 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 	if (com_ptr[1] == nullptr) {
 		com_ptr[1] = std::make_shared<std::vector<space_vector>>(G_N3 / 8);
 	}
-	if (type == RHO) {
+	if (type == RHO || type == RHOM) {
 		com_ptr[0] = std::make_shared<std::vector<space_vector>>(G_N3);
 		const integer iii0 = hindex(H_BW, H_BW, H_BW);
 		const std::array<real, NDIM> x0 = { X[XDIM][iii0], X[YDIM][iii0], X[ZDIM][iii0] };
+		//printf("grid bmin = (%e, %e, %e), index=%i, dx=%e\n", x0[0] - 0.5 * dx, x0[1] - 0.5 * dx, x0[2] - 0.5 * dx, iii0, dx);
+		const integer iiin = hindex(H_BW + G_NX - 1, H_BW + G_NX - 1, H_BW + G_NX - 1);
+		//printf("grid bmax = (%e, %e, %e), index=%i, dx=%e\n", X[XDIM][iiin] + 0.5 * dx, X[YDIM][iiin] + 0.5 * dx, X[ZDIM][iiin] + 0.5 * dx, iiin, dx);
 		for (integer i = 0; i != G_NX; ++i) {
 			for (integer j = 0; j != G_NX; ++j) {
 				for (integer k = 0; k != G_NX; ++k) {
@@ -1707,6 +2299,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 	taylor<4, real> MM;
 	integer index = 0;
 	for (integer inx = INX; (inx >= INX / 2); inx >>= 1) {
+		//printf("inx = %i, lev = %i\n", inx, lev);
 		const integer nxp = inx;
 		const integer nxc = (2 * inx);
 
@@ -1714,6 +2307,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 			const integer ic = (2 * ip) + ((ci >> 0) & 1);
 			const integer jc = (2 * jp) + ((ci >> 1) & 1);
 			const integer kc = (2 * kp) + ((ci >> 2) & 1);
+//			printf("cell (%i, %i, %i), child = %i -> (%i, %i, %i)\n", ip, jp, kp, ci, ic, jc, kc);
 			return nxc * nxc * ic + nxc * jc + kc;
 		};
 
@@ -1722,39 +2316,111 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 				for (integer kp = 0; kp != nxp; ++kp) {
 					const integer iiip = nxp * nxp * ip + nxp * jp + kp;
 					if (lev != 0) {
-						if (type == RHO) {
+						std::vector<particle> particles_in_cell;
+						if (type == RHO || type == RHOM) {
 							simd_vector mc;
-							std::array<simd_vector, NDIM> X;
+							std::array<simd_vector, NDIM> Xc;
 							for (integer ci = 0; ci != NCHILD; ++ci) {
 								const integer iiic = child_index(ip, jp, kp, ci);
+						//		printf("in child loop: index = %i, iiip = %i, iiic = %i\n", index, iiip, iiic);
 								if (is_leaf) {
+						//			printf("leaf\n");
 									mc[ci] = mon[iiic];
 								} else {
+						//			printf("no leaf\n");
 									mc[ci] = M[iiic]();
 								}
 								for (integer d = 0; d < NDIM; ++d) {
-									X[d][ci] = (*(com_ptr[0]))[iiic][d];
+									Xc[d][ci] = (*(com_ptr[0]))[iiic][d];
+						//			printf("cell center in %i direction of child %i is: %e\n", d, ci, (*(com_ptr[0]))[iiic][d]);
+								}
+							}
+							if (is_leaf && type == RHOM) {
+//								integer part_index = NCHILD;
+								space_vector b_min;
+								space_vector b_max;
+								for (integer d = 0; d < NDIM; ++d) {
+									b_min[d] = Xc[d].min() - 0.5 * dx;
+									b_max[d] = Xc[d].max() + 0.5 * dx;
+								}
+                                                                space_vector b_min2;
+                                                                space_vector b_max2;
+                                                                for (integer d = 0; d < NDIM; ++d) {
+                                                                        b_min2[d] = Xc[d][0] - 0.5 * dx;
+                                                                        b_max2[d] = Xc[d][7] + 0.5 * dx;
+                                                                }
+								for (integer d = 0; d < NDIM; ++d) {
+									if ((b_min[d] != b_min2[d]) || (b_max[d] != b_max2[d])) {
+										printf("oh no, %e != %e or %e != %e, %i!!!!!\n\n", b_min[d], b_min2[d], b_max[d], b_max2[d], d);
+									}
+                                                                }
+								//printf("min boundary: (%e, %e, %e), max boundary: (%e, %e, %e), particles: %i\n", b_min[0], b_min[1], b_min[2], b_max[0], b_max[1], b_max[2], particles.size());
+								//for (integer part_i = 0; part_i < opts().Part_M.size(); part_i++) {
+								for (integer part_i = 0; part_i < particles.size(); part_i++) {
+								//	space_vector part_pos;
+								//	part_pos[XDIM] = opts().Part_X[part_i];
+								//	if (NDIM > 1) {
+							//			part_pos[YDIM] = opts().Part_Y[part_i];
+							//			if (NDIM > 2) {
+							//				part_pos[ZDIM] = opts().Part_Z[part_i];
+							//			}
+							//		}
+//									printf("particle %i, mc index %i, mass %e, pos: (%e, %e, %e)\n", part_i, part_index, opts().Part_M[part_i], opts().Part_X[part_i], opts().Part_Y[part_i], opts().Part_Z[part_i]);
+									//particle p = particle(opts().Part_M[part_i], part_pos);
+									auto &p = particles[part_i];
+									if (p.is_in_boundary(b_min, b_max)) {
+//										printf("multipole bmin (%e, %e, %e) bmax (%e, %e, %e)\n", b_min[0], b_min[1], b_min[2], b_max[0], b_max[1], b_max[2]);
+										particles_in_cell.push_back(p);
+										const integer iii0 = hindex(H_BW, H_BW, H_BW);
+										const std::array<real, NDIM> x0 = { X[XDIM][iii0] - 0.5 * dx, X[YDIM][iii0] - 0.5 * dx, X[ZDIM][iii0] - 0.5 * dx };
+										const integer i_part = std::min(int((p.pos[XDIM] - x0[XDIM]) / dx), INX - 1);
+										const integer j_part = std::min(int((p.pos[YDIM] - x0[YDIM]) / dx), INX - 1);
+										const integer k_part = std::min(int((p.pos[ZDIM] - x0[ZDIM]) / dx), INX - 1);
+										const std::array<integer, NDIM> p_in_cell = { int(i_part), int(j_part), int(k_part) };
+										const std::array<integer, NDIM> p_in_parent_cell = {ip , jp, kp };
+										p.update_cell_indexes(p_in_cell, p_in_parent_cell);
+//										for (integer d = 0; d < NDIM; ++d) {
+//											X[d][part_index] = p.pos[d];
+//										}										
+  //                                                                              mc[part_index++] = p.mass;
+//								printf("part index: %i, mc size: %i\n", part_index, mc.size());
+//										printf("inside cell, mass: %e\n", p.mass);
+//										printf("inside cell, x: %e\n", p.pos[0]);
+//										printf("inside cell, y: %e\n", p.pos[1]);
+//										printf("inside cell, z: %e\n", p.pos[2]);
+									}
 								}
 							}
 #if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
 							real mtot = mc.sum();
 #else
-                            real mtot = Vc::reduce(mc);
+                            				real mtot = Vc::reduce(mc);
 #endif
+							if (type == RHOM) {
+                                                        	for (integer part_i = 0; part_i < particles_in_cell.size(); part_i++) {
+                                                                	mtot += particles_in_cell[part_i].mass;
+                                                        	}
+							} 
 							for (integer d = 0; d < NDIM; ++d) {
 #if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
-								(*(com_ptr[1]))[iiip][d] = (X[d] * mc).sum() / mtot;
+								(*(com_ptr[1]))[iiip][d] = (Xc[d] * mc).sum() / mtot;
 #else
-                                (*(com_ptr[1]))[iiip][d] = Vc::reduce(X[d] * mc) / mtot;
+                               					(*(com_ptr[1]))[iiip][d] = Vc::reduce(Xc[d] * mc) / mtot;
 #endif
-							}
+								if (type == RHOM) {
+        	                                                	for (integer part_i = 0; part_i < particles_in_cell.size(); part_i++) {
+	                                                                	(*(com_ptr[1]))[iiip][d] += particles_in_cell[part_i].pos[d] * particles_in_cell[part_i].mass / mtot;
+               		                                        	}
+								}								
+							}							
 						}
+
 						taylor<4, simd_vector> mc, mp;
 						std::array<simd_vector, NDIM> x, y, dx;
 						for (integer ci = 0; ci != NCHILD; ++ci) {
 
 							const integer iiic = child_index(ip, jp, kp, ci);
-							const space_vector &X = (*(com_ptr[lev - 1]))[iiic];
+							const space_vector &Xc = (*(com_ptr[lev - 1]))[iiic];
 							if (is_leaf) {
 
 								mc()[ci] = mon[iiic];
@@ -1771,38 +2437,70 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 							}
 							for (integer d = 0; d < NDIM; ++d) {
 
-								x[d][ci] = X[d];
+								x[d][ci] = Xc[d];
 
 							}
 						}
+						//printf("com of %i (index %i): (%e, %e, %e)\n", iiip, index, (*(com_ptr[lev]))[iiip][0], (*(com_ptr[lev]))[iiip][1], (*(com_ptr[lev]))[iiip][2]);
 						const space_vector &Y = (*(com_ptr[lev]))[iiip];
 						for (integer d = 0; d < NDIM; ++d) {
 							dx[d] = x[d] - simd_vector(Y[d]);
 						}
-
 						mp = mc >> dx;
 						for (integer j = 0; j != 20; ++j) {
 #if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
 							MM[j] = mp[j].sum();
 #else
-                            MM[j] = Vc::reduce(mp[j]);
+                            				MM[j] = Vc::reduce(mp[j]);
 #endif
 						}
-
+                                                if (type == RHOM && particles_in_cell.size() > 0) { // for now assume no more than 8 particles per cell
+	                                                taylor<4, simd_vector> mc_part, mp_part;
+							taylor<4, real> MM_part;
+        	                                        std::array<simd_vector, NDIM> dx_part;
+                	                                for (integer ci = 0; ci != NCHILD; ++ci) {
+								if (ci < particles_in_cell.size()) {
+	                                                                mc_part()[ci] = particles_in_cell[ci].mass;
+                                                			for (integer d = 0; d < NDIM; ++d) {
+			                                                        dx_part[d][ci] = particles_in_cell[ci].pos[d] - Y[d];
+                        			                        }
+								}
+								else {
+									mc_part()[ci] = 0.0;
+                                                                        for (integer d = 0; d < NDIM; ++d) {
+                                                                                dx_part[d][ci] = 0.0;
+                                                                        }
+								}
+                                                                for (integer j = 1; j != 20; ++j) {
+                                                                        mc_part.ptr()[j][ci] = 0.0;
+                                                                }
+							}
+							mp_part = mc_part >> dx_part;
+	                                                for (integer j = 0; j != 20; ++j) {
+        	                                                //printf("mp_part[%i] size = %i, part1 = %e, part2 = %e, sum = %e, sum cells = %e\n", j, mp_part[j].size(), (double)(mp_part[j][0]), (double)(mp_part[j][1]), mp_part[j].sum(), MM[j]);
+#if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
+	                                                        MM[j] += mp_part[j].sum();
+#else
+	                                                        MM[j] += Vc::reduce(mp_part[j]);
+#endif
+        	                                        }
+                                                }
 					} else {
 
 						if (child_poles == nullptr) {
+							//printf("in comp mult: no childs. index = %i, iiip = %i\n", index, iiip);
 							const integer iiih = hindex(ip + H_BW, jp + H_BW, kp + H_BW);
 							const integer iii0 = h0index(ip, jp, kp);
-							if (type == RHO) {
+							if (type == RHO || type == RHOM) {
 								mon[iiip] = U[rho_i][iiih] * dx3;
 							} else {
 								mon[iiip] = dUdt[rho_i][iii0] * dx3;
 							}
 						} else {
+							//printf("in comp mult: has childs. index = %i, iiip = %i\n", index, iiip);
 							assert(M.size());
 							M[iiip] = child_poles->first[index];
-							if (type == RHO) {
+							if (type == RHO || type == RHOM) {
 								(*(com_ptr)[lev])[iiip] = child_poles->second[index];
 							}
 							++index;
@@ -1854,8 +2552,18 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 		if (is_leaf) {
 			data.m->reserve(list.size());
 			for (auto i : list) {
-				const integer iii = i.second;
-				data.m->push_back(mon[iii]);
+				data.m->push_back(mon[i.second]);
+			}
+			if (!particles.empty()) {
+				auto &lists = data.particle_lists();
+				lists.resize(list.size());
+				integer p_cnt = 0;
+				for (auto i : list) {
+					for (auto p_i : get_particles_inds(particles, i.second)) {
+						lists[p_cnt].push_back(particles[p_i]);
+					}
+					p_cnt++;
+				}
 			}
 		} else {
 			data.M->reserve(list.size());
@@ -1866,13 +2574,29 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 				data.M->push_back(M[iii]);
 				data.x->push_back((*(com_ptr[0]))[iii]);
 			}
+                        if (opts().p_smooth == MONAGHAN_MULTI && !particles.empty()) {
+				data.particle_lists().assign(1, particles);
+			}
 		}
 	} else {
 		if (is_leaf) {
 			data.m = mon_ptr;
+                        if (particles.size() > 0) {
+				const std::vector<boundary_interaction_type> &list = ilist_n_bnd[dir.flip()];
+				auto &lists = data.particle_lists();
+				lists.resize(list.size());
+				for (integer i = 0; i < list.size(); i++) {
+					for (auto p_i : get_particles_inds(particles, list[i].second)) {
+						lists[i].push_back(particles[p_i]);
+					}
+				}
+                        }
 		} else {
 			data.M = M_ptr;
 			data.x = com_ptr[0];
+                        if (opts().p_smooth == MONAGHAN_MULTI && !particles.empty()) {
+				data.particle_lists().assign(1, particles);
+			}
 		}
 	}
 

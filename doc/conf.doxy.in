@@ -848,6 +848,7 @@ INPUT                  = ../../src \
 			 ../../README.md \
 			 ../../content/cmake-options.md  \  
 			 ../../content/install-instructions.md \
+			 ../../content/particles.md \
 			 ../.,/content/program-options.md 
 
 # This tag can be used to specify the character encoding of the source files

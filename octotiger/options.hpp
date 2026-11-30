@@ -24,9 +24,13 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING);
+COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING, DOUBLE_SOLID_SPHERE, MESA_STAR);
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
+
+COMMAND_LINE_ENUM(particles_smoothing_type, EXACT, RUFFERT, MONAGHAN, MONAGHAN_MULTI);
+
+COMMAND_LINE_ENUM(particles_evol_type, RUTH, RK3);
 
 class options {
 public:
@@ -56,6 +60,8 @@ public:
 	bool ipr_test;
   bool detected_intel_compiler;
   bool print_times_per_timestep;
+	bool part_self_interact;
+	bool particles;
 
 	integer scf_output_frequency;
 	integer silo_num_groups;
@@ -72,6 +78,7 @@ public:
 	integer silo_offset_z;
 	integer future_wait_time;
 	integer ipr_nr_maxiter;
+	integer interp_points;
 
 	real dt_max;
 	real eblast0;
@@ -83,9 +90,11 @@ public:
 	real driving_time;
 	real entropy_driving_rate;
 	real entropy_driving_time;
+	real damping_period;
 	real omega;
 	real output_dt;
 	real refinement_floor;
+	real refinement_floor_donor;
 	real stop_time;
 	real theta;
 	real xscale;
@@ -113,6 +122,7 @@ public:
 	real solid_sphere_radius;
 	real solid_sphere_mass;
 	real solid_sphere_rho_min;
+	real second_solid_sphere_radius;
 
 	real star_xcenter;
 	real star_ycenter;
@@ -124,6 +134,11 @@ public:
 	real star_dr;
 	real star_n;
 	real star_rho_center;
+	real sec_sep;
+	real sec_sep_mass_in;
+	real sec_mass;
+	real sec_rad;
+	real sec_n;
 
 	real moving_star_xvelocity;
         real moving_star_yvelocity;
@@ -141,12 +156,18 @@ public:
 	std::string input_file;
 	std::string config_file;
 	std::string data_dir;
+	std::string mesa_filename;
 	std::string output_filename;
 	std::string restart_filename;
 	integer n_species;
 	integer n_fields;
 
 	eos_type eos;
+
+        particles_smoothing_type p_smooth;
+        particles_evol_type p_evol;
+	real p_smooth_l;
+	real p_smooth_multi_f;
 
 	problem_type problem;
 
@@ -162,6 +183,14 @@ public:
 	std::vector<real> atomic_number;
 	std::vector<real> X;
 	std::vector<real> Z;
+	std::vector<real> Part_X;
+	std::vector<real> Part_Y;
+	std::vector<real> Part_Z;
+	std::vector<real> Part_VX;
+	std::vector<real> Part_VY;
+	std::vector<real> Part_VZ;
+	std::vector<real> Part_M;
+	std::vector<real> Part_T;
 
 	template<class Arc>
 	void serialize(Arc &arc, unsigned) {
@@ -186,6 +215,7 @@ public:
 		arc & solid_sphere_radius;
 		arc & solid_sphere_mass;
 		arc & solid_sphere_rho_min;
+		arc & second_solid_sphere_radius;
 		arc & star_xcenter;
 		arc & star_ycenter;
 		arc & star_zcenter;
@@ -196,6 +226,11 @@ public:
 		arc & star_rho_center;
 		arc & star_rho_out;
 		arc & star_egas_out;
+		arc & sec_sep;
+		arc & sec_sep_mass_in;
+		arc & sec_mass;
+		arc & sec_rad;
+		arc & sec_n;
 		arc & moving_star_xvelocity;
 		arc & moving_star_yvelocity;
 		arc & moving_star_zvelocity;
@@ -207,6 +242,7 @@ public:
 		arc & rotating_star_amr;
 		arc & rotating_star_x;
 		arc & future_wait_time;
+		arc & interp_points;
 		arc & silo_offset_x;
 		arc & silo_offset_y;
 		arc & silo_offset_z;
@@ -238,7 +274,9 @@ public:
 		arc & entropy_driving_time;
 		arc & driving_rate;
 		arc & driving_time;
+		arc & damping_period;
 		arc & refinement_floor;
+		arc & refinement_floor_donor;
 		arc & ngrids;
 		arc & v1309;
 		arc & clight_retard;
@@ -251,6 +289,7 @@ public:
 		arc & omega;
 		arc & restart_filename;
 		arc & output_filename;
+		arc & mesa_filename;
 		arc & output_dt;
 		arc & stop_step;
 		arc & disable_diagnostics;
@@ -262,12 +301,22 @@ public:
 		arc & extra_regrid;
 		arc & accretor_refine;
 		arc & idle_rates;
+		arc & part_self_interact;
+		arc & particles;
+		arc & p_smooth_l;
+		arc & p_smooth_multi_f;
 		int tmp = problem;
 		arc & tmp;
 		problem = static_cast<problem_type>(tmp);
 		tmp = eos;
 		arc & tmp;
 		eos = static_cast<eos_type>(tmp);
+                tmp = p_smooth;
+                arc & tmp;
+                p_smooth = static_cast<particles_smoothing_type>(tmp);
+                tmp = p_evol;
+                arc & tmp;
+                p_evol = static_cast<particles_evol_type>(tmp);
 		arc & data_dir;
 		arc & number_gpus;
 		arc & executors_per_gpu;
@@ -283,6 +332,14 @@ public:
 		arc & X;
 		arc & Z;
 		arc & grad_rho_refine;
+		arc & Part_X;
+		arc & Part_Y;
+		arc & Part_Z;
+		arc & Part_VX;
+		arc & Part_VY;
+		arc & Part_VZ;
+		arc & Part_M;
+		arc & Part_T;
 		arc & code_to_g;
 		arc & code_to_s;
 		arc & code_to_cm;

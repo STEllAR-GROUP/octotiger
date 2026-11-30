@@ -6,6 +6,12 @@
 #pragma once
 
 #include "octotiger/config/export_definitions.hpp"
+#include "octotiger/particles.hpp"
+#include "octotiger/real.hpp"
+
+#include <vector>
+
+OCTOTIGER_EXPORT std::vector<particle> scf_binary_particles(real, real, real, real);
 
 namespace scf_options {
     OCTOTIGER_EXPORT void read_option_file();

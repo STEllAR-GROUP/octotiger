@@ -5,6 +5,7 @@
 
 add_subdirectory(eos)
 add_subdirectory(fmm)
+add_subdirectory(particles)
 
 # Reject field differences and mismatched meshes/object inventories.
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")

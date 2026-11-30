@@ -70,9 +70,16 @@ using integer = long long int;
 
 //using byte = unsigned char;
 
+// RHO solves for the potential of the gas density, RHOM for the potential of the gas density and the
+// particles, and DRHODT for the time derivative of the potential.
 enum gsolve_type {
-	RHO, DRHODT
+	RHO, DRHODT, RHOM
 };
+
+// True for the solves that produce a potential and its angular-momentum correction (RHO and RHOM).
+constexpr bool is_density_solve(gsolve_type const type) {
+	return type == RHO || type == RHOM;
+}
 
 
 //#define USE_ROTATING_FRAME
@@ -165,6 +172,8 @@ constexpr real ei_floor = 1.0e-15;
 #ifdef USE_RK3
 constexpr integer NRK = 3;
 constexpr real rk_beta[3] = { 1.0, 1.0/4.0, 2.0/3.0 };
+constexpr real part_c[3] = { 7.0/24.0, 3.0/4.0, -1.0/24.0 }; // From Ruth 1983, sympletic third order map
+constexpr real part_d[3] = { 2.0/3.0, -2.0/3.0, 1.0 };
 #else
 constexpr integer NRK = 2;
 constexpr real rk_beta[2] = { ONE, HALF };

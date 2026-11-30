@@ -10,6 +10,7 @@
 #include "octotiger/simd_legacy.hpp"
 #endif
 #include "octotiger/space_vector.hpp"
+#include "octotiger/particles.hpp"
 #include "octotiger/taylor.hpp"
 
 #include <hpx/synchronization/counting_semaphore.hpp>
@@ -29,11 +30,25 @@ struct gravity_boundary_type
     std::shared_ptr<std::vector<multipole>> M;
     std::shared_ptr<std::vector<real>> m;
     std::shared_ptr<std::vector<space_vector>> x;
+    std::shared_ptr<std::vector<std::vector<particle>>> p;
     semaphore* local_semaphore;
     gravity_boundary_type()
       : M(nullptr)
       , m(nullptr)
-      , x(nullptr) {}
+      , x(nullptr)
+      , p(nullptr) {}
+    // Particle lists that accompany the boundary data: one list per boundary cell of a leaf, or a single
+    // list for a refined subgrid. Absent when the sender has no particles to pass on, which keeps runs
+    // without particles free of the allocation and of the extra message content.
+    bool has_particles() const {
+        return p != nullptr && !p->empty();
+    }
+    std::vector<std::vector<particle>>& particle_lists() {
+        if (p == nullptr) {
+            p = std::make_shared<std::vector<std::vector<particle>>>();
+        }
+        return *p;
+    }
     void allocate() {
         local_semaphore = nullptr;
         if (M == nullptr) {
@@ -49,6 +64,7 @@ struct gravity_boundary_type
         arc& M;
         arc& m;
         arc& x;
+	arc& p;
         arc& tmp;
         local_semaphore = reinterpret_cast<decltype(local_semaphore)>(tmp);
     }

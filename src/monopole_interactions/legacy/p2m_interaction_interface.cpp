@@ -147,7 +147,7 @@ namespace fmm {
                 opts().monopole_host_kernel_type == interaction_host_kernel_type::DEVICE_ONLY) {
 #ifdef HPX_HAVE_APEX
                 std::string kernel_name = "kernel p2m-rho legacy";
-                if (type != RHO)
+                if (!is_density_solve(type))
                     kernel_name = "kernel p2m-non-rho legacy";
                 auto p2m_timer = apex::start(kernel_name);
 #endif
@@ -193,7 +193,7 @@ namespace fmm {
                 });
             
             std::string kernel_name = "kernel p2m-rho vc";
-            if (type != RHO)
+            if (!is_density_solve(type))
                 kernel_name = "kernel p2m-non-rho vc";
 
             for (const geo::direction& dir : geo::direction::full_set()) {
@@ -304,7 +304,7 @@ namespace fmm {
                 }
             }
             potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
-            if (type == RHO) {
+            if (is_density_solve(type)) {
                 angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
             }
 #endif
@@ -325,7 +325,7 @@ namespace fmm {
                         center_of_masses_staging_area, potential_expansions_SoA,
                         angular_corrections_SoA, stencil(), type, x_skip, y_skip, z_skip);
                     potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
-                    if (type == RHO) {
+                    if (is_density_solve(type)) {
                         angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
                     }
                 }
