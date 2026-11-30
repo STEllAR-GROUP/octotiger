@@ -101,66 +101,6 @@ CUDA_GLOBAL_METHOD inline void complete_hydro_amr_boundary_inner_loop(const doub
                         select_wrapper<T>(uf_local[f * 8 + oct_index], mask, uf, T(0));
                     }
                 }
-                if (!energy_only) {
-                    const int oct_index = ir * 4 + jr * 2 + kr;
-                    const auto i1 = 2 * i0 - H_BW + ir;
-                    const auto j1 = 2 * j0 - H_BW + jr;
-                    const auto k1 = 2 * (k0 + k) - H_BW + kr;
-                    const auto x = (i1) *dx + xmin[XDIM];
-                    const auto y = (j1) *dx + xmin[YDIM];
-                    const auto z = (k1) *dx + xmin[ZDIM];
-
-                    uf_local[lx_i * 8 + oct_index] -= y * uf_local[sz_i * 8 + oct_index] - z * uf_local[sy_i * 8 + oct_index];
-                    uf_local[ly_i * 8 + oct_index] += x * uf_local[sz_i * 8 + oct_index] - z * uf_local[sx_i * 8 + oct_index];
-                    uf_local[lz_i * 8 + oct_index] -= x * uf_local[sy_i * 8 + oct_index] - y * uf_local[sx_i * 8 + oct_index];
-                }
-            }
-        }
-    }
-    if (!energy_only) {
-        T zx = 0, zy = 0, zz = 0;
-        for (int ir = 0; ir < 2; ir++) {
-            for (int jr = 0; jr < 2; jr++) {
-                #pragma unroll
-                for (int kr = 0; kr < 2; kr++) {
-                    const int oct_index = ir * 4 + jr * 2 + kr;
-                    zx += uf_local[lx_i * 8 + oct_index] / 8.0;
-                    zy += uf_local[ly_i * 8 + oct_index] / 8.0;
-                    zz += uf_local[lz_i * 8 + oct_index] / 8.0;
-                }
-            }
-        }
-        for (int ir = 0; ir < 2; ir++) {
-            for (int jr = 0; jr < 2; jr++) {
-                #pragma unroll
-                for (int kr = 0; kr < 2; kr++) {
-                    const auto factor = 1.0;
-                    const int oct_index = ir * 4 + jr * 2 + kr;
-                    zx *= factor;
-                    zy *= factor;
-                    zz *= factor;
-                    uf_local[lx_i * 8 + oct_index] = zx;
-                    uf_local[ly_i * 8 + oct_index] = zy;
-                    uf_local[lz_i * 8 + oct_index] = zz;
-                }
-            }
-        }
-        for (int ir = 0; ir < 2; ir++) {
-            for (int jr = 0; jr < 2; jr++) {
-                #pragma unroll
-                for (int kr = 0; kr < 2; kr++) {
-                    const int oct_index = ir * 4 + jr * 2 + kr;
-                    const auto i1 = 2 * i0 - H_BW + ir;
-                    const auto j1 = 2 * j0 - H_BW + jr;
-                    const auto k1 = 2 * (k0 + k) - H_BW + kr;
-                    const auto x = (i1) *dx + xmin[XDIM];
-                    const auto y = (j1) *dx + xmin[YDIM];
-                    const auto z = (k1) *dx + xmin[ZDIM];
-                    uf_local[lx_i * 8 + oct_index] += y * uf_local[sz_i * 8 + oct_index] - z * uf_local[sy_i * 8 + oct_index];
-                    uf_local[ly_i * 8 + oct_index] -= x * uf_local[sz_i * 8 + oct_index] - z * uf_local[sx_i * 8 + oct_index];
-                    uf_local[lz_i * 8 + oct_index] += x * uf_local[sy_i * 8 + oct_index] - y * uf_local[sx_i * 8 + oct_index];
-
-                }
             }
         }
     }

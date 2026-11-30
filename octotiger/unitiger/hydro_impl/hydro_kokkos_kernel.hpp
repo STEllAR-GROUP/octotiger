@@ -560,7 +560,7 @@ void reconstruct_impl(
     const kokkos_int_buffer_t& smooth_field_, const kokkos_int_buffer_t& disc_detect_,
     kokkos_buffer_t& combined_q, const kokkos_buffer_t& combined_x, kokkos_buffer_t& combined_u,
     kokkos_buffer_t const& dx, kokkos_buffer_t const& cdiscs,
-    const int n_species_, const int ndir, const int nangmom,
+    int const n_species_, int const ndir,
     const size_t workgroup_size, const size_t team_size) {
     assert(team_size <= workgroup_size);
     const int blocks =
@@ -615,7 +615,7 @@ void reconstruct_impl(
                         // TODO use new subviews and remove index mapping from reconstruct...
                                 cell_reconstruct_inner_loop_p1_simd<simd_t, simd_mask_t>(nf_,
                                     smooth_field_slice.data(), disc_detect_slice.data(),
-                                    combined_q_slice.data(), combined_u_slice.data(), cdiscs_slice.data(), i, q_i, ndir, nangmom);
+                                    combined_q_slice.data(), combined_u_slice.data(), cdiscs_slice.data(), i, q_i, ndir);
                         }
                     });
                 Kokkos::parallel_for(Kokkos::TeamThreadRange(team_handle, workgroup_size),
@@ -633,7 +633,7 @@ void reconstruct_impl(
                                 cell_reconstruct_inner_loop_p2_simd<simd_t, simd_mask_t>(omega, // 26 * 72
                                     combined_q_slice.data(), combined_x_slice.data(),
                                     dx_slice[0], d, q_i, ndir,
-                                    nangmom, n_species_);
+                                    n_species_);
                             }
                         }
                     });
@@ -650,7 +650,7 @@ void reconstruct_teamless_impl(
     const kokkos_int_buffer_t& smooth_field_, const kokkos_int_buffer_t& disc_detect_,
     kokkos_buffer_t& combined_q, const kokkos_buffer_t& combined_x, kokkos_buffer_t& combined_u,
     kokkos_buffer_t const& dx, kokkos_buffer_t const& cdiscs,
-    const int n_species_, const int ndir, const int nangmom,
+    int const n_species_, int const ndir,
     const Kokkos::Array<long, 4>&& tiling_config) {
     const int blocks =
         (q_inx * q_inx * q_inx / simd_t::size()) / 64 + 1;
@@ -686,14 +686,13 @@ void reconstruct_teamless_impl(
 
                     cell_reconstruct_inner_loop_p1_simd<simd_t, simd_mask_t>(nf_,
                         smooth_field_slice.data(), disc_detect_slice.data(),
-                        combined_q_slice.data(), combined_u_slice.data(), cdiscs_slice.data(), i, q_i, ndir,
-                        nangmom);
+                        combined_q_slice.data(), combined_u_slice.data(), cdiscs_slice.data(), i, q_i, ndir);
                     // Phase 2
                     for (int d = 0; d < ndir; d++) {
                         cell_reconstruct_inner_loop_p2_simd<simd_t, simd_mask_t>(omega,
                             combined_q_slice.data(), combined_x_slice.data(),
                             dx_slice[0], d, q_i, ndir,
-                            nangmom, n_species_);
+                            n_species_);
                     }
                 }
             });
@@ -815,7 +814,7 @@ timestep_t device_interface_kokkos_hydro(
     const aggregated_host_buffer<int, executor_t>& smooth_field,
     aggregated_host_buffer<double, executor_t>& host_f, const size_t ndir, const size_t nf,
     size_t const n_species, double const omega,
-    const int nangmom, const aggregated_host_buffer<double, executor_t>& dx, const double A_,
+    aggregated_host_buffer<double, executor_t> const& dx, double const A_,
     const double B_, const double fgamma,
     const double de_switch_1, typename
     Aggregated_Executor<executor_t>::Executor_Slice& agg_exec,
@@ -871,7 +870,7 @@ timestep_t device_interface_kokkos_hydro(
 
     reconstruct_impl<device_simd_t, device_simd_mask_t>(agg_exec, omega, nf,
         device_smooth_field, device_disc_detect, q, x, u, dx_device, disc,
-        n_species, ndir, nangmom, 64, 64);
+        n_species, ndir, 64, 64);
 
 
     // Flux
@@ -960,7 +959,7 @@ timestep_t device_interface_kokkos_hydro(
     const aggregated_host_buffer<int, executor_t>& smooth_field,
     aggregated_host_buffer<double, executor_t>& f, const size_t ndir, const size_t nf,
     size_t const n_species, double const omega,
-    const int nangmom, const aggregated_host_buffer<double, executor_t>& dx, const double A_,
+    aggregated_host_buffer<double, executor_t> const& dx, double const A_,
     const double B_, const double fgamma, const double de_switch_1,
     typename Aggregated_Executor<executor_t>::Executor_Slice& agg_exec,
     Allocator_Slice<double, kokkos_host_allocator<double>, executor_t>& alloc_host_double,
@@ -1005,12 +1004,12 @@ timestep_t device_interface_kokkos_hydro(
 #pragma message "Using team impl for reconstruct"
     reconstruct_impl<host_simd_t, host_simd_mask_t>(agg_exec, omega, nf,
         smooth_field, disc_detect, q, combined_x, combined_u, dx, disc,
-        n_species, ndir, nangmom, 8, 1);
+        n_species, ndir, 8, 1);
 
 #else
     reconstruct_teamless_impl<host_simd_t, host_simd_mask_t>(agg_exec, omega, nf,
         smooth_field, disc_detect, q, combined_x, combined_u, dx, disc,
-        n_species, ndir, nangmom, {1, 1, 8, 8});
+        n_species, ndir, {1, 1, 8, 8});
 
 #endif
 #ifdef HPX_HAVE_APEX
@@ -1170,7 +1169,7 @@ timestep_t launch_hydro_kokkos_kernels(const hydro_computer<NDIM, INX, physics<N
       // Either handles the launches on the CPU or on the GPU depending on the passed executor
       max_lambda = device_interface_kokkos_hydro(combined_x, combined_large_x,
           combined_u, disc_detect, smooth_field, combined_f, geo.NDIR, hydro.get_nf(),
-          n_species, omega, geo.NANGMOM,
+          n_species, omega,
           dx, physics<NDIM>::A_, physics<NDIM>::B_, physics<NDIM>::fgamma_,
           physics<NDIM>::de_switch_1, agg_exec, alloc_host_double, alloc_host_int);
 

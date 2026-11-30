@@ -223,38 +223,6 @@ CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const double omega, c
             fr += v0 * p;
             fl += v02 * p2;
         }
-        if (dim == 0) {
-            // levi_civita 1 2 0
-            if (f == lx_i + 1) {
-                fr += x[2] * p;
-                fl += x[2] * p2;
-            } else if (f == lx_i + 2) {
-                // levi_civita 2 1 0
-                fr -= x[1] * p;
-                fl -= x[1] * p2;
-            }
-        } else if (dim == 1) {
-            // levi_civita 0 2 1
-            if (f == lx_i + 0) {
-                fr -= x[2] * p;
-                fl -= x[2] * p2;
-                // 2 0 1
-            } else if (f == lx_i + 2) {
-                fr += x[0] * p;
-                fl += x[0] * p2;
-            }
-        } else if (dim == 2) {
-            if (f == lx_i) {
-                // levi_civita 0 1 2
-                fr += x[1] * p;
-                fl += x[1] * p2;
-                // 1 0 2
-            } else if (f == lx_i + 1) {
-                fr -= x[0] * p;
-                fl -= x[0] * p2;
-            }
-        }
-
         if (SIMD_NAMESPACE::any_of(amp_mask)) {
             const simd_t flux_tmp1 =
                 (this_ap * fl - this_am * fr +

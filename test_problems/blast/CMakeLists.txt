@@ -66,7 +66,7 @@ function(test_blast_scenario test_name test_log_file reference_filename kernel_p
   
   if (NOT ${reference_filename} STREQUAL "none" )
     add_test(NAME ${test_name}.diff
-      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "lx,ly,lz,idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "lx,ly,lz,lx_outflow,ly_outflow,lz_outflow,zx,zy,zz,idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
        "${OCTOTIGER_TESTDATA_DIR}/${reference_filename}" ${PROJECT_BINARY_DIR}/test_problems/blast/final.silo.data/0.silo)
     set_tests_properties(${test_name}.diff PROPERTIES
       FIXTURES_REQUIRED ${test_name}
