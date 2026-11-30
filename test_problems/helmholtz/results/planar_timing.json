@@ -1,0 +1,169 @@
+{
+  "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.43",
+  "cpu": "AMD Ryzen 9 3900X 12-Core Processor",
+  "affinity": [
+    3
+  ],
+  "cells": 256,
+  "runs": {
+    "classical": {
+      "final_time": 9.358718085219646e-09,
+      "samples": {
+        "IDEAL": [
+          {
+            "seconds": 0.047442085,
+            "steps": 304,
+            "usec_per_cell_step": 0.6096073833264802
+          },
+          {
+            "seconds": 0.047452254,
+            "steps": 304,
+            "usec_per_cell_step": 0.6097380499588816
+          },
+          {
+            "seconds": 0.047870379,
+            "steps": 304,
+            "usec_per_cell_step": 0.6151107498972039
+          }
+        ],
+        "HELMHOLTZ": [
+          {
+            "seconds": 0.559408892,
+            "steps": 303,
+            "usec_per_cell_step": 7.211851433580858
+          },
+          {
+            "seconds": 0.560160029,
+            "steps": 303,
+            "usec_per_cell_step": 7.221535027330858
+          },
+          {
+            "seconds": 0.561777155,
+            "steps": 303,
+            "usec_per_cell_step": 7.242382876959572
+          }
+        ]
+      },
+      "medians": {
+        "IDEAL": {
+          "steps": 304,
+          "seconds": 0.047452254,
+          "usec_per_cell_step": 0.6097380499588816
+        },
+        "HELMHOLTZ": {
+          "steps": 303,
+          "seconds": 0.560160029,
+          "usec_per_cell_step": 7.221535027330858
+        }
+      },
+      "cost_ratio": 11.843667994506577,
+      "wall_ratio": 11.80470856031412
+    },
+    "degeneracy": {
+      "final_time": 1.2918603560076722e-09,
+      "samples": {
+        "IDEAL": [
+          {
+            "seconds": 0.050953161,
+            "steps": 324,
+            "usec_per_cell_step": 0.6143079788773148
+          },
+          {
+            "seconds": 0.050662987,
+            "steps": 324,
+            "usec_per_cell_step": 0.6108095461998457
+          },
+          {
+            "seconds": 0.051132951,
+            "steps": 324,
+            "usec_per_cell_step": 0.6164755859375
+          }
+        ],
+        "HELMHOLTZ": [
+          {
+            "seconds": 0.915021703,
+            "steps": 329,
+            "usec_per_cell_step": 10.864144460011397
+          },
+          {
+            "seconds": 0.916148507,
+            "steps": 329,
+            "usec_per_cell_step": 10.877523116926291
+          },
+          {
+            "seconds": 0.912877224,
+            "steps": 329,
+            "usec_per_cell_step": 10.838682845744682
+          }
+        ]
+      },
+      "medians": {
+        "IDEAL": {
+          "steps": 324,
+          "seconds": 0.050953161,
+          "usec_per_cell_step": 0.6143079788773148
+        },
+        "HELMHOLTZ": {
+          "steps": 329,
+          "seconds": 0.915021703,
+          "usec_per_cell_step": 10.864144460011397
+        }
+      },
+      "cost_ratio": 17.685175569209246,
+      "wall_ratio": 17.958094945277292
+    },
+    "pairs": {
+      "final_time": 3.1965267251386106e-10,
+      "samples": {
+        "IDEAL": [
+          {
+            "seconds": 0.058832954,
+            "steps": 376,
+            "usec_per_cell_step": 0.6112133685172872
+          },
+          {
+            "seconds": 0.059127298,
+            "steps": 376,
+            "usec_per_cell_step": 0.6142712973736703
+          },
+          {
+            "seconds": 0.058822353,
+            "steps": 376,
+            "usec_per_cell_step": 0.6111032351230054
+          }
+        ],
+        "HELMHOLTZ": [
+          {
+            "seconds": 1.68727011,
+            "steps": 387,
+            "usec_per_cell_step": 17.030746426841088
+          },
+          {
+            "seconds": 1.69509197,
+            "steps": 387,
+            "usec_per_cell_step": 17.10969769460594
+          },
+          {
+            "seconds": 1.70499027,
+            "steps": 387,
+            "usec_per_cell_step": 17.209607860949614
+          }
+        ]
+      },
+      "medians": {
+        "IDEAL": {
+          "steps": 376,
+          "seconds": 0.058832954,
+          "usec_per_cell_step": 0.6112133685172872
+        },
+        "HELMHOLTZ": {
+          "steps": 387,
+          "seconds": 1.69509197,
+          "usec_per_cell_step": 17.10969769460594
+        }
+      },
+      "cost_ratio": 27.993003058999715,
+      "wall_ratio": 28.8119472974279
+    }
+  }
+}

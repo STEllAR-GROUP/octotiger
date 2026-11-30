@@ -121,10 +121,16 @@ class SiloReader:
             self.library.DBClose(handle)
 
     def snapshot(self, path):
+        return dict(self.iter_blocks(path))
+
+    def iter_blocks(self, path, extra_fields=()):
+        """Yield the copied mesh and cell fields for each saved leaf."""
+        names = ("sx", "sy", "sz", "egas", "tau", *extra_fields)
         handle = self.open(path)
-        blocks = {}
+        found_leaf = False
         try:
             def visit(directory):
+                nonlocal found_leaf
                 if self.library.DBSetDir(handle, directory.encode()) != 0:
                     raise RuntimeError(f"Cannot enter Silo directory: {directory}")
                 toc_pointer = self.library.DBGetToc(handle)
@@ -155,7 +161,7 @@ class SiloReader:
                     if not species:
                         raise RuntimeError(f"No species density fields in {directory}")
                     fields = {}
-                    for name in species + ["sx", "sy", "sz", "egas", "tau"]:
+                    for name in dict.fromkeys((*species, *names)):
                         if name not in variable_names:
                             raise RuntimeError(f"Missing leaf field {directory}:{name}")
                         pointer = self.library.DBGetQuadvar(handle, name.encode())
@@ -172,16 +178,16 @@ class SiloReader:
                         finally:
                             self.library.DBFreeQuadvar(pointer)
                     fields["rho"] = sum(fields[name] for name in species)
-                    blocks[directory] = {"axes": axes, "time_s": time_s, "fields": fields}
+                    found_leaf = True
+                    yield directory, {"axes": axes, "time_s": time_s, "fields": fields}
                 for name in directories:
-                    visit(directory.rstrip("/") + "/" + name)
+                    yield from visit(directory.rstrip("/") + "/" + name)
 
-            visit("/")
+            yield from visit("/")
         finally:
             self.library.DBClose(handle)
-        if not blocks:
+        if not found_leaf:
             raise RuntimeError(f"No saved leaf meshes in {path}")
-        return blocks
 
 
 def snapshot_paths(path):
