@@ -113,6 +113,11 @@ namespace fmm {
                 std::terminate();
             }
 
+            if (grid_ptr->get_root() && grid_ptr->get_leaf()) {
+                grid_ptr->compute_interactions(type);
+                return;
+            }
+
             // Try accelerator implementation
             if (device_type != interaction_device_kernel_type::OFF) {
                 if (device_type == interaction_device_kernel_type::KOKKOS_CUDA ||

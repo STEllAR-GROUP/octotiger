@@ -29,6 +29,17 @@ set(particle_check_limits
 
 # Every scenario runs in a directory of its own, so the tests can run in parallel.
 function(test_particle_gravity test_name particle_count extra_config extra_parameters extra_limits)
+  set(mesh_parameters "--max_level=3")
+  set(check_limits ${particle_check_limits} ${extra_limits})
+  set(check_pass "PARTICLE GRAVITY CHECK PASSED")
+  if("${ARGV5}" STREQUAL "ROOT_ONLY")
+    set(mesh_parameters "--min_level=0 --max_level=0")
+    # The unrefined root sums every pair directly, so only floating-point rounding is expected.
+    set(check_limits --gas_stride=1 --tol_momentum=1e-11 --tol_particle_g=1e-11
+      --tol_particle_phi=1e-11 --tol_gas_g_rms=1e-11 --tol_gas_g_max=1e-11 --tol_gas_phi_rms=1e-11)
+    math(EXPR root_cells "${OCTOTIGER_WITH_GRIDDIM} * ${OCTOTIGER_WITH_GRIDDIM} * ${OCTOTIGER_WITH_GRIDDIM}")
+    set(check_pass "(^|\n)${root_cells} leaf cells, ${particle_count} particles,.*PARTICLE GRAVITY CHECK PASSED")
+  endif()
   set(run_dir ${CMAKE_CURRENT_BINARY_DIR}/${test_name})
   file(MAKE_DIRECTORY ${run_dir})
   set(config ${run_dir}/config.ini)
@@ -40,24 +51,23 @@ function(test_particle_gravity test_name particle_count extra_config extra_param
   file(WRITE ${config} "${config_text}")
 
   add_test(NAME ${test_name}
-    COMMAND sh -c "${PROJECT_BINARY_DIR}/octotiger --config_file=${config} ${extra_parameters} > log.txt"
+    COMMAND sh -c "${PROJECT_BINARY_DIR}/octotiger --config_file=${config} ${mesh_parameters} ${extra_parameters} > log.txt"
     WORKING_DIRECTORY ${run_dir})
   set_tests_properties(${test_name} PROPERTIES
     FIXTURES_SETUP ${test_name}
     LABELS "gravity;particles")
 
   add_test(NAME ${test_name}.direct_sum
-    COMMAND particle_gravity_check final.silo --expect_particles=${particle_count} ${particle_check_limits} ${extra_limits}
+    COMMAND particle_gravity_check final.silo --expect_particles=${particle_count} ${check_limits}
     WORKING_DIRECTORY ${run_dir})
   set_tests_properties(${test_name}.direct_sum PROPERTIES
     FIXTURES_REQUIRED ${test_name}
-    PASS_REGULAR_EXPRESSION "PARTICLE GRAVITY CHECK PASSED"
+    PASS_REGULAR_EXPRESSION "${check_pass}"
     LABELS "gravity;particles")
 
-  # Restart from the checkpoint with nothing but the kernel selection and theta on the command line. The
-  # particles and the particle settings must come back from the checkpoint and reproduce the gravity.
+  # The restart must recover the particles and their settings from the checkpoint on the same mesh.
   add_test(NAME ${test_name}.restart
-    COMMAND sh -c "cp final.silo restart.silo && ${PROJECT_BINARY_DIR}/octotiger --restart_filename=restart.silo --max_level=3 --theta=0.35 --disable_diagnostics=on --stop_step=1 --monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY --monopole_device_kernel_type=OFF --multipole_device_kernel_type=OFF > restart_log.txt"
+    COMMAND sh -c "cp final.silo restart.silo && ${PROJECT_BINARY_DIR}/octotiger --restart_filename=restart.silo ${mesh_parameters} --theta=0.35 --disable_diagnostics=on --stop_step=1 --monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY --monopole_device_kernel_type=OFF --multipole_device_kernel_type=OFF > restart_log.txt"
     WORKING_DIRECTORY ${run_dir})
   set_tests_properties(${test_name}.restart PROPERTIES
     FIXTURES_REQUIRED ${test_name}
@@ -66,11 +76,11 @@ function(test_particle_gravity test_name particle_count extra_config extra_param
     LABELS "gravity;particles")
 
   add_test(NAME ${test_name}.restart.direct_sum
-    COMMAND particle_gravity_check final.silo --expect_particles=${particle_count} ${particle_check_limits} ${extra_limits}
+    COMMAND particle_gravity_check final.silo --expect_particles=${particle_count} ${check_limits}
     WORKING_DIRECTORY ${run_dir})
   set_tests_properties(${test_name}.restart.direct_sum PROPERTIES
     FIXTURES_REQUIRED "${test_name};${test_name}.restarted"
-    PASS_REGULAR_EXPRESSION "PARTICLE GRAVITY CHECK PASSED"
+    PASS_REGULAR_EXPRESSION "${check_pass}"
     LABELS "gravity;particles")
 
   add_test(NAME ${test_name}.fixture_cleanup
@@ -97,6 +107,10 @@ test_particle_gravity(test_problems.cpu.particles.gravity_monaghan_multi 8 none
 # Interactions of a particle with its own cell and with a second particle in the same cell.
 test_particle_gravity(test_problems.cpu.particles.gravity_self_interact 10 particle_pair_same_cell.ini
   "--particles_smoothing=MONAGHAN --particles_smoothing_length=0.05" "")
+
+test_particle_gravity(test_problems.cpu.particles.root_leaf_exact 8 none "" "" ROOT_ONLY)
+test_particle_gravity(test_problems.cpu.particles.root_leaf_self_interact 10 particle_pair_same_cell.ini
+  "--particles_smoothing=MONAGHAN --particles_smoothing_length=0.05" "" ROOT_ONLY)
 
 # Particles are implemented in the legacy gravity kernels only. Any other selection must be rejected at
 # startup instead of running without the particle interactions.

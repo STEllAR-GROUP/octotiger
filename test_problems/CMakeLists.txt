@@ -4,6 +4,7 @@
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 add_subdirectory(eos)
+add_subdirectory(fmm)
 add_subdirectory(particles)
 
 # Reject field differences and mismatched meshes/object inventories.
