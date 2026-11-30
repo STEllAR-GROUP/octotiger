@@ -671,13 +671,13 @@ endif()
 add_hpx_executable(
   unitiger
   DEPENDENCIES
-    Silo::silo hydrolib octolib
+    Silo::silo hydrolib octolib Boost::program_options
   SOURCES
     src/unitiger/main.cpp
   HEADERS
     ${hydro_header_files}
 )
-set_property(TARGET octotiger PROPERTY FOLDER "Octo-Tiger")
+set_property(TARGET unitiger PROPERTY FOLDER "Octo-Tiger")
 
 foreach(target octotiger unitiger)
   target_link_libraries(${target} PRIVATE octotiger_stacktrace)
@@ -713,7 +713,7 @@ if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
   else()
     set(octotiger_host_fp_contract off)
   endif()
-  foreach(target octolib hydrolib)
+  foreach(target octolib hydrolib unitiger)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math;-ffp-contract=${octotiger_host_fp_contract}>")
   endforeach()
@@ -768,7 +768,7 @@ else()
       endif()
       target_compile_options(unitiger PRIVATE
         -Wno-ignored-attributes -Wno-attributes -Wno-deprecated-declarations
-        -Wno-unused-result -ffast-math -Wno-write-strings)
+        -Wno-unused-result -Wno-write-strings)
     elseif(${CMAKE_CXX_COMPILER_ID} STREQUAL Intel)
         #set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -ipo -Wunused-result ")
         #set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-Ofast -ipo")

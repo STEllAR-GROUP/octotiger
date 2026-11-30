@@ -6,6 +6,16 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    foreach(problem kepler sod)
+        add_test(NAME "tests.unitiger.${problem}"
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unitiger.py"
+                "$<TARGET_FILE:unitiger>" "${problem}")
+        set_tests_properties("tests.unitiger.${problem}" PROPERTIES TIMEOUT 120)
+    endforeach()
+endif()
+
 # Reject field differences and mismatched meshes/object inventories.
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")
 

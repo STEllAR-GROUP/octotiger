@@ -73,14 +73,16 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 	const hydro::recon_type<NDIM>& reconstruct_cuda(hydro::state_type &U, const hydro::x_type&, safe_real);
 //#endif
 
-	timestep_t flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
+	template<class Flux>
+	timestep_t flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, Flux &F, hydro::x_type &X, safe_real omega);
 	timestep_t flux_experimental(const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
 
 	void post_process(hydro::state_type &U, const hydro::state_type &X, safe_real dx);
 
 	void boundaries(hydro::state_type &U, const hydro::x_type &X);
 
-	void advance(const hydro::state_type &U0, hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type &X, safe_real dx, safe_real dt,
+	template<class Flux>
+	void advance(const hydro::state_type &U0, hydro::state_type &U, const Flux &F, const hydro::x_type &X, safe_real dx, safe_real dt,
 			safe_real beta, safe_real omega);
 
 	void output(const hydro::state_type &U, const hydro::x_type &X, int num, safe_real);
@@ -89,13 +91,15 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 
 	void outputQ(const hydro::recon_type<NDIM> &Q, int num, std::string test_type);
 
-	void outputF(const hydro::flux_type &Fl, int num, std::string test_type);
+	template<class Flux>
+	void outputF(const Flux &Fl, int num, std::string test_type);
 
 	int compareU(const hydro::state_type &U, int num, std::string test_type);
 
 	int compareQ(const hydro::recon_type<NDIM> &Q, int num, std::string test_type);
 
-	int compareF(const hydro::flux_type &Fl, int num, std::string test_type);
+	template<class Flux>
+	int compareF(const Flux &Fl, int num, std::string test_type);
 
 	void use_smooth_recon(int field);
 

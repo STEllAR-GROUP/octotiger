@@ -13,14 +13,14 @@
 //#define FACE_ONLY_HYDRO
 
 template<int NDIM, int INX, class PHYS>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega) {
+template<class Flux>
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, Flux &F, hydro::x_type &X,	safe_real omega) {
 
 	PROFILE();
 	// input Q, X
 	// output F
 
-	timestep_t ts;
-	ts.a = 0.0;
+	timestep_t ts{};
 	// bunch of tmp containers
 	static thread_local std::vector<safe_real> UR(nf_), UL(nf_), this_flux(nf_);
 
@@ -33,10 +33,9 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 
-  int max_index = 0;
 	for (int dim = 0; dim < NDIM; dim++) {
 
-		const auto indices = geo.get_indexes(3, geo.face_pts()[dim][0]);
+		const auto &indices = geo.get_indexes(geo.H_BW, faces[dim][0]);
 
 		// zero-initialize F
 		for (int f = 0; f < nf_; f++) {
@@ -109,12 +108,11 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 			if (this_amax > ts.a) {
 				ts.a = this_amax;
 				ts.x = X[0][i];
-				ts.y = X[1][i];
-				ts.z = X[2][i];
+				ts.y = NDIM >= 2 ? X[1][i] : 0.0;
+				ts.z = NDIM >= 3 ? X[2][i] : 0.0;
 				ts.ur = UL;
 				ts.ul = UR;
 				ts.dim = dim;
-        max_index = i;
 			}
 		}
 	}

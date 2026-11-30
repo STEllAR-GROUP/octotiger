@@ -267,7 +267,9 @@ public:
 		static std::once_flag flag;
 		std::call_once(flag, []() {
 			printf( "Initializing cell_geometry %i %i %i\n", NDIM, INX, cell_geometry::H_NX);
-			verify_3d_constdefs();
+			if HOST_CONSTEXPR (NDIM == 3) {
+				verify_3d_constdefs();
+			}
 			for (int bw = 1; bw <= H_BW; bw++) {
 				for (int d = 0; d < NDIR; d++) {
 					all_indices[bw - 1][d] = find_indices(bw, cell_geometry::H_NX - bw, d);
