@@ -22,7 +22,7 @@ Use target-centered coordinates $\xi_d=(x_d-x_{0,d})/h$ on $[-1/2,1/2]^3$. Write
 
 $$
 Q_{\rm opt}(\xi)=\sum_d [a_d\xi_d+b_d(\xi_d^2-1/12)]
- +\sum_{d<e} c_{de}\xi_d\xi_e .
+ +\sum_{d\lt e} c_{de}\xi_d\xi_e .
 $$
 
 For coordinate unit vector $e_d$ and the eight sign triples $s\in\{-1,1\}^3$, the coefficients are
@@ -42,7 +42,7 @@ $$
 Compute indicators on $Q_c$ and the eight planes. For one primitive component of a candidate with coefficients $(a,b,c)$ as above, use
 
 $$
-\beta=\sum_d a_d^2+\tfrac{13}{3}\sum_d b_d^2+\tfrac76\sum_{d<e}c_{de}^2.
+\beta=\sum_d a_d^2+\tfrac{13}{3}\sum_d b_d^2+\tfrac76\sum_{d\lt e}c_{de}^2.
 $$
 
 For hydro, divide each component's indicator by the square of its positive reference scale (density, velocity, pressure, etc.) and sum to get one dimensionless $\beta_k$ per candidate. Use the same field scales across candidates. For fixed $C,L>0$, use $\epsilon=C h/L$, $\alpha_k=d_k/(\epsilon+\beta_k)^2$, and $\omega_k=\alpha_k/\sum_j\alpha_j$. Apply the same nine weights to every component and all 24 points: $Q=\sum_k\omega_k Q_k$.
@@ -71,140 +71,98 @@ For the scalar field $u=\exp(0.7x-0.4y+1.1z)$, we used exact cell averages, the 
 
 This checks scalar point reconstruction. Hydro variable conversion, positivity near shocks, and full SSPRK3 flux evolution require their own tests.
 
-## Fourth-order reconstruction alternatives
+## 33-cell CWENO4 with 2×2 Gauss–Legendre face fluxes
 
-We want one polynomial per finite-volume cell that returns 26 point states on a
-uniform Cartesian mesh: six face centers, twelve edge centers, and eight vertices.
-All 26 evaluations share the same nonlinear weights. The input is a stencil of
-cell averages. Each output is the trace from the target cell.
+We reconstruct one total-degree cubic per target cell. The input is 33 conserved cell averages. The output is 24 point states, four in the interior of each face. We compute one set of nonlinear weights per target cell and reuse it at all 24 points.
 
-| Design | Optimal polynomial | Stencil geometry | Evidence |
-|---|---|---|---|
-| Original four-by-four-by-four proposal | Tensor cubic, 64 coefficients | 64 cells centered around a vertex | Exact 1D evaluation rows below |
-| Derived 33-cell version | Total-degree cubic, 20 coefficients | Symmetric about the target cell | Exact rank and coefficient checks, smooth nonlinear convergence |
+### Stencil and primitive differences
 
-The **33-cell version** is the design we worked out for treating every direction
-equally. Both versions use the same eight trilinear fallback candidates. This
-note specifies the reconstruction independently of the Riemann solver, face-flux
-quadrature, and time integrator.
+On a uniform grid of width $h$, measure coordinates in cell widths about the target center. The stencil is $\{-1,0,1\}^3$ plus $\pm2e_x,\pm2e_y,\pm2e_z$. For each offset $r=(i,j,k)$ use the frozen primitive difference
 
-### Optimal polynomial from cell averages
+```math
+D(r)=J_0(\bar U_r-\bar U_0),\qquad
+J_0=(\partial W/\partial U)(\bar U_0).
+```
 
-Use coordinates $(x,y,z)$ in cell widths from the target-cell center, so the
-reference cell is $[-1/2,1/2]^3$. Write $U_r$ for the average at integer offset
-$r=(i,j,k)$. Use the 1D basis
+We use $D$ for every candidate coefficient and smoothness indicator, with the active EOS as in the CWENO3 section. Thus $D(0)=0$. Each cell uses its own $J_0$ when constructing its trace.
 
-$$
-B_0(t)=1,\quad B_1(t)=t,\quad B_2(t)=t^2-1/12,\quad B_3(t)=t^3-t/4.
-$$
+### Optimal cubic and octant candidates
 
-The average of $B_n$ on the cell at offset $i$ is $i^n$, taking $i^0=1$.
-For a multi-index $m=(a,b,c)$, write $B_m=B_a(x)B_b(y)B_c(z)$ and
-$r^m=i^a j^b k^c$. Then $P_{\rm opt}=\sum_m A_m B_m$ has average
-$\sum_m A_m r^m$ at offset $r$. Every candidate has $A_{000}=U_0$.
+Use $B_0(t)=1$, $B_1(t)=t$, $B_2(t)=t^2-1/12$, and $B_3(t)=t^3-t/4$. The average of $B_a$ on the cell at offset $i$ is $i^a$. For $m=(a,b,c)$ write $B_m=B_a(x)B_b(y)B_c(z)$. Fit an optimal polynomial $Q_{\rm opt}=\sum_{|m|\le3}A_m B_m$ with zero target mean. Set $A_{000}=0$ and use equal-weight constrained least squares:
 
-**64-cell tensor cubic.** Use $r\in\{-1,0,1,2\}^3$ and $0\le a,b,c\le3$.
-Match all averages exactly. The block extends two cells toward the positive
-axes and one toward the negative axes. The 1D rows below evaluate the optimal
-polynomial directly from averages on offsets $(-1,0,1,2)$ in that order.
+```math
+M_{r,m}=i^a j^b k^c,\qquad
+(A_m)_{m\ne0}=M^+(D(r))_{r\ne0}.
+```
 
-| Target coordinate | Row |
-|---|---|
-| $-1/2$ | $(3,13,-5,1)/12$ |
-| $0$ | $(-1,26,-1,0)/24$ |
-| $+1/2$ | $(-1,7,7,-1)/12$ |
+The matrix has 32 rows and 19 independent columns. Its pseudoinverse can be computed once on the reference stencil. The six distance-two cells separate the pure cubic terms from the linear terms.
 
-Take the outer product of the three coordinate rows for each desired point.
-For example, the positive $x$ face center uses the $+1/2,0,0$ rows.
+For each $s\in\{-1,+1\}^3$, fit a trilinear candidate $Q_s$ on the eight offsets $s\odot b=(s_xb_x,s_yb_y,s_zb_z)$ with $b\in\{0,1\}^3$. A trilinear's cell average equals its center value. With $f_0(t)=1-t$ and $f_1(t)=t$, the candidate is
 
-**33-cell total-degree cubic.** Use the central $3^3$ block plus the six axial
-offsets $\pm2e_x,\pm2e_y,\pm2e_z$, and keep $a+b+c\le3$. Set $A_{000}=U_0$.
-The following specifies every coefficient and is a reference implementation
-against which to check an optimized kernel. Form the constant matrix
-$M_{r,m}=r^m$ for the 32 noncentral rows and 19 nonconstant modes. Compute its
-pseudoinverse once (e.g., by QR), then apply
+```math
+Q_s(\xi)=\sum_b D(s\odot b)\prod_{d=1}^3 f_{b_d}(s_d\xi_d).
+```
 
-$$
-A_{m\ne0}=M^+\,(U_r-U_0)_{r\ne0}.
-$$
+Use $d_c=1/2$ and $d_s=1/16$. Construct the ninth candidate $Q_c=2Q_{\rm opt}-\tfrac18\sum_s Q_s$. This gives $d_cQ_c+\sum_s d_sQ_s=Q_{\rm opt}$ throughout the cell.
 
-This is equal-weight least squares with the target average imposed exactly.
-The inner cube alone gives rank 17 for the full 20-mode matrix because $i^3=i$
-at $i=-1,0,1$, and likewise for $j,k$. The axial pairs resolve those three
-degeneracies and give rank 20. The stencil and fit respect reflections and axis
-permutations. The evaluation points form $\{-1/2,0,1/2\}^3$ with the origin
-removed. Pure $B_3$ modes vanish at all these points, but contribute to the
-smoothness indicator.
+### Smoothness and blending
 
-### Octants and nonlinear weights
+For each primitive component of each candidate, including the **corrected** $Q_c$, compute $\beta=\sum_{m\ne0}w_m A_m^2$. These weights integrate the squared reference-cell derivatives through total degree three, counting each derivative multi-index once.
 
-For each sign triple $s\in\{-1,1\}^3$, take the eight cells with offsets
-$(s_x b_x,s_y b_y,s_z b_z)$ for $b\in\{0,1\}^3$. Their trilinear interpolant
-$P_s$ matches all eight averages because a trilinear's average equals its
-center value. Explicitly, set $t_d=s_d x_d$, $f_0(t)=1-t$, $f_1(t)=t$, and use
-
-$$
-P_s(x)=\sum_{b\in\{0,1\}^3}U_{(s_x b_x,s_y b_y,s_z b_z)}
-\prod_{d=1}^3 f_{b_d}(t_d).
-$$
-
-Choose linear weights $d_c=1/2$ and $d_s=1/16$. Construct the ninth candidate
-$P_c=2P_{\rm opt}-(1/8)\sum_s P_s$. Thus $\sum_k d_kP_k=P_{\rm opt}$ as a
-polynomial identity. Compute $\beta_c$ **on the corrected $P_c$**. For
-nondimensional data on cubic cells of width $h$, take $\epsilon=C h/L$ for
-fixed positive $C$ and reference length $L$. Blend coefficient by coefficient:
-
-$$
-\alpha_k=\frac{d_k}{(\epsilon+\beta_k)^2},\qquad
-\omega_k=\frac{\alpha_k}{\sum_j\alpha_j},\qquad
-P=\sum_k\omega_k P_k.
-$$
-
-**Indicator for the 33-cell design.** Sum the reference-cell integrals of
-$(\partial^\nu P_k)^2$ for $1\le |\nu|\le3$, counting each multi-index once.
-In the basis above this is diagonal, $\beta_k=\sum_{m\ne0}w_m A_{k,m}^2$.
-Include each distinct permutation of each mode.
-
-| Mode class | 100 | 200 | 110 | 300 | 210 | 111 |
+| Mode $m$ up to axis permutation | 100 | 200 | 110 | 300 | 210 | 111 |
 |---|---:|---:|---:|---:|---:|---:|
 | $w_m$ | 1 | 13/3 | 7/6 | 781/20 | 47/10 | 61/48 |
 
-The octants use only classes 100, 110, and 111. The 64-cell tensor cubic
-contains additional modes, such as $x^2y^2$. A direct extension for review is
-to sum the derivative integrals over $0\le\nu_x,\nu_y,\nu_z\le3$ excluding
-the zero multi-index. That version requires its own indicator calculation.
+Divide each component indicator by its squared reference scale and sum across components. Use the same positive scales for all candidates in a cell. With the resulting dimensionless $\beta_k$ and fixed $C,L>0$, the blend is
 
-### Hydro variables and verification
+```math
+\epsilon=C h/L,\qquad
+\alpha_k=\frac{d_k}{(\epsilon+\beta_k)^2},\qquad
+\omega_k=\frac{\alpha_k}{\sum_j\alpha_j},\qquad
+Q=\sum_k\omega_k Q_k .
+```
 
-Our proposed hydro treatment fits conserved averages. For each candidate, apply
-the target cell's frozen primitive Jacobian $J_0=(\partial W/\partial U)_0$
-to $P_k^U-\bar U_0$ when computing indicators. Scale density, velocity, and
-pressure differences by fixed positive reference values shared by the candidates,
-sum their dimensionless indicators, and use the resulting weights for all
-conserved fields. Convert the final point states to primitives with the EOS.
-In general $W(\bar U)$ differs from the primitive cell average by $O(h^2)$.
-The hydro weighting and choice of field scales still need flow tests.
+Every candidate has zero target mean. At a quadrature point $q$, recover $U_q=\bar U_0+J_0^{-1}Q(q)$ and obtain physical primitives from $W(U_q)$. In smooth regions the cubic fit has pointwise error $O(h^4)$. The weights differ from their linear values by $O(h^2)$, sufficient to retain fourth order with the second-order octant candidates.
 
-For the 33-cell design, the optimal fit reproduces total-degree cubics exactly.
-In smooth data the candidate indicators share their leading $h^2|\nabla u|^2$
-term. With $\epsilon\propto h$, their $O(h^3)$ differences give
-$\omega_k-d_k=O(h^2)$. Each candidate differs from the optimal polynomial by
-$O(h^2)$, so the nonlinear correction to it is $O(h^4)$.
+### Four fluxes per face
 
-We checked scalar reconstruction using exact averages, $s=0.7x-0.4y+1.1z$,
-$C=L=1$, and the target centered at the origin. Entries are orders of the
-maximum absolute error in each class upon refinement from $h=1/128$ to $1/256$.
+Let $g=1/(2\sqrt3)$. On an $x$ face evaluate $Q$ at $(n,r g,t g)$ for fixed $n=\pm1/2$ and independent signs $r,t=\pm1$. Cycle the axes for the other four faces. The following basis values are important for a cubic:
 
-| Field | Faces | Edges | Vertices |
-|---|---:|---:|---:|
-| $e^s$ | 3.985 | 3.982 | 3.982 |
-| $e^s-s$ (stationary at origin) | 3.922 | 3.950 | 3.963 |
+| Coordinate $v$ | $B_2(v)$ | $B_3(v)$ |
+|---|---:|---:|
+| Normal, $v=\pm1/2$ | $1/6$ | $0$ |
+| Tangential, $v=\pm g$ | $0$ | $-v/6$ |
 
-These measurements cover the 33-cell scalar reconstruction. Open review
-questions include shock and contact behavior, positivity of the reconstructed
-hydro states, and construction of same-resolution stencil averages at AMR
-interfaces. Fourth-order accuracy of a full hydro update also depends on the face-flux
-quadrature and time integrator.
+**Keep the tangential pure cubics.** For the blended coefficients $A_m$, the four $x$-face values share four quantities:
 
-Background on the polynomial correction and nonlinear blend:
-[Cravero et al., *CWENO: Uniformly accurate reconstructions for balance laws*](https://doi.org/10.1090/mcom/3273).
+```math
+\begin{aligned}
+M &= n A_{100}+A_{200}/6,\\
+Y &= g[A_{010}+n A_{110}+(A_{210}-A_{030})/6],\\
+Z &= g[A_{001}+n A_{101}+(A_{201}-A_{003})/6],\\
+H &= g^2[A_{011}+n A_{111}],\\
+Q(n,r g,t g)&=M+rY+tZ+rtH .
+\end{aligned}
+```
+
+At a shared face, use one physical normal $n_f$ and pair the two traces at identical physical points. For example, at the right $x$ face the normal coordinates are $+1/2$ for the left cell and $-1/2$ for the right cell. Perform four Riemann solves and average the **fluxes**:
+
+```math
+\overline F_f=\tfrac14\sum_{r,t=\pm1}\widehat F_{n_f}(U_{L,rt},U_{R,rt}).
+```
+
+Apply $|f|\overline F_f$ to the neighboring cells with opposite signs. Although $M$ is the exact face mean of the difference polynomial, a nonlinear hydro flux requires the four point-state pairs. On a uniform mesh this quadrature gives fourth-order accuracy for a smooth face-averaged flux. Reconstruct and recompute the fluxes at every time stage. For fourth order in space and time at fixed CFL, pair with a fourth-order integrator such as classical RK4 and discretize sources and AMR coupling to the required accuracy. SSPRK3 retains the fourth-order spatial reconstruction and gives third-order time accuracy.
+
+### Gauss-point verification
+
+We used exact cell averages of $e^s$ and $e^s-s$, with $s=0.7x-0.4y+1.1z$, target centered at the origin, and dimensionless $\epsilon=h$. The second field has a stationary point there. Each error is the maximum absolute error over the **24 face Gauss points**.
+
+| $h$ | Error for $e^s$ | Order | Error for $e^s-s$ | Order |
+|---|---:|---:|---:|---:|
+| $1/64$ | $3.0922\times10^{-8}$ | — | $6.1180\times10^{-9}$ | — |
+| $1/128$ | $1.9746\times10^{-9}$ | 3.969 | $4.0217\times10^{-10}$ | 3.927 |
+| $1/256$ | $1.2475\times10^{-10}$ | 3.985 | $2.5751\times10^{-11}$ | 3.965 |
+
+We also checked the semidiscrete flux divergence using $u=e^s$ advected at constant velocity $(1,1/2,1/4)$. We reconstructed the upwind trace for each face node, averaged the four fluxes, and differenced opposing faces. The exact cell-average divergence is $0.775\bar u$. At $h=1/32,1/64,1/128$, the absolute errors were $3.617\times10^{-7}$, $2.336\times10^{-8}$, and $1.486\times10^{-9}$, giving orders 3.952 and 3.975. These tests cover scalar reconstruction and the spatial flux operator. Full time-dependent hydro, EOS admissibility near shocks, and AMR interfaces still require verification.
+
+The original 64-cell tensor-cubic alternative, its coefficient rows, and the earlier face-center, edge-center, and vertex measurements are recorded in the [previous handoff](https://github.com/STEllAR-GROUP/octotiger/blob/db865668e02e891bb89560bf62e99eb0c5691d5c/handoff/weno4.md#fourth-order-reconstruction-alternatives). For the polynomial correction and nonlinear weights, see [Cravero et al.](https://doi.org/10.1090/mcom/3273).
