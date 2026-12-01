@@ -77,79 +77,89 @@ struct face_output {
     double& operator[](std::size_t field) const { return flux[dim][field][cell]; }
 };
 
-// Componentwise limiting can overshoot the kinetic
-// energy or break sum(rho_s) = rho. Recover an inadmissible face from its
-// own mean, which may itself rely on the dual-energy entropy tracer.
+// q holds the actual cell primitives and a final independent E - kinetic
+// entry. The ideal-gas pressure uses each cell's own dual-energy decision.
+struct cell_primitive {
+    double* q;
+    bool dual;
+};
+
 template<int D, class Physics>
-void protect_linear_trace(std::vector<double>& trace, const hydro::state_type& u, int cell) {
-    const double rho = trace[Physics::rho_i], energy = trace[Physics::egas_i];
+void read_primitive(cell_primitive& sample, const hydro::state_type& u, int cell, int dim, bool ideal) {
+    const int nf = static_cast<int>(u.size());
+    double* q = sample.q;
+    const double rho = u[Physics::rho_i][cell];
+    if (!(rho > 0.0 && std::isfinite(rho)))
+        throw std::domain_error("Unitiger minmod requires positive finite cell density");
+    q[Physics::rho_i] = rho;
     const double inv_rho = 1.0/rho;
-    double kinetic = 0.0;
+    for (int f = Physics::tau_i; f < nf; ++f) q[f] = u[f][cell]*inv_rho;
+    // Match the moving-face Riemann solver's order of kinetic-energy terms.
+    double transverse = 0.0;
     for (int d = 0; d < D; ++d) {
-        const double m = trace[Physics::sx_i+d];
-        kinetic += (0.5*m)*(m*inv_rho);
+        const int f = Physics::sx_i+d;
+        if (d != dim) transverse += (0.5*u[f][cell])*q[f];
     }
+    const int normal = Physics::sx_i+dim;
+    const double kinetic = (0.5*u[normal][cell])*q[normal] + transverse;
+    const double energy = u[Physics::egas_i][cell];
     const double internal = energy-kinetic;
-    if (!(rho > 0.0 && std::isfinite(internal) && internal > 0.0 &&
-          (internal > Physics::de_switch_1*energy || trace[Physics::tau_i] > 0.0))) {
-        for (std::size_t f = 0; f < trace.size(); ++f) trace[f] = u[f][cell];
-    }
-    double species_mass = 0.0;
-    for (std::size_t f = Physics::spc_i; f < trace.size(); ++f) species_mass += trace[f];
-    if (species_mass > 0.0 && species_mass != trace[Physics::rho_i]) {
-        const double scale = trace[Physics::rho_i]/species_mass;
-        for (std::size_t f = Physics::spc_i; f < trace.size(); ++f) trace[f] *= scale;
+    q[nf] = internal;
+    sample.dual = ideal && internal <= Physics::de_switch_1*energy;
+    if (ideal) {
+        const double thermal = sample.dual ? std::pow(u[Physics::tau_i][cell], Physics::fgamma_) : internal;
+        q[Physics::egas_i] = (Physics::fgamma_-1.0)*thermal;
+        if (!(q[Physics::egas_i] > 0.0 && std::isfinite(q[Physics::egas_i])))
+            throw std::domain_error("Unitiger minmod requires positive finite cell pressure");
+    } else {
+        // Nonideal EOSs already accept internal energy as their thermal
+        // coordinate. Their own pressure evaluation is used by the Riemann solver.
+        q[Physics::egas_i] = internal;
     }
 }
 
-// Limit momentum and energy differences in the center cell's rest frame.
-// There a pure contact is a density jump with zero momentum and energy jumps.
-// Transforming the limited differences back keeps that contact in pressure
-// and velocity equilibrium even when its advected density has steep slopes.
 template<int D, class Physics>
-void linear_trace(std::vector<double>& trace, const hydro::state_type& u, int cell,
-        int stride, double offset) {
-    static_assert(Physics::rho_i == 0 && Physics::egas_i == 1);
-    const auto increment = [offset](double backward, double forward) {
-        return offset*minmod_theta(backward, forward, 4.0/3.0);
+void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const cell_primitive& mid,
+        const cell_primitive& hi, const hydro::state_type& u, int cell, double offset, int dim, bool ideal) {
+    const int nf = static_cast<int>(u.size());
+    const auto limited = [&](int f) {
+        return mid.q[f] + offset*minmod_theta(mid.q[f]-lo.q[f], hi.q[f]-mid.q[f], 4.0/3.0);
     };
-    const auto limited_scalar = [&](int f) {
-        const auto& field = u[f];
-        return field[cell] + increment(field[cell]-field[cell-stride], field[cell+stride]-field[cell]);
-    };
-
-    const auto& rho = u[Physics::rho_i];
-    const double dr_back = rho[cell]-rho[cell-stride], dr_fwd = rho[cell+stride]-rho[cell];
-    const double face_rho = rho[cell] + increment(dr_back, dr_fwd);
-    const double dr_face = face_rho-rho[cell];
-    const double inv_rho = 1.0/rho[cell];
-    const auto& energy = u[Physics::egas_i];
-    double de_back = energy[cell]-energy[cell-stride], de_fwd = energy[cell+stride]-energy[cell];
-    double face_energy = energy[cell], speed_squared = 0.0;
-    unitiger_weno::detail::scratch<double,D> face_momentum;
-    for (int d = 0; d < D; ++d) {
-        const auto& m = u[Physics::sx_i+d];
-        const double v = m[cell]*inv_rho;
-        const double dm_back = m[cell]-m[cell-stride], dm_fwd = m[cell+stride]-m[cell];
-        const double dm_rest = increment(dm_back-v*dr_back, dm_fwd-v*dr_fwd);
-        face_momentum[d] = m[cell] + dm_rest + v*dr_face;
-        de_back -= v*dm_back;
-        de_fwd -= v*dm_fwd;
-        speed_squared += v*v;
-        face_energy += v*dm_rest;
-    }
-    const double specific_kinetic = 0.5*speed_squared;
-    face_energy += specific_kinetic*dr_face +
-        increment(de_back+specific_kinetic*dr_back, de_fwd+specific_kinetic*dr_fwd);
-
     trace.clear();
-    trace.push_back(face_rho);
-    trace.push_back(face_energy);
-    for (int f = 2; f < Physics::sx_i; ++f) trace.push_back(limited_scalar(f));
-    for (double m : face_momentum) trace.push_back(m);
-    for (int f = Physics::sx_i+D; f < static_cast<int>(u.size()); ++f)
-        trace.push_back(limited_scalar(f));
-    protect_linear_trace<D,Physics>(trace, u, cell);
+    for (int f = 0; f < nf; ++f) trace.push_back(limited(f));
+    const double rho = trace[Physics::rho_i];
+    const double thermal = trace[Physics::egas_i];
+    const double inv_rho = 1.0/rho;
+    for (int f = Physics::tau_i; f < nf; ++f) trace[f] *= rho;
+    double transverse = 0.0;
+    for (int d = 0; d < D; ++d) {
+        const double m = trace[Physics::sx_i+d];
+        if (d != dim) transverse += (0.5*m)*(m*inv_rho);
+    }
+    const double normal = trace[Physics::sx_i+dim];
+    const double kinetic = (0.5*normal)*(normal*inv_rho) + transverse;
+    const double gm1 = Physics::fgamma_-1.0;
+    const double internal = mid.dual ? limited(nf) : (ideal ? thermal/gm1 : thermal);
+    const double energy = kinetic+internal;
+    trace[Physics::egas_i] = energy;
+    if (mid.dual) {
+        // Preserve conserved gas energy through its independently limited
+        // residual. In this branch the reconstructed pressure determines tau.
+        trace[Physics::tau_i] = thermal == mid.q[Physics::egas_i] ? u[Physics::tau_i][cell] :
+            std::pow(thermal/gm1, 1.0/Physics::fgamma_);
+    }
+    // Check the branch after rounding to the conserved state the solver
+    // actually reads. A switch here would replace the reconstructed pressure.
+    if (!(rho > 0.0 && std::isfinite(energy)) ||
+        (ideal && (((energy-kinetic) <= Physics::de_switch_1*energy) != mid.dual))) {
+        for (int f = 0; f < nf; ++f) trace[f] = u[f][cell];
+    }
+    double species_mass = 0.0;
+    for (int f = Physics::spc_i; f < nf; ++f) species_mass += trace[f];
+    if (species_mass > 0.0 && species_mass != trace[Physics::rho_i]) {
+        const double scale = trace[Physics::rho_i]/species_mass;
+        for (int f = Physics::spc_i; f < nf; ++f) trace[f] *= scale;
+    }
 }
 
 template<bool linear, int D, int N, class Physics, class Flux, class Solve>
@@ -162,22 +172,20 @@ timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type&
     std::vector<double> left, right;
     left.reserve(nf);
     right.reserve(nf);
+    // Four cells span both three-cell minmod stencils at an interface.
+    // Reuse their primitive values as the interface moves along the line.
+    std::unique_ptr<double[]> storage;
+    if constexpr (linear) {
+        storage.reset(new double[4*(nf+1)]);
+#ifndef NDEBUG
+        std::fill_n(storage.get(), 4*(nf+1), std::numeric_limits<double>::signaling_NaN());
+#endif
+    }
     timestep_t timestep{};
     for (int dim = 0; dim < D; ++dim) {
         const int stride = geo.H_DN[dim];
         const auto& faces = geo.get_indexes(geo.H_BW, geo.face_pts()[dim][0]);
-        for (const int cell : faces) {
-            if constexpr (linear) {
-                linear_trace<D,Physics>(left, u, cell-stride, stride, 0.5);
-                linear_trace<D,Physics>(right, u, cell, stride, -0.5);
-            } else {
-                left.clear();
-                right.clear();
-                for (const auto& field : u) {
-                    left.push_back(field[cell-stride]);
-                    right.push_back(field[cell]);
-                }
-            }
+        const auto integrate = [&](int cell) {
             std::array<double,D> point;
             for (int d = 0; d < D; ++d) point[d] = x[d][cell];
             point[dim] -= half_dx;
@@ -188,6 +196,52 @@ timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type&
                     capture->gauss[f][2*dim].push_back(left[f]);
                     capture->gauss[f][2*dim+1].push_back(right[f]);
                 }
+            }
+        };
+        if constexpr (linear) {
+            const bool ideal = Physics::A_ == 0.0 && Physics::IPR_RC_ == 0.0;
+            std::array<cell_primitive,4> ring;
+            for (int slot = 0; slot < 4; ++slot) ring[slot].q = storage.get()+slot*(nf+1);
+            int previous = -stride-1, first = 0;
+            const auto visit = [&](int cell) {
+                if (cell != previous+stride) {
+                    first = 0;
+                    for (int j = 0; j < 3; ++j)
+                        read_primitive<D,Physics>(ring[j], u, cell+(j-2)*stride, dim, ideal);
+                }
+                auto& a = ring[first];
+                auto& b = ring[(first+1)&3];
+                auto& c = ring[(first+2)&3];
+                auto& d = ring[(first+3)&3];
+                read_primitive<D,Physics>(d, u, cell+stride, dim, ideal);
+                linear_trace<D,Physics>(left, a, b, c, u, cell-stride, 0.5, dim, ideal);
+                linear_trace<D,Physics>(right, b, c, d, u, cell, -0.5, dim, ideal);
+                integrate(cell);
+                previous = cell;
+                first = (first+1)&3;
+            };
+            if (capture) {
+                // Reference files use geometry order, including transverse rows.
+                for (int cell : faces) visit(cell);
+            } else {
+                int inner = 1;
+                for (int t = dim+1; t < D; ++t) inner *= N;
+                for (std::size_t base = 0; base < faces.size(); base += (N+1)*inner) {
+                    for (int line = 0; line < inner; ++line) {
+                        const int start = faces[base+line];
+                        for (int j = 0; j <= N; ++j) visit(start+j*stride);
+                    }
+                }
+            }
+        } else {
+            for (int cell : faces) {
+                left.clear();
+                right.clear();
+                for (const auto& field : u) {
+                    left.push_back(field[cell-stride]);
+                    right.push_back(field[cell]);
+                }
+                integrate(cell);
             }
         }
     }

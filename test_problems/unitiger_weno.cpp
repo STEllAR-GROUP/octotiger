@@ -297,7 +297,23 @@ void check_face_center_schemes() {
         double signal=0.0;
         for (int d=0; d<3; ++d) signal+=0.02*(d+1)*values[index(cell,d)];
         signal+=fraction*0.02*(axis+1)*slopes[index(cell,axis)];
-        return affine({signal,-0.25*signal,0.75*signal});
+        // All primitive fields are affine in this signal, so their minmod
+        // slopes follow the table above. The products rho*v and rho*|v|²
+        // make the corresponding conserved fields nonlinear.
+        state result;
+        const double rho=1.3+signal, pressure=1.1-0.2*signal;
+        result[phys::rho_i]=rho;
+        result[phys::egas_i]=pressure/(phys::fgamma_-1.0);
+        result[phys::tau_i]=rho*(0.9+0.04*signal);
+        result[phys::pot_i]=rho*(0.2-0.3*signal);
+        for (int d=0; d<3; ++d) {
+            const double v=0.1*(d+1)+(0.2-0.15*d)*signal;
+            result[phys::sx_i+d]=rho*v;
+            result[phys::egas_i]+=0.5*rho*v*v;
+            result[phys::lx_i+d]=rho*(0.05*d+0.1*signal);
+        }
+        for (int s=0; s<5; ++s) result[phys::spc_i+s]=rho*(0.2+0.02*(s-2)*signal);
+        return result;
     };
 
     const int nf=phys::field_count();
@@ -324,12 +340,15 @@ void check_face_center_schemes() {
     std::vector<double> ul,ur;
     ul.reserve(nf);
     ur.reserve(nf);
-    for (auto reconstruction : {scheme::weno1,scheme::weno2}) {
+    // The normal-line sweep and the optional geometry-ordered trace capture
+    // must produce the same flux at every active face.
+    for (bool save_traces : {true,false}) for (auto reconstruction : {scheme::weno1,scheme::weno2}) {
         const double half_slope=reconstruction==scheme::weno2 ? 0.5 : 0.0;
         unitiger_reconstruction::stage_capture<3> capture;
         const auto step=unitiger_reconstruction::stage_flux(reconstruction,unitiger_riemann::solver::hllc,
-            computer,u,flux,x,omega,nullptr,&capture);
-        if (capture.gauss.at(0).size()!=6) throw std::runtime_error("Expected two traces per axis");
+            computer,u,flux,x,omega,nullptr,save_traces ? &capture : nullptr);
+        if (save_traces && capture.gauss.at(0).size()!=6)
+            throw std::runtime_error("Expected two traces per axis");
         double fastest=0.0;
         for (int axis=0; axis<3; ++axis) {
             const auto& cells=geometry.get_indexes(g::H_BW,g::face_pts()[axis][0]);
@@ -346,8 +365,10 @@ void check_face_center_schemes() {
                 unitiger_riemann::face_flux<3,phys>(ul,ur,axis,center,velocity,point_flux,sl,sr);
                 fastest=std::max({fastest,-sl,sr});
                 for (int f=0; f<nf; ++f) {
-                    near("left face-center trace",capture.gauss.at(f).at(2*axis).at(face),left[f],2e-14);
-                    near("right face-center trace",capture.gauss.at(f).at(2*axis+1).at(face),right[f],2e-14);
+                    if (save_traces) {
+                        near("left face-center trace",capture.gauss.at(f).at(2*axis).at(face),left[f],2e-14);
+                        near("right face-center trace",capture.gauss.at(f).at(2*axis+1).at(face),right[f],2e-14);
+                    }
                     near("face-center ALE flux",flux[axis][f][cell],point_flux[f],2e-13);
                 }
             }
@@ -388,12 +409,12 @@ void check_minmod_admissibility() {
         unitiger_reconstruction::stage_capture<1> capture;
         unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno2,unitiger_riemann::solver::hllc,
             computer,u,flux,x,0.0,nullptr,&capture);
-        // The unconstrained v=1 cell's right trace has v=1.5 and E=0.8833...
-        // In the cold case it needs its admissible cell average.
-        if (cold) {
-            near("cold minmod momentum",capture.gauss[ph::sx_i][0].at(2),1.0,1e-14);
-            near("cold minmod energy",capture.gauss[ph::egas_i][0].at(2),0.55,1e-14);
-        }
+        // The middle cell's pressure is constant and its velocity varies
+        // linearly. Converting its right primitive trace adds kinetic energy
+        // at v=1.5, including the quadratic term the frozen Jacobian misses.
+        near("primitive-limited momentum",capture.gauss[ph::sx_i][0].at(2),1.5,1e-14);
+        near("primitive-limited energy",capture.gauss[ph::egas_i][0].at(2),
+            (cold ? 0.05 : 4.05)+0.5*1.5*1.5,1e-14);
         for (int side=0; side<2; ++side) for (int face=0; face<=n; ++face) {
             const double rho=capture.gauss[ph::rho_i][side][face];
             double sum=0.0;
@@ -405,6 +426,26 @@ void check_minmod_admissibility() {
             near("minmod species closure",sum,rho,2e-14);
         }
     }
+    // At v=128 the left cell resolves its thermal energy; the middle and
+    // right cells use the entropy tracer for pressure. Their actual thermal
+    // energies and their pressure-equivalent energies have different slopes.
+    constexpr double resolved[]{16.0,0.3,0.75}, entropy_energy[]{1.0,10.0,4.0};
+    constexpr double fast_velocity=128.0, kinetic=0.5*fast_velocity*fast_velocity;
+    for (int i=0; i<g::H_N3; ++i) {
+        const int j=std::clamp(i-g::H_BW,0,2);
+        u[ph::sx_i][i]=fast_velocity;
+        u[ph::egas_i][i]=kinetic+resolved[j];
+        u[ph::tau_i][i]=std::pow(entropy_energy[j],1.0/ph::fgamma_);
+    }
+    unitiger_reconstruction::stage_capture<1> mixed;
+    unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno2,unitiger_riemann::solver::hllc,
+        computer,u,flux,x,0.0,nullptr,&mixed);
+    // Pressure/(gamma-1) follows 16,10,4. In contrast, E-K has a local
+    // minimum at 0.3 and its slope vanishes in the middle cell.
+    near("dual pressure from mixed stencil",mixed.gauss[ph::tau_i][0].at(2),
+        std::pow(7.0,1.0/ph::fgamma_),2e-13);
+    near("independent dual-energy trace",mixed.gauss[ph::egas_i][0].at(2),kinetic+0.3,1e-12);
+
 }
 
 } // namespace
