@@ -58,7 +58,36 @@ struct cubic_layout {
         }
     };
     static constexpr mapping map{};
+    // The squared derivative norm has a fixed, diagonal metric on our
+    // reference cube, including the repeated lower-dimensional octant modes.
+    static constexpr auto metric = []() {
+        std::array<double,columns> result{};
+        for (int k = 0; k < modes; ++k) result[k] = indicator(k);
+        for (int r = 1; r < cube; ++r) result[modes+r-1] = indicator(map.cube_mode[r]);
+        return result;
+    }();
 };
+
+// A cube axis has compile-time stride 1, 3 or 9. Keeping it constant lets
+// the compiler pack the independent difference pairs without alias checks.
+template<int D, class F>
+inline void cubic_axes(F&& visit) {
+    visit(std::integral_constant<int,0>{});
+    if constexpr (D > 1) visit(std::integral_constant<int,1>{});
+    if constexpr (D > 2) visit(std::integral_constant<int,2>{});
+}
+
+template<int D, class Pair>
+inline void transform_cube(scratch<double,cubic_layout<D>::cube>& a, Pair pair) {
+    using L = cubic_layout<D>;
+    cubic_axes<D>([&](auto axis_index) {
+        constexpr int axis = decltype(axis_index)::value;
+        constexpr int step = L::digit(axis);
+        for (int base = 0; base < L::cube; base += 3*step)
+            for (int i = base; i < base+step; ++i)
+                pair(a[i], a[i+step], a[i+2*step]);
+    });
+}
 
 // Fit the 3^D cube plus the 2D outer axial cells. The pseudoinverse splits
 // into parity blocks on this reflection-symmetric stencil. Applying those
@@ -72,37 +101,28 @@ void cubic_candidates(const Field& field, int center, double mean,
     a[0] = 0.0;
     for (int r = 1; r < L::cube; ++r) a[r] = field[cells[r]] - mean;
     // Tensor products of one-sided differences are the octant coefficients.
-    for (int axis = 0; axis < D; ++axis) {
-        const int step = L::digit(axis);
-        for (int base = 0; base < L::cube; base += 3*step) {
-            for (int i = base; i < base+step; ++i) {
-                a[i+step] = a[i] - a[i+step];
-                a[i+2*step] -= a[i];
-            }
-        }
-    }
+    transform_cube<D>(a, [](double base, double& lo, double& hi) {
+        lo = base-lo;
+        hi -= base;
+    });
     for (int r = 1; r < L::cube; ++r) q[L::modes+r-1] = a[r];
 
     // Convert to the tensor interpolant on the inner cube. Digits are now
     // monomial powers 0,1,2 of the integer cell offsets.
-    for (int axis = 0; axis < D; ++axis) {
-        const int step = L::digit(axis);
-        for (int base = 0; base < L::cube; base += 3*step) {
-            for (int i = base; i < base+step; ++i) {
-                const double lo = a[i+step], hi = a[i+2*step];
-                a[i+step] = 0.5*(hi+lo);
-                a[i+2*step] = 0.5*(hi-lo);
-            }
-        }
-    }
+    transform_cube<D>(a, [](double, double& lo, double& hi) {
+        const double odd = 0.5*(hi+lo);
+        hi = 0.5*(hi-lo);
+        lo = odd;
+    });
 
     // Each expression below forms the corrected central coefficient, i.e.
     // twice the optimal coefficient minus the mean of all octant coefficients.
     constexpr double second_moment = 2.0/3.0; // mean of {-1,0,+1} squared
     constexpr int inner_norm = 2*L::cube/3;
     double rhs_sum = 0.0;
-    for (int i = 0; i < D; ++i) {
-        const int p = L::digit(i);
+    cubic_axes<D>([&](auto i_index) {
+        constexpr int i = decltype(i_index)::value;
+        constexpr int p = L::digit(i);
         const double lo = field[center-2*stride[i]] - mean, hi = field[center+2*stride[i]] - mean;
         double intercept = a[p], even_mean = a[2*p];
         if constexpr (D == 3) {
@@ -110,18 +130,21 @@ void cubic_candidates(const Field& field, int center, double mean,
             intercept -= second_moment*second_moment*a[p+transverse_twos];
             even_mean += second_moment*second_moment*(a[transverse_twos]+a[L::cube-1]);
         }
-        for (int j = 0; j < D; ++j) if (i != j) {
-            const int t = L::digit(j);
-            even_mean += second_moment*(a[2*t]+a[2*(p+t)]);
-            double mixed_cubic = a[p+2*t];
-            if constexpr (D == 3) mixed_cubic += second_moment*a[L::cube-1-p];
-            q[L::square_linear(j,i)] = 2.0*mixed_cubic;
-            if (i < j) {
-                double mixed_quadratic = a[p+t];
-                if constexpr (D == 3) mixed_quadratic += 2.0*second_moment*a[L::cube-1-p-t];
-                q[L::pair(i,j)] = mixed_quadratic;
+        cubic_axes<D>([&](auto j_index) {
+            constexpr int j = decltype(j_index)::value;
+            if constexpr (i != j) {
+                constexpr int t = L::digit(j);
+                even_mean += second_moment*(a[2*t]+a[2*(p+t)]);
+                double mixed_cubic = a[p+2*t];
+                if constexpr (D == 3) mixed_cubic += second_moment*a[L::cube-1-p];
+                q[L::square_linear(j,i)] = 2.0*mixed_cubic;
+                if constexpr (i < j) {
+                    double mixed_quadratic = a[p+t];
+                    if constexpr (D == 3) mixed_quadratic += 2.0*second_moment*a[L::cube-1-p-t];
+                    q[L::pair(i,j)] = mixed_quadratic;
+                }
             }
-        }
+        });
         // The inner fit measures linear + pure cubic. The antisymmetric
         // outer axial pair measures linear + four times pure cubic.
         const double cubic = (0.25*(hi-lo)-intercept)/3.0;
@@ -129,7 +152,7 @@ void cubic_candidates(const Field& field, int center, double mean,
         q[i] = 2.0*(intercept-cubic)-a[p];
         q[D+i] = inner_norm*even_mean + 4.0*(lo+hi);
         rhs_sum += q[D+i];
-    }
+    });
     // The even normal matrix has constant diagonal and off-diagonal.
     constexpr double diag = inner_norm + 32;
     constexpr double off = D == 1 ? 0 : D == 2 ? 4 : 12;
@@ -141,32 +164,35 @@ void cubic_candidates(const Field& field, int center, double mean,
 template<int D, class Row, class Emit>
 void cubic_face_differences(const Row& q, Emit emit) {
     using L = cubic_layout<D>;
-    for (int axis = 0; axis < D; ++axis) for (int side = 0; side < 2; ++side) {
-        const double n = side ? 0.5 : -0.5;
-        const double base = n*q[axis] + q[D+axis]/6.0;
-        if constexpr (D == 1) {
-            emit(axis,side,0,base);
-        } else {
-            const auto transverse = [&](int t) {
-                return gauss_offset*(q[t] + n*q[L::pair(axis,t)] +
-                    (q[L::square_linear(axis,t)]-q[2*D+t])/6.0);
-            };
-            const int t = axis == 0 ? 1 : 0;
-            const double y = transverse(t);
-            if constexpr (D == 2) {
-                emit(axis,side,0,base-y);
-                emit(axis,side,1,base+y);
+    cubic_axes<D>([&](auto axis_index) {
+        constexpr int axis = decltype(axis_index)::value;
+        for (int side = 0; side < 2; ++side) {
+            const double n = side ? 0.5 : -0.5;
+            const double base = n*q[axis] + q[D+axis]/6.0;
+            if constexpr (D == 1) {
+                emit(axis,side,0,base);
             } else {
-                const int v = 3-axis-t;
-                const double z = transverse(v);
-                const double cross = (q[L::pair(t,v)]+n*q[L::modes-1])/12.0;
-                emit(axis,side,0,(base-z)-(y-cross));
-                emit(axis,side,1,(base-z)+(y-cross));
-                emit(axis,side,2,(base+z)-(y+cross));
-                emit(axis,side,3,(base+z)+(y+cross));
+                const auto transverse = [&](int t) {
+                    return gauss_offset*(q[t] + n*q[L::pair(axis,t)] +
+                        (q[L::square_linear(axis,t)]-q[2*D+t])/6.0);
+                };
+                const int t = axis == 0 ? 1 : 0;
+                const double y = transverse(t);
+                if constexpr (D == 2) {
+                    emit(axis,side,0,base-y);
+                    emit(axis,side,1,base+y);
+                } else {
+                    const int v = 3-axis-t;
+                    const double z = transverse(v);
+                    const double cross = (q[L::pair(t,v)]+n*q[L::modes-1])/12.0;
+                    emit(axis,side,0,(base-z)-(y-cross));
+                    emit(axis,side,1,(base-z)+(y-cross));
+                    emit(axis,side,2,(base+z)-(y+cross));
+                    emit(axis,side,3,(base+z)+(y+cross));
+                }
             }
         }
-    }
+    });
 }
 
 } // namespace detail
@@ -189,13 +215,14 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
 
     detail::scratch<int,L::cube> cells;
     cells[0] = center;
-    for (int axis = 0; axis < D; ++axis) {
-        const int step = L::digit(axis);
+    detail::cubic_axes<D>([&](auto axis_index) {
+        constexpr int axis = decltype(axis_index)::value;
+        constexpr int step = L::digit(axis);
         for (int i = 0; i < step; ++i) {
             cells[i+step] = cells[i]-stride[axis];
             cells[i+2*step] = cells[i]+stride[axis];
         }
-    }
+    });
     detail::scratch<double,max_fields> mean;
     detail::scratch<std::array<double,L::columns>,max_fields> q;
     for (int f = 0; f < nf; ++f) {
@@ -212,10 +239,9 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
             norm[k] += value*value;
         }
     });
+    for (int k = 0; k < L::columns; ++k) norm[k] *= L::metric[k];
     double central = h;
-    for (int k = 0; k < L::modes; ++k) central += L::indicator(k)*norm[k];
-    for (int r = 1; r < L::cube; ++r)
-        norm[L::modes+r-1] *= L::indicator(L::map.cube_mode[r]);
+    for (int k = 0; k < L::modes; ++k) central += norm[k];
     double smallest = central;
     detail::scratch<double,L::octants> weights;
     for (int s = 0; s < L::octants; ++s) {
@@ -249,8 +275,13 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
     for (int f = 0; f < nf; ++f) {
         auto& row = q[f];
         for (int k = 0; k < L::modes; ++k) row[k] *= wc*inv_total;
-        for (int r = 1; r < L::cube; ++r)
-            row[L::map.cube_mode[r]] += octant_weight[r]*row[L::modes+r-1];
+        // Multiply the independent signed octant coefficients contiguously.
+        // Only the subsequent sums share a destination mode.
+        for (int r = 1; r < L::cube; ++r) row[L::modes+r-1] *= octant_weight[r];
+#if defined(__GNUC__)
+#pragma GCC unroll 27
+#endif
+        for (int r = 1; r < L::cube; ++r) row[L::map.cube_mode[r]] += row[L::modes+r-1];
         detail::cubic_face_differences<D>(row, [&](int axis, int side, int point, double value) {
             row[L::modes+(2*axis+side)*points+point] = value;
         });

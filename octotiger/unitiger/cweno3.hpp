@@ -194,6 +194,41 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
     // identities (including species closure). Start with the linear density
     // and tracer constraints; then check the concave internal energy.
     double theta = 1.0;
+    // The bitwise reductions test independent Gauss nodes in parallel. Only
+    // a rejected polynomial needs the sequential common-theta limiter.
+    if constexpr (D == 3) {
+        int rejected = 0;
+        for (int p = 0; p < nodes; ++p) {
+            const double r = rho+difference(p,Phys::rho_i), t = tau+difference(p,Phys::tau_i);
+            rejected |= !(r > 0.0) | (tau > 0.0 ? !(t > 0.0) : !(t >= 0.0));
+        }
+        for (int f = Phys::spc_i; f < nf; ++f) {
+            for (int p = 0; p < nodes; ++p) rejected |= !(mean[f]+difference(p,f) >= 0.0);
+        }
+        // Check linear bounds first so a nonpositive density never reaches
+        // the kinetic-energy division in an unlimited trial state.
+        if (rejected == 0) {
+            for (int p = 0; p < nodes; ++p) {
+                const double point_rho = rho+difference(p,Phys::rho_i);
+                const double e = energy+difference(p,Phys::egas_i);
+                double kinetic = 0.0;
+                for (int d = 0; d < D; ++d) {
+                    const double m = mean[Phys::sx_i+d]+difference(p,Phys::sx_i+d);
+                    kinetic += (0.5*m)*(m/point_rho);
+                }
+                const double ei = e-kinetic;
+                rejected |= !std::isfinite(ei) | !((ei > 0.0) | (internal <= 0.0))
+                          | !((ei > Phys::de_switch_1*e) | (tau+difference(p,Phys::tau_i) > 0.0));
+            }
+        }
+        if (rejected == 0) {
+            for (int face = 0; face < 2*D; ++face)
+                for (int f = 0; f < nf; ++f)
+                    for (int p = 0; p < points; ++p)
+                        store(face/2, face%2, p, f, mean[f]+difference(face*points+p,f));
+            return;
+        }
+    }
     for (int point = 0; point < nodes; ++point) {
         const auto du = [&](int f) { return difference(point,f); };
         const auto constrain = [&](int f, bool positive) {
@@ -222,9 +257,10 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
             theta *= 0.5;
         }
     }
-    for (int point = 0; point < nodes; ++point) {
+    for (int face = 0; face < 2*D; ++face) {
         for (int f = 0; f < nf; ++f) {
-            store(point/(2*points), (point/points)%2, point%points, f, mean[f]+theta*difference(point,f));
+            for (int p = 0; p < points; ++p)
+                store(face/2, face%2, p, f, mean[f]+theta*difference(face*points+p,f));
         }
     }
 }
@@ -261,7 +297,10 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
     }
 
     detail::scratch<double,max_fields> mean;
-    detail::scratch<detail::polynomial<D>,max_fields> q;
+    // Face differences replace the polynomial coefficients after weighting.
+    // Each field's four Gauss values then occupy consecutive doubles.
+    static_assert(nodes >= nc);
+    detail::scratch<std::array<double,nodes>,max_fields> q;
     for (int f = 0; f < nf; ++f) {
         const auto& field = u[f];
         mean[f] = field[center];
@@ -308,15 +347,16 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
     };
     const double internal = detail::for_scaled_components<D,Phys>(mean, q, nf, add_indicator);
     const auto weights = detail::combine_indicators<D>(central_beta, axial_beta, h);
-    detail::scratch<std::array<double,max_fields>,nodes> delta;
     for (int f = 0; f < nf; ++f) {
-        detail::face_differences<D>(q[f], weights, [&](int axis,int side,int point,double v) {
-            delta[(2*axis+side)*points+point][f] = v;
+        detail::scratch<double,nc> modes;
+        std::copy_n(q[f].begin(), nc, modes.begin());
+        detail::face_differences<D>(modes, weights, [&](int axis,int side,int point,double v) {
+            q[f][(2*axis+side)*points+point] = v;
         });
     }
 
     detail::store_admissible_points<D,Phys>(mean,
-        [&](int point, int f) { return delta[point][f]; }, nf, internal, store);
+        [&](int point, int f) { return q[f][point]; }, nf, internal, store);
 }
 
 } // namespace unitiger_weno

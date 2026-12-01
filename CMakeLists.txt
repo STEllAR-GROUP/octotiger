@@ -668,9 +668,9 @@ if(OCTOTIGER_WITH_KOKKOS)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_KOKKOS)
 endif()
 
-# Compile only the four-point face kernel for the configured host ISA. Its
-# scalar-array interface also lets tests exercise the same object as Unitiger.
-add_library(unitiger_face_flux OBJECT src/unitiger/riemann_hllc_simd.cpp)
+# The packed reconstruction and Riemann kernels use the configured host ISA.
+# Scalar buffers keep their interfaces independent of the native SIMD width.
+add_library(unitiger_face_flux OBJECT src/unitiger/riemann_hllc_simd.cpp src/unitiger/cweno_face4.cpp)
 target_link_libraries(unitiger_face_flux PRIVATE hydrolib)
 if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
   separate_arguments(unitiger_face_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")

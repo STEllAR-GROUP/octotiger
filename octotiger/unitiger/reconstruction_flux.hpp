@@ -3,6 +3,7 @@
 
 #include "octotiger/unitiger/cweno3.hpp"
 #include "octotiger/unitiger/cweno4.hpp"
+#include "octotiger/unitiger/cweno_face4.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_flux.hpp"
@@ -126,8 +127,18 @@ void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const ce
     const auto limited = [&](int f) {
         return mid.q[f] + offset*minmod_theta(mid.q[f]-lo.q[f], hi.q[f]-mid.q[f], 4.0/3.0);
     };
-    trace.clear();
-    for (int f = 0; f < nf; ++f) trace.push_back(limited(f));
+    if (trace.empty()) {
+        for (int f = 0; f < nf; ++f) trace.push_back(limited(f));
+    } else {
+        // The donor samples and the output trace occupy separate storage.
+        double* values = trace.data();
+#if defined(__clang__)
+#pragma clang loop vectorize(assume_safety)
+#elif defined(__GNUC__)
+#pragma GCC ivdep
+#endif
+        for (int f = 0; f < nf; ++f) values[f] = limited(f);
+    }
     const double rho = trace[Physics::rho_i];
     const double thermal = trace[Physics::egas_i];
     const double inv_rho = 1.0/rho;
@@ -236,11 +247,16 @@ timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type&
             }
         } else {
             for (int cell : faces) {
-                left.clear();
-                right.clear();
-                for (const auto& field : u) {
-                    left.push_back(field[cell-stride]);
-                    right.push_back(field[cell]);
+                if (left.empty()) {
+                    for (const auto& field : u) {
+                        left.push_back(field[cell-stride]);
+                        right.push_back(field[cell]);
+                    }
+                } else {
+                    for (int f = 0; f < nf; ++f) {
+                        left[f] = u[f][cell-stride];
+                        right[f] = u[f][cell];
+                    }
                 }
                 integrate(cell);
             }
@@ -350,10 +366,13 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
                 const int ghost_normal = ghost(i) ? 0 : ghost(j) ? 1 : ghost(k) ? 2 : -1;
                 int cell = 0;
                 for (int d = 0; d < D; ++d) cell += (position[d]+geo::H_BW)*strides[d];
-                if (reconstruction == scheme::weno4)
+                if constexpr (face4) {
+                    reconstruct_face4(reconstruction, u, cell, strides, dx, cell_traces);
+                } else if (reconstruction == scheme::weno4) {
                     unitiger_weno::reconstruct_cell4<D,Physics>(u, cell, strides, dx, store_cell);
-                else
+                } else {
                     unitiger_weno::reconstruct_cell<D,Physics>(u, cell, strides, dx, store_cell);
+                }
 
                 for (int dim = 0; dim < D; ++dim) {
                     if (ghost_normal >= 0 && dim != ghost_normal) continue;

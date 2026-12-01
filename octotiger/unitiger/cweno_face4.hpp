@@ -1,0 +1,16 @@
+// Distributed under the Boost Software License, Version 1.0.
+#pragma once
+
+#include "octotiger/unitiger/reconstruction_scheme.hpp"
+
+#include <array>
+#include <vector>
+
+namespace unitiger_reconstruction {
+
+// Four consecutive Gauss values per field on each of the six faces. Only
+// ordinary scalar containers cross the configured-ISA kernel boundary.
+void reconstruct_face4(scheme reconstruction, const std::vector<std::vector<double>>& u,
+        int cell, const std::array<int,3>& strides, double dx, double* traces);
+
+} // namespace unitiger_reconstruction
