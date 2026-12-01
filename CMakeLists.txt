@@ -195,6 +195,7 @@ set(source_files
     src/grid_amr.cpp
     src/grid.cpp
     src/grid_fmm.cpp
+    src/amr_gravity.cpp
     src/grid_output.cpp
     src/grid_scf.cpp
     src/lane_emden.cpp
@@ -271,6 +272,8 @@ set(header_files
     octotiger/grid_flattened_indices.hpp
     octotiger/grid_fmm.hpp
     octotiger/grid_scf.hpp
+    octotiger/fmm_field.hpp
+    octotiger/stf_multipole.hpp
     octotiger/interaction_types.hpp
     octotiger/lane_emden.hpp
     octotiger/node_client.hpp
@@ -291,6 +294,17 @@ set(header_files
     octotiger/struct_eos.hpp
     octotiger/taylor.hpp
     octotiger/util.hpp
+    octotiger/common_kernel/fmm_results.hpp
+    octotiger/common_kernel/multipole_input.hpp
+    octotiger/common_kernel/amr_gravity.hpp
+    octotiger/common_kernel/amr_gravity_device.hpp
+    octotiger/common_kernel/quartic_terms.hpp
+    octotiger/common_kernel/quartic_kernel.hpp
+    octotiger/common_kernel/quartic_dispatch.hpp
+    octotiger/monopole_interactions/kernel/quartic_dispatch_impl.hpp
+    octotiger/monopole_interactions/kernel/gravity_device_runtime.hpp
+    octotiger/common_kernel/amr_gravity_dispatch.hpp
+    octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp
     octotiger/common_kernel/helper.hpp
     octotiger/common_kernel/interaction_constants.hpp
     octotiger/common_kernel/interactions_iterators.hpp
@@ -512,23 +526,23 @@ if(OCTOTIGER_WITH_CUDA)
       endif()
 
     else()
-      # Using different branches for the fp_contract setting as just setting the flags within the strings below did not work.
-      # Just setting the fp_contract options as a string did not get picked up by CMAKE once the option changes, resulting in it reusing the cached object files instead of rebuilding it (until one manually deletes the cache..)
+      # Without Kokkos the dispatchers only schedule work on host executors.
+      # Compile CUDA kernels with NVCC and keep HPX dispatch in the C++ compiler.
       if (OCTOTIGER_WITH_FAST_FP_CONTRACT)
-        set_source_files_properties(${cu_source_files} ${hydro_cu_source_files} src/unitiger/hydro_impl/hydro_kernel_interface.cpp src/multipole_interactions/multipole_kernel_interface.cpp src/monopole_interactions/monopole_kernel_interface.cpp PROPERTIES LANGUAGE CUDA)
-        set_source_files_properties(${source_files} ${header_files} PROPERTIES COMPILE_FLAGS " -expt-relaxed-constexpr")
-        set_source_files_properties(${hydro_cu_source_files} ${cu_source_files} PROPERTIES COMPILE_FLAGS "--ftz=true --prec-div=false --prec-sqrt=false --fmad=true --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=fast")
-        set_source_files_properties(src/unitiger/hydro_impl/hydro_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=true --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=fast")
-        set_source_files_properties(src/multipole_interactions/multipole_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=true --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=fast")
-        set_source_files_properties(src/monopole_interactions/monopole_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=true --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=fast")
+        set(native_fmad true)
+        set(native_fp_contract fast)
       else()
-        set_source_files_properties(${cu_source_files} ${hydro_cu_source_files} src/unitiger/hydro_impl/hydro_kernel_interface.cpp src/multipole_interactions/multipole_kernel_interface.cpp src/monopole_interactions/monopole_kernel_interface.cpp PROPERTIES LANGUAGE CUDA)
-        set_source_files_properties(${source_files} ${header_files} PROPERTIES COMPILE_FLAGS " -expt-relaxed-constexpr")
-        set_source_files_properties(${hydro_cu_source_files} ${cu_source_files} PROPERTIES COMPILE_FLAGS "--ftz=true --prec-div=false --prec-sqrt=false --fmad=false --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=off")
-        set_source_files_properties(src/unitiger/hydro_impl/hydro_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=false --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=off")
-        set_source_files_properties(src/multipole_interactions/multipole_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=false --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=off")
-        set_source_files_properties(src/monopole_interactions/monopole_kernel_interface.cpp PROPERTIES COMPILE_FLAGS " --ftz=true --prec-div=false --prec-sqrt=false --fmad=false --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=off")
+        set(native_fmad false)
+        set(native_fp_contract off)
       endif()
+      set_source_files_properties(${cu_source_files} ${hydro_cu_source_files}
+        PROPERTIES LANGUAGE CUDA
+        COMPILE_FLAGS "--ftz=true --prec-div=false --prec-sqrt=false --fmad=${native_fmad} --expt-extended-lambda -expt-relaxed-constexpr -Xptxas=-v -Xcompiler=${OCTOTIGER_ARCH_FLAG},-ffp-contract=${native_fp_contract}")
+      set_source_files_properties(
+        src/unitiger/hydro_impl/hydro_kernel_interface.cpp
+        src/multipole_interactions/multipole_kernel_interface.cpp
+        src/monopole_interactions/monopole_kernel_interface.cpp
+        PROPERTIES COMPILE_FLAGS "${OCTOTIGER_ARCH_FLAG} -ffp-contract=${native_fp_contract}")
     endif()
   endif()
 else()
@@ -573,6 +587,7 @@ if(OCTOTIGER_WITH_KOKKOS)
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
     src/grid_fmm.cpp
+    src/amr_gravity.cpp
     src/grid_output.cpp
     src/grid_scf.cpp 
     src/node_client.cpp

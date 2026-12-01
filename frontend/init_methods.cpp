@@ -15,6 +15,7 @@
 #if defined(OCTOTIGER_HAVE_KOKKOS) && defined(KOKKOS_ENABLE_SYCL)
 #include <sycl_buffer_util.hpp>
 #endif
+#include "octotiger/common_kernel/amr_gravity_dispatch.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/monopole_interactions/legacy/monopole_interaction_interface.hpp"
 #include "octotiger/monopole_interactions/legacy/p2m_interaction_interface.hpp"
@@ -77,6 +78,7 @@
 #endif
 
 void cleanup_puddle_on_this_locality(void) {
+	octotiger::fmm::amr_gravity::clear_device_plans();
 	// Shutdown stream manager
 	if (opts().executors_per_gpu > 0) {
 #if defined(OCTOTIGER_HAVE_CUDA)

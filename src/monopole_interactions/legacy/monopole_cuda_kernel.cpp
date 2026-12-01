@@ -1,6 +1,7 @@
 #if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP)
 #include "octotiger/monopole_interactions/legacy/monopole_cuda_kernel.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
+#include "octotiger/common_kernel/quartic_kernel.hpp"
 #include "octotiger/cuda_util/cuda_scheduler.hpp"
 #include "octotiger/monopole_interactions/kernel/monopole_kernel_templates.hpp"
 
@@ -11,20 +12,83 @@
 
 namespace octotiger {
 namespace fmm {
+    namespace quartic {
+        template<int Degree, bool Point, bool Correct>
+        __global__ void higher_order_kernel(const contact* blocks, unsigned count, const double* sources, double* output) {
+            unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < G_N3) evaluate<Degree,Point,Correct>(i,blocks,count,sources,output);
+        }
+        template<int Degree, bool Point, bool Correct>
+        static auto enqueue(const contact* blocks, unsigned count, const double* sources, double* output,
+#ifdef OCTOTIGER_HAVE_HIP
+                hipStream_t stream) {
+            hipLaunchKernelGGL((higher_order_kernel<Degree,Point,Correct>), dim3((G_N3+63)/64), dim3(64), 0, stream,
+                blocks,count,sources,output);
+            return hipGetLastError();
+#else
+                cudaStream_t stream) {
+            higher_order_kernel<Degree,Point,Correct><<<(G_N3+63)/64,64,0,stream>>>(blocks,count,sources,output);
+            return cudaGetLastError();
+#endif
+        }
+        template<int Degree>
+        static auto select_launch(bool point, bool correct) {
+            return point ? (correct ? enqueue<Degree,true,true> : enqueue<Degree,true,false>)
+                         : (correct ? enqueue<Degree,false,true> : enqueue<Degree,false,false>);
+        }
+        void launch_native(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& stream,
+                int degree, bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* out) {
+            auto launch = degree == 5 ? select_launch<5>(point,correct) : select_launch<4>(point,correct);
+            hpx::apply(stream.interface, launch, blocks,count,sources,out);
+        }
+    }
+    namespace amr_gravity {
+        __global__ void boundary_kernel(const device_boundary* boundaries, const double* weights,
+            const double* masses, double inv_leaf_dx, double* output) {
+            evaluate_target(boundaries[blockIdx.y], blockIdx.x * blockDim.x + threadIdx.x,
+                weights, masses, inv_leaf_dx, output);
+        }
+
+#ifdef OCTOTIGER_HAVE_HIP
+        static hipError_t launch_hip(dim3 blocks, unsigned threads, const device_boundary* boundaries,
+            const double* weights, const double* masses, double inv_leaf_dx, double* output,
+            hipStream_t stream) {
+            hipLaunchKernelGGL(boundary_kernel, blocks, dim3(threads), 0, stream,
+                boundaries, weights, masses, inv_leaf_dx, output);
+            return hipGetLastError();
+        }
+#endif
+        void launch_native_boundaries(
+            stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
+            unsigned contacts, unsigned max_targets, const device_boundary* boundaries,
+            const double* weights, const double* masses, double inv_leaf_dx, double* output) {
+            constexpr unsigned threads = 64;
+            const dim3 blocks((max_targets + threads - 1) / threads, contacts);
+#ifdef OCTOTIGER_HAVE_HIP
+            hpx::apply(executor.interface, launch_hip, blocks, threads, boundaries, weights,
+                masses, inv_leaf_dx, output);
+#else
+            void* args[] = {&boundaries, &weights, &masses, &inv_leaf_dx, &output};
+            auto launch_function = cudaLaunchKernel<decltype(boundary_kernel)>;
+            hpx::apply(executor.interface, launch_function,
+                boundary_kernel, blocks, dim3(threads), static_cast<void**>(args), 0);
+#endif
+        }
+    }
     namespace monopole_interactions {
         // This disables the constant memory optimization when the stencil gets too large
         // Note: This renders the CUDA versions non-functional -- however there is a mechanism
         // in place which throws an error if a user tries to use the CUDA kernel in this configuration
         constexpr size_t constant_stencil_size = (FULL_STENCIL_SIZE > 1331) ? 1 : FULL_STENCIL_SIZE;
         // __constant__ octotiger::fmm::multiindex<> device_stencil_const[P2P_PADDED_STENCIL_SIZE];
-        __device__ __constant__ bool device_stencil_masks[constant_stencil_size];
+        __device__ __constant__ std::uint8_t device_stencil_masks[constant_stencil_size];
         __device__ __constant__ double device_four_constants[constant_stencil_size * 4];
 
-        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<bool[]> stencil_masks,
+        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<std::uint8_t[]> stencil_masks,
             std::unique_ptr<double[]> four_constants_tmp) {
             cudaSetDevice(gpu_id);
             cudaMemcpyToSymbol(monopole_interactions::device_stencil_masks, stencil_masks.get(),
-                full_stencil_size / sizeof(double) * sizeof(bool));
+                full_stencil_size / sizeof(double) * sizeof(std::uint8_t));
             cudaMemcpyToSymbol(monopole_interactions::device_four_constants,
                 four_constants_tmp.get(), full_stencil_size * 4);
         }
@@ -60,7 +124,7 @@ namespace fmm {
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
             // Calculate required constants
-            const double theta_rec_squared = sqr(1.0 / theta);
+            const double theta_rec_squared = multipole_interactions::sqr(1.0 / theta);
             const double d_components[2] = {1.0 / dx, -1.0 / dx};
             double tmpstore[4] = {0.0, 0.0, 0.0, 0.0};
             const size_t index_base =
@@ -209,6 +273,20 @@ namespace fmm {
 #endif
 
 #ifndef OCTOTIGER_HAVE_HIP
+        // Intersect the source slab with the mask cube before indexing constant memory.
+        __device__ inline void bound_p2m_stencil(const multiindex<>& cell, const multiindex<>& dir,
+            multiindex<>& first, multiindex<>& last) {
+            auto clip = [](int target, int direction, int& lower, int& upper) {
+                const int start = target - direction * INX + STENCIL_MIN;
+                lower = max(lower, start);
+                upper = min(upper, start + STENCIL_INX);
+            };
+            clip(cell.x, dir.x, first.x, last.x);
+            clip(cell.y, dir.y, first.y, last.y);
+            clip(cell.z, dir.z, first.z, last.z);
+        }
+
+        template <size_t SourceComponents>
         __global__ void __launch_bounds__(INX* INX, 2)
             cuda_p2m_interaction_rho(const double* __restrict__ expansions_neighbors_soa,
                 const double* __restrict__ center_of_mass_neighbor_soa,
@@ -219,7 +297,7 @@ namespace fmm {
                 multiindex<> cells_start) {
             int index_x = threadIdx.x + blockIdx.x;
             const int component_length_neighbor =
-                neighbor_size.x * neighbor_size.y * neighbor_size.z + SOA_PADDING;
+                neighbor_size.x * neighbor_size.y * neighbor_size.z;
             // Set cell indices
             const octotiger::fmm::multiindex<> cell_index(
                 index_x + INNER_CELLS_PADDING_DEPTH + cells_start.x,
@@ -233,7 +311,7 @@ namespace fmm {
             const size_t cell_flat_index_unpadded =
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
-            const double theta_rec_squared = sqr(1.0 / theta);
+            const double theta_rec_squared = multipole_interactions::sqr(1.0 / theta);
 
             double X[NDIM];
             X[0] = center_of_mass_cells_soa[cell_flat_index_unpadded];
@@ -251,11 +329,14 @@ namespace fmm {
 #pragma unroll
             for (size_t i = 0; i < 3; ++i)
                 tmp_corrections[i] = 0.0;
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
-            for (size_t x = start_index.x; x < end_index.x; x++) {
-                for (size_t y = start_index.y; y < end_index.y; y++) {
-                    for (size_t z = start_index.z; z < end_index.z; z++) {
+            auto first = start_index;
+            auto last = end_index;
+            bound_p2m_stencil(cell_index_unpadded, dir, first, last);
+            for (int x = first.x; x < last.x; ++x) {
+                for (int y = first.y; y < last.y; ++y) {
+                    for (int z = first.z; z < last.z; ++z) {
                         // Global index (regarding inner cells + all neighbors)
                         // Used to figure out which stencil mask to use
                         const multiindex<> interaction_partner_index(
@@ -271,16 +352,14 @@ namespace fmm {
                         const size_t stencil_flat_index =
                             stencil_element.x * STENCIL_INX * STENCIL_INX +
                             stencil_element.y * STENCIL_INX + stencil_element.z;
-                        if (!device_stencil_masks[stencil_flat_index])
+                        if (device_stencil_masks[stencil_flat_index] != multipole_accepted)
                             continue;
 
                         multiindex<> partner_index_coarse(interaction_partner_index);
                         partner_index_coarse.transform_coarse();
                         const double theta_c_rec_squared = static_cast<double>(
                             distance_squared_reciprocal(cell_index_coarse, partner_index_coarse));
-                        const bool mask_b = theta_rec_squared > theta_c_rec_squared;
-                        double mask = mask_b ? 1.0 : 0.0;
-                        if (!mask_b)
+                        if (!(theta_rec_squared > theta_c_rec_squared))
                             continue;
 
                         // Local index
@@ -299,10 +378,9 @@ namespace fmm {
                         Y[2] = center_of_mass_neighbor_soa[2 * component_length_neighbor +
                             interaction_partner_flat_index];
 #pragma unroll
-                        for (size_t i = 0; i < 20; ++i)
+                        for (size_t i = 0; i < SourceComponents; ++i)
                             m_partner[i] = expansions_neighbors_soa[i * component_length_neighbor +
-                                               interaction_partner_flat_index] *
-                                mask;
+                                interaction_partner_flat_index];
 
                         // run templated interaction method instanced with double type
                         compute_kernel_p2m_rho(X, Y, m_partner, tmpstore, tmp_corrections,
@@ -325,12 +403,13 @@ namespace fmm {
                 tmp_corrections[2];
         }
         void launch_p2m_rho_cuda_kernel_post(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void *args[]) {
-          auto launch_function = cudaLaunchKernel<decltype(cuda_p2m_interaction_rho)>;
-          hpx::apply(executor.interface, launch_function,
-            cuda_p2m_interaction_rho, grid_spec, threads_per_block, args, 0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_p2m_interaction_rho<16> : cuda_p2m_interaction_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_p2m_interaction_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
 
+        template <size_t SourceComponents>
         __global__ void __launch_bounds__(INX* INX, 2)
             cuda_p2m_interaction_non_rho(const double* __restrict__ expansions_neighbors_soa,
                 const double* __restrict__ center_of_mass_neighbor_soa,
@@ -340,7 +419,7 @@ namespace fmm {
                 const multiindex<> dir, const double theta, multiindex<> cells_start) {
             int index_x = threadIdx.x + blockIdx.x;
             const int component_length_neighbor =
-                neighbor_size.x * neighbor_size.y * neighbor_size.z + SOA_PADDING;
+                neighbor_size.x * neighbor_size.y * neighbor_size.z;
             // Set cell indices
             const octotiger::fmm::multiindex<> cell_index(
                 index_x + INNER_CELLS_PADDING_DEPTH + cells_start.x,
@@ -354,7 +433,7 @@ namespace fmm {
             const size_t cell_flat_index_unpadded =
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
-            const double theta_rec_squared = sqr(1.0 / theta);
+            const double theta_rec_squared = multipole_interactions::sqr(1.0 / theta);
 
             double X[NDIM];
             X[0] = center_of_mass_cells_soa[cell_flat_index_unpadded];
@@ -368,11 +447,14 @@ namespace fmm {
 #pragma unroll
             for (size_t i = 0; i < 4; ++i)
                 tmpstore[i] = 0.0;
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
-            for (size_t x = start_index.x; x < end_index.x; x++) {
-                for (size_t y = start_index.y; y < end_index.y; y++) {
-                    for (size_t z = start_index.z; z < end_index.z; z++) {
+            auto first = start_index;
+            auto last = end_index;
+            bound_p2m_stencil(cell_index_unpadded, dir, first, last);
+            for (int x = first.x; x < last.x; ++x) {
+                for (int y = first.y; y < last.y; ++y) {
+                    for (int z = first.z; z < last.z; ++z) {
                         // Global index (regarding inner cells + all neighbors)
                         // Used to figure out which stencil mask to use
                         const multiindex<> interaction_partner_index(
@@ -388,16 +470,14 @@ namespace fmm {
                         const size_t stencil_flat_index =
                             stencil_element.x * STENCIL_INX * STENCIL_INX +
                             stencil_element.y * STENCIL_INX + stencil_element.z;
-                        if (!device_stencil_masks[stencil_flat_index])
+                        if (device_stencil_masks[stencil_flat_index] != multipole_accepted)
                             continue;
 
                         multiindex<> partner_index_coarse(interaction_partner_index);
                         partner_index_coarse.transform_coarse();
                         const double theta_c_rec_squared = static_cast<double>(
                             distance_squared_reciprocal(cell_index_coarse, partner_index_coarse));
-                        const bool mask_b = theta_rec_squared > theta_c_rec_squared;
-                        double mask = mask_b ? 1.0 : 0.0;
-                        if (!mask_b)
+                        if (!(theta_rec_squared > theta_c_rec_squared))
                             continue;
 
                         // Local index
@@ -416,10 +496,9 @@ namespace fmm {
                         Y[2] = center_of_mass_neighbor_soa[2 * component_length_neighbor +
                             interaction_partner_flat_index];
 #pragma unroll
-                        for (size_t i = 0; i < 20; ++i)
+                        for (size_t i = 0; i < SourceComponents; ++i)
                             m_partner[i] = expansions_neighbors_soa[i * component_length_neighbor +
-                                               interaction_partner_flat_index] *
-                                mask;
+                                interaction_partner_flat_index];
 
                         // run templated interaction method instanced with double type
                         compute_kernel_p2m_non_rho(X, Y, m_partner, tmpstore,
@@ -437,11 +516,10 @@ namespace fmm {
         }
         void launch_p2m_non_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void *args[]) {
-          auto launch_function = cudaLaunchKernel<decltype(cuda_p2m_interaction_non_rho)>;
-          hpx::apply(executor.interface, 
-            launch_function,
-            cuda_p2m_interaction_non_rho, grid_spec, threads_per_block, args, 0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_p2m_interaction_non_rho<16> : cuda_p2m_interaction_non_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_p2m_interaction_non_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
 #endif
     }    // namespace monopole_interactions

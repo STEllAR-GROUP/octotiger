@@ -150,7 +150,7 @@ namespace fmm {
                 const int y = stencil_element.y + STENCIL_MAX;
                 const int z = stencil_element.z + STENCIL_MAX;
                 size_t index = x * STENCIL_INX * STENCIL_INX + y * STENCIL_INX + z;
-                stencil_masks[index] = true;
+                stencil_masks[index] = superimposed_stencil.stencil_phase_indicator[inner_index];
                 if (!superimposed_stencil.stencil_phase_indicator[inner_index])
                     inner_stencil_masks[index] = false;
                 inner_index++;

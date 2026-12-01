@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "octotiger/config/export_definitions.hpp"
+#include "octotiger/fmm_field.hpp"
 #include "octotiger/geometry.hpp"
 #if defined(OCTOTIGER_LEGACY_VC)
 #include "octotiger/simd_legacy.hpp"
@@ -12,6 +14,7 @@
 #include "octotiger/space_vector.hpp"
 #include "octotiger/taylor.hpp"
 
+#include <hpx/serialization/array.hpp>
 #include <hpx/synchronization/counting_semaphore.hpp>
 
 #include <cstdint>
@@ -19,38 +22,71 @@
 #include <utility>
 #include <vector>
 
-using multipole_pass_type = std::pair<std::vector<multipole>, std::vector<space_vector>>;
-using expansion_pass_type = std::pair<std::vector<expansion>, std::vector<space_vector>>;
+// Boundary point masses travel with the existing upward, lateral, and downward
+// packets. Directions and cell indices are implicit in the shared tree geometry.
+using amr_mass_packets = std::vector<fmm_field<1>>;
+
+template <class Field>
+struct gravity_pass {
+    Field first;
+    fmm_field<3> second;
+    amr_mass_packets near_masses;
+
+    template <class Archive>
+    void serialize(Archive& arc, unsigned) { arc & first & second & near_masses; }
+};
+using multipole_pass_type = gravity_pass<multipole_field>;
+// The degree is broadcast before gravity actions run on any locality.
+OCTOTIGER_EXPORT int fmm_higher_local_components();
+struct expansion_pass_type : gravity_pass<fmm_field<20>> {
+    fmm_field<0> higher;
+    template <class Archive>
+    void serialize(Archive& arc, unsigned version) {
+        gravity_pass<fmm_field<20>>::serialize(arc, version);
+        if (const int count = fmm_higher_local_components()) {
+            if constexpr (std::is_same_v<Archive, hpx::serialization::input_archive>) higher.resize(first.size(), count);
+            arc & hpx::serialization::make_array(higher.data(), count * first.size());
+        }
+    }
+};
+
+inline std::uint32_t gravity_direction_bit(geo::direction dir) {
+    return std::uint32_t{1} << dir.flat_index();
+}
+
+inline bool gravity_child_touches(geo::octant child, geo::direction outward) {
+    for (auto d : geo::dimension::full_set()) {
+        if ((outward[d] < 0 && child[d] != 0) || (outward[d] > 0 && child[d] != 1))
+            return false;
+    }
+    return true;
+}
 
 using semaphore = hpx::counting_semaphore_var<hpx::spinlock>;
 
 struct gravity_boundary_type
 {
-    std::shared_ptr<std::vector<multipole>> M;
+    std::shared_ptr<multipole_field> M;
     std::shared_ptr<std::vector<real>> m;
-    std::shared_ptr<std::vector<space_vector>> x;
-    semaphore* local_semaphore;
-    gravity_boundary_type()
-      : M(nullptr)
-      , m(nullptr)
-      , x(nullptr) {}
-    void allocate() {
-        local_semaphore = nullptr;
-        if (M == nullptr) {
-            M = std::make_shared<std::vector<multipole>>();
+    std::shared_ptr<fmm_field<3>> x;
+    amr_mass_packets near_masses;
+    semaphore* local_semaphore = nullptr;
+
+    void allocate(bool monopole) {
+        if (monopole) {
             m = std::make_shared<std::vector<real>>();
-            x = std::make_shared<std::vector<space_vector>>();
+        } else {
+            M = std::make_shared<multipole_field>();
+            x = std::make_shared<fmm_field<3>>();
         }
     }
     template <class Archive>
     void serialize(Archive& arc, unsigned) {
-        allocate();
-        std::uintptr_t tmp = reinterpret_cast<std::uintptr_t>(local_semaphore);
+        // Only same-locality borrowers hold a semaphore.
         arc& M;
         arc& m;
         arc& x;
-        arc& tmp;
-        local_semaphore = reinterpret_cast<decltype(local_semaphore)>(tmp);
+        if (M) arc & near_masses;
     }
 };
 #if defined(OCTOTIGER_LEGACY_VC)

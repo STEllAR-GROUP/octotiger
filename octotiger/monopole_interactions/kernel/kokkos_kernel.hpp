@@ -4,6 +4,8 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 //
 
+#include "octotiger/common_kernel/fmm_results.hpp"
+#include "octotiger/common_kernel/multipole_input.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/monopole_interactions/kernel/monopole_kernel_templates.hpp"
@@ -42,14 +44,8 @@ namespace fmm {
                 auto p2p_stencil_pair = monopole_interactions::calculate_stencil();
                 auto p2p_stencil_mask_pair =
                     monopole_interactions::calculate_stencil_masks(p2p_stencil_pair.first);
-                auto p2p_stencil_mask = p2p_stencil_mask_pair.first;
-                for (auto i = 0; i < FULL_STENCIL_SIZE; ++i) {
-                    if (p2p_stencil_mask[i]) {
-                        stencil_masks[i] = true;
-                    } else {
-                        stencil_masks[i] = false;
-                    }
-                }
+                for (std::size_t i = 0; i < FULL_STENCIL_SIZE; ++i)
+                    stencil_masks[i] = p2p_stencil_mask_pair.first[i];
             }
             return stencil_masks;
         }
@@ -514,8 +510,8 @@ namespace fmm {
         }
         // --------------------------------------- P2M Kernel implementations
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t,
+            typename kokkos_backend_t, typename kokkos_buffer_t, typename kokkos_mask_t>
         void p2m_kernel_impl_non_rho(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& expansions_neighbors_soa,
             const kokkos_buffer_t& center_of_mass_neighbor_soa,
@@ -524,14 +520,18 @@ namespace fmm {
             const multiindex<> end_index, const multiindex<> dir, const double theta,
             const multiindex<> cells_start, const multiindex<> cells_end,
             const kokkos_mask_t& devicemasks) {
-            const int workitem_offset = (cells_end.z - cells_start.z) % simd_t::size() == 0 ? 0 : 1;
+            // Keep every vector load and store within its cell row. Mask the lanes
+            // outside this neighbor's interaction range in the first and last group.
+            constexpr int width = simd_t::size();
+            const int first_group = cells_start.z / width;
+            const int group_count = (cells_end.z + width - 1) / width - first_group;
             auto policy_1 = Kokkos::Experimental::require(
                 Kokkos::MDRangePolicy<decltype(executor.instance()), Kokkos::Rank<3>>(
                     executor.instance(), {0, 0, 0},
                     {cells_end.x - cells_start.x, cells_end.y - cells_start.y,
-                        (cells_end.z - cells_start.z) / static_cast<int>(simd_t::size()) + workitem_offset},
+                        group_count},
                     {cells_end.x - cells_start.x, cells_end.y - cells_start.y,
-                        (cells_end.z - cells_start.z) / static_cast<int>(simd_t::size()) + workitem_offset}),
+                        group_count}),
                 Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
             // Kokkos::parallel_for("kernel p2p", policy_1,
@@ -547,10 +547,10 @@ namespace fmm {
                     // Set cell indices
                     const multiindex<> cell_index(idx + INNER_CELLS_PADDING_DEPTH + cells_start.x,
                         idy + INNER_CELLS_PADDING_DEPTH + cells_start.y,
-                        idz * simd_length + INNER_CELLS_PADDING_DEPTH + cells_start.z);
+                        (idz + first_group) * simd_length + INNER_CELLS_PADDING_DEPTH);
                     const size_t cell_flat_index = to_flat_index_padded(cell_index);
                     multiindex<> cell_index_unpadded(idx + cells_start.x, idy + cells_start.y,
-                        idz * simd_length + cells_start.z);
+                        (idz + first_group) * simd_length);
                     const size_t cell_flat_index_unpadded =
                         to_inner_flat_index_not_padded(cell_index_unpadded);
 
@@ -580,7 +580,7 @@ namespace fmm {
                     }
 
                     // Arrays to store input for current interaction partner
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -614,12 +614,12 @@ namespace fmm {
                                     if (stencil_flat_index - i >= 0 &&
                                         stencil_flat_index - i < FULL_STENCIL_SIZE)
                                         mask_helper_array[i] = static_cast<double>(
-                                            devicemasks[stencil_flat_index - i]);
+                                            devicemasks[stencil_flat_index - i] == multipole_accepted);
                                     else
                                         mask_helper_array[i] = 0, 0;
-                                    if (cell_index_unpadded.z + i >= INX ||
-                                        idz * simd_length + i >= (cells_end.z - cells_start.z))
-                                        mask_helper_array[i] = 0, 0;
+                                    if (cell_index_unpadded.z + i < cells_start.z ||
+                                        cell_index_unpadded.z + i >= cells_end.z)
+                                        mask_helper_array[i] = 0.0;
                                 }
                                 // Workaround to set the mask - usually I'd like to set it
                                 // component-wise but kokkos-simd currently does not support this!
@@ -683,7 +683,7 @@ namespace fmm {
                                 Y[2] = simd_t(
                                     center_of_mass_neighbor_soa[2 * component_length_neighbor +
                                         interaction_partner_flat_index]);
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = simd_t(
                                         expansions_neighbors_soa[i * component_length_neighbor +
                                             interaction_partner_flat_index]);
@@ -708,8 +708,8 @@ namespace fmm {
                 });
         }
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t,
+            typename kokkos_backend_t, typename kokkos_buffer_t, typename kokkos_mask_t>
         void p2m_kernel_impl_rho(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& expansions_neighbors_soa,
             const kokkos_buffer_t& center_of_mass_neighbor_soa,
@@ -740,14 +740,18 @@ namespace fmm {
                     });
             }
 
-            const int workitem_offset = (cells_end.z - cells_start.z) % simd_t::size() == 0 ? 0 : 1;
+            // Keep every vector load and store within its cell row. Mask the lanes
+            // outside this neighbor's interaction range in the first and last group.
+            constexpr int width = simd_t::size();
+            const int first_group = cells_start.z / width;
+            const int group_count = (cells_end.z + width - 1) / width - first_group;
             auto policy_1 = Kokkos::Experimental::require(
                 Kokkos::MDRangePolicy<decltype(executor.instance()), Kokkos::Rank<3>>(
                     executor.instance(), {0, 0, 0},
                     {cells_end.x - cells_start.x, cells_end.y - cells_start.y,
-                        (cells_end.z - cells_start.z) / static_cast<int>(simd_t::size()) + workitem_offset},
+                        group_count},
                     {cells_end.x - cells_start.x, cells_end.y - cells_start.y,
-                        (cells_end.z - cells_start.z) / static_cast<int>(simd_t::size()) + workitem_offset}),
+                        group_count}),
                 Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
             Kokkos::parallel_for(
@@ -760,10 +764,10 @@ namespace fmm {
                     // Set cell indices
                     const multiindex<> cell_index(idx + INNER_CELLS_PADDING_DEPTH + cells_start.x,
                         idy + INNER_CELLS_PADDING_DEPTH + cells_start.y,
-                        idz * simd_length + INNER_CELLS_PADDING_DEPTH + cells_start.z);
+                        (idz + first_group) * simd_length + INNER_CELLS_PADDING_DEPTH);
                     const size_t cell_flat_index = to_flat_index_padded(cell_index);
                     multiindex<> cell_index_unpadded(idx + cells_start.x, idy + cells_start.y,
-                        idz * simd_length + cells_start.z);
+                        (idz + first_group) * simd_length);
                     const size_t cell_flat_index_unpadded =
                         to_inner_flat_index_not_padded(cell_index_unpadded);
 
@@ -803,7 +807,7 @@ namespace fmm {
                         SIMD_NAMESPACE::element_aligned_tag{});
 
                     // Arrays to store input for current interaction partner
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -837,12 +841,12 @@ namespace fmm {
                                     if (stencil_flat_index - i >= 0 &&
                                         stencil_flat_index - i < FULL_STENCIL_SIZE)
                                         mask_helper_array[i] = static_cast<double>(
-                                            devicemasks[stencil_flat_index - i]);
+                                            devicemasks[stencil_flat_index - i] == multipole_accepted);
                                     else
                                         mask_helper_array[i] = 0, 0;
-                                    if (cell_index_unpadded.z + i >= INX ||
-                                        idz * simd_length + i >= (cells_end.z - cells_start.z))
-                                        mask_helper_array[i] = 0, 0;
+                                    if (cell_index_unpadded.z + i < cells_start.z ||
+                                        cell_index_unpadded.z + i >= cells_end.z)
+                                        mask_helper_array[i] = 0.0;
                                 }
                                 // Workaround to set the mask - usually I'd like to set it
                                 // component-wise but kokkos-simd currently does not support this!
@@ -906,7 +910,7 @@ namespace fmm {
                                 Y[2] = simd_t(
                                     center_of_mass_neighbor_soa[2 * component_length_neighbor +
                                         interaction_partner_flat_index]);
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = simd_t(
                                         expansions_neighbors_soa[i * component_length_neighbor +
                                             interaction_partner_flat_index]);
@@ -1128,7 +1132,8 @@ namespace fmm {
                     if (dir[2] == -1)
                         cells_end.z = (STENCIL_MAX + 1);
 
-                    device_local_expansions_neighbors.emplace_back(gpu_id, (size + SOA_PADDING) * 20);
+                    device_local_expansions_neighbors.emplace_back(
+                        gpu_id, local_expansions[counter_kernel].extent(0));
                     Kokkos::deep_copy(exec.instance(),
                         device_local_expansions_neighbors[counter_kernel],
                         local_expansions[counter_kernel]);
@@ -1137,23 +1142,26 @@ namespace fmm {
                         device_center_of_masses_neighbors[counter_kernel],
                         center_of_masses[counter_kernel]);
 
-                    if (type == RHO) {
-                        p2m_kernel_impl_rho<device_simd_t, device_simd_mask_t>(exec,
-                            device_local_expansions_neighbors[counter_kernel],
-                            device_center_of_masses_neighbors[counter_kernel],
-                            device_center_of_masses_inner_cells, device_results, device_corrections,
-                            neighbor_size, start_index, end_index, dir_index, theta, cells_start,
-                            cells_end, device_masks, reset_ang_corrs);
-                        // only reset angular correction result buffer for the first run
-                        reset_ang_corrs = false;
-                    } else {
-                        p2m_kernel_impl_non_rho<device_simd_t, device_simd_mask_t>(exec,
-                            device_local_expansions_neighbors[counter_kernel],
-                            device_center_of_masses_neighbors[counter_kernel],
-                            device_center_of_masses_inner_cells, device_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
-                            device_masks);
-                    }
+                    with_multipole_layout(neighbor.data.M->components(), [&](auto components) {
+                        constexpr size_t source_components = decltype(components)::value;
+                        if (type == RHO) {
+                            p2m_kernel_impl_rho<source_components, device_simd_t, device_simd_mask_t>(exec,
+                                device_local_expansions_neighbors[counter_kernel],
+                                device_center_of_masses_neighbors[counter_kernel],
+                                device_center_of_masses_inner_cells, device_results, device_corrections,
+                                neighbor_size, start_index, end_index, dir_index, theta, cells_start,
+                                cells_end, device_masks, reset_ang_corrs);
+                            // only reset angular correction result buffer for the first run
+                            reset_ang_corrs = false;
+                        } else {
+                            p2m_kernel_impl_non_rho<source_components, device_simd_t, device_simd_mask_t>(exec,
+                                device_local_expansions_neighbors[counter_kernel],
+                                device_center_of_masses_neighbors[counter_kernel],
+                                device_center_of_masses_inner_cells, device_results, neighbor_size,
+                                start_index, end_index, dir_index, theta, cells_start, cells_end,
+                                device_masks);
+                        }
+                    });
                     counter_kernel++;
                 }
             }
@@ -1240,34 +1248,37 @@ namespace fmm {
                     if (dir[2] == -1)
                         cells_end.z = (STENCIL_MAX + 1);
 
-                    if (type == RHO) {
+                    with_multipole_layout(neighbor.data.M->components(), [&](auto components) {
+                        constexpr size_t source_components = decltype(components)::value;
+                        if (type == RHO) {
 #ifdef HPX_HAVE_APEX
-                        auto kernel_timer_p2m = apex::start("kernel p2m-rho kokkos");
+                            auto kernel_timer_p2m = apex::start("kernel p2m-rho kokkos");
 #endif
-                        p2m_kernel_impl_rho<host_simd_t, host_simd_mask_t>(exec,
-                            local_expansions[counter_kernel], center_of_masses[counter_kernel],
-                            center_of_masses_inner_cells, results, ang_corr_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
-                            host_masks, reset_ang_corrs);
-                        // only reset angular correction result buffer for the first run
-                        reset_ang_corrs = false;
-                        sync_kokkos_host_kernel(exec);
+                            p2m_kernel_impl_rho<source_components, host_simd_t, host_simd_mask_t>(exec,
+                                local_expansions[counter_kernel], center_of_masses[counter_kernel],
+                                center_of_masses_inner_cells, results, ang_corr_results, neighbor_size,
+                                start_index, end_index, dir_index, theta, cells_start, cells_end,
+                                host_masks, reset_ang_corrs);
+                            // only reset angular correction result buffer for the first run
+                            reset_ang_corrs = false;
+                            sync_kokkos_host_kernel(exec);
 #ifdef HPX_HAVE_APEX
-                        apex::stop(kernel_timer_p2m);
+                            apex::stop(kernel_timer_p2m);
 #endif
-                    } else {
+                        } else {
 #ifdef HPX_HAVE_APEX
-                        auto kernel_timer_p2m = apex::start("kernel p2m-non-rho kokkos");
+                            auto kernel_timer_p2m = apex::start("kernel p2m-non-rho kokkos");
 #endif
-                        p2m_kernel_impl_non_rho<host_simd_t, host_simd_mask_t>(exec,
-                            local_expansions[counter_kernel], center_of_masses[counter_kernel],
-                            center_of_masses_inner_cells, results, neighbor_size, start_index,
-                            end_index, dir_index, theta, cells_start, cells_end, host_masks);
-                        sync_kokkos_host_kernel(exec);
+                            p2m_kernel_impl_non_rho<source_components, host_simd_t, host_simd_mask_t>(exec,
+                                local_expansions[counter_kernel], center_of_masses[counter_kernel],
+                                center_of_masses_inner_cells, results, neighbor_size, start_index,
+                                end_index, dir_index, theta, cells_start, cells_end, host_masks);
+                            sync_kokkos_host_kernel(exec);
 #ifdef HPX_HAVE_APEX
-                        apex::stop(kernel_timer_p2m);
+                            apex::stop(kernel_timer_p2m);
 #endif
-                    }
+                        }
+                    });
                     counter_kernel++;
                 }
             }
@@ -1278,7 +1289,7 @@ namespace fmm {
 
         template <typename executor_t>
         void monopole_kernel(executor_t& exec, std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx, real theta,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid> grid_ptr, const bool contains_multipole_neighbor,
@@ -1286,23 +1297,17 @@ namespace fmm {
             // Create host buffers
             host_buffer<double> host_monopoles(NUMBER_LOCAL_MONOPOLE_VALUES);
             host_buffer<double> host_results(NUMBER_POT_EXPANSIONS_SMALL);
-            // Fill input buffers with converted (AoS->SoA) data
+            // Assemble the monopole stencil.
             monopole_interactions::update_input(
                 monopoles, neighbors, type, host_monopoles, grid_ptr);
 
             if (contains_multipole_neighbor) {
                 // Get center of masses inner cells
-                std::vector<space_vector> const& com0 = *(com_ptr[0]);
                 host_buffer<double> host_center_of_masses_inner_cells(
                     (INNER_CELLS + SOA_PADDING) * 3);
-                iterate_inner_cells_padded(
-                    [&host_center_of_masses_inner_cells, com0](const multiindex<>& i,
-                        const size_t flat_index, const multiindex<>& i_unpadded,
-                        const size_t flat_index_unpadded) {
-                        monopole_interactions::set_AoS_value<INNER_CELLS + SOA_PADDING, 3>(
-                            host_center_of_masses_inner_cells,
-                            std::move(com0.at(flat_index_unpadded)), flat_index_unpadded);
-                    });
+                for (size_t c = 0; c < 3; ++c)
+                    std::copy_n(com_ptr[0]->component(c), INNER_CELLS,
+                        host_center_of_masses_inner_cells.data() + c * (INNER_CELLS + SOA_PADDING));
 
                 std::vector<host_buffer<double>> host_center_of_masses;
                 std::vector<host_buffer<double>> host_local_expansions;
@@ -1319,9 +1324,9 @@ namespace fmm {
                             else
                                 size *= STENCIL_MAX;
                         }
-                        host_local_expansions.emplace_back((size + SOA_PADDING) * 20);
+                        host_local_expansions.emplace_back((size + SOA_PADDING) * neighbor.data.M->components());
                         host_center_of_masses.emplace_back((size + SOA_PADDING) * 3);
-                        monopole_interactions::update_neighbor_input(dir, com_ptr, neighbors, type,
+                        monopole_interactions::update_neighbor_input(dir, neighbor,
                             host_local_expansions[number_kernels],
                             host_center_of_masses[number_kernels], grid_ptr, size + SOA_PADDING);
                         number_kernels++;
@@ -1331,31 +1336,20 @@ namespace fmm {
                     host_center_of_masses_inner_cells, host_local_expansions, host_center_of_masses,
                     dx, theta, neighbors, type, number_kernels, device_id);
                 if (type == RHO) {
-                    std::vector<space_vector>& corrections = grid_ptr->get_L_c();
-                    for (size_t component = 0; component < 3; component++) {
-                        for (size_t entry = 0; entry < INNER_CELLS; entry++) {
-                            corrections[entry][component] =
-                                host_corrections[component * (INNER_CELLS + SOA_PADDING) + entry];
-                        }
-                    }
+                    store_fmm_results<false, 3>(grid_ptr->get_L_c(), host_corrections.data(),
+                        INNER_CELLS + SOA_PADDING);
                 }
             } else {
                 launch_interface_p2p(exec, host_monopoles, host_results, dx, theta, device_id);
             }
 
-            // Add results back into non-SoA array
-            std::vector<expansion>& org = grid_ptr->get_L();
-            for (size_t component = 0; component < 4; component++) {
-                for (size_t entry = 0; entry < INNER_CELLS; entry++) {
-                    org[entry][component] +=
-                        host_results[component * (INNER_CELLS + SOA_PADDING) + entry];
-                }
-            }
+            store_fmm_results<true, 4>(grid_ptr->get_L(), host_results.data(),
+                INNER_CELLS + SOA_PADDING);
         }
 
         template <typename executor_t>
         void monopole_kernel_agg(std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx, real theta,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid> grid_ptr, const bool contains_multipole_neighbor,
@@ -1385,21 +1379,14 @@ namespace fmm {
               // Map aggregated host buffers to the current slice
               auto [host_monopoles_slice, host_dx_slice, host_results_slice] =
                   map_views_to_slice(agg_exec, host_monopoles, host_dx, host_results);
-              /* // Fill input buffers with converted (AoS->SoA) data */
               monopole_interactions::update_input(
                   monopoles, neighbors, type, host_monopoles_slice, grid_ptr);
               host_dx_slice[0] = dx;
 
               launch_interface_p2p_agg(agg_exec, host_monopoles, host_results, host_dx, theta);
 
-              // Add results back into non-SoA array
-              std::vector<expansion>& org = grid_ptr->get_L();
-              for (size_t component = 0; component < 4; component++) {
-                  for (size_t entry = 0; entry < INNER_CELLS; entry++) {
-                      org[entry][component] +=
-                          host_results_slice[component * (INNER_CELLS + SOA_PADDING) + entry];
-                  }
-              }
+              store_fmm_results<true, 4>(grid_ptr->get_L(), host_results_slice.data(),
+                  INNER_CELLS + SOA_PADDING);
             }, "kokkos_p2p"));
             ret_fut.get();
         }

@@ -95,7 +95,7 @@ namespace fmm {
     namespace monopole_interactions {
 
         void monopole_kernel_interface(std::vector<real>& monopoles,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::shared_ptr<grid>& grid_ptr, const bool contains_multipole_neighbor) {
@@ -202,3 +202,6 @@ namespace fmm {
     }    // namespace monopole_interactions
 }    // namespace fmm
 }    // namespace octotiger
+
+#include "octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp"
+#include "octotiger/monopole_interactions/kernel/quartic_dispatch_impl.hpp"

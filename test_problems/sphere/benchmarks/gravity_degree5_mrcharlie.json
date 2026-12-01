@@ -1,0 +1,710 @@
+{
+  "solver_commit": "c09d73c88",
+  "host": "MrCharlie",
+  "cpu": "Intel Xeon Gold 5118",
+  "gpu": "Quadro P400, 2048 MiB, native CUDA sm_61, driver 580.178.04",
+  "builds": "Release gravity-only validation builds, GCC 13.3 host. Kokkos SIMD degree-3 CPU path and higher-order host kernel at degrees 4 and 5. Native CUDA device-only interactions with root on device. Hydro and radiation disabled.",
+  "variants": {
+    "legacy3": {
+      "degree": 3,
+      "gravity_stf": false,
+      "source_coefficients": 20
+    },
+    "compact3": {
+      "degree": 3,
+      "gravity_stf": true,
+      "source_coefficients": 16
+    },
+    "compact4": {
+      "degree": 4,
+      "gravity_stf": true,
+      "source_coefficients": 25
+    },
+    "compact5": {
+      "degree": 5,
+      "gravity_stf": true,
+      "source_coefficients": 36
+    }
+  },
+  "mesh": {
+    "problem": "solid_sphere",
+    "total_leaf_cells": 147456,
+    "coarse_leaf_blocks": 32,
+    "fine_leaf_blocks": 256,
+    "leaf_block_side": 8,
+    "face_interface_cells": 14784,
+    "level": 3,
+    "radius": 0.3333333333333333,
+    "continuum_mass": 1,
+    "cross_center": [
+      0.543,
+      0.517,
+      0.213
+    ],
+    "standard_center": [
+      0.197,
+      -0.123,
+      0.261
+    ]
+  },
+  "force_reference": "Newtonian point-mass acceleration for every target leaf center from all other leaf cells, using density times cell volume. The input signature covers every center, width and mass. The analytic field is -G M (x-center)/max(r,R)^3 with M=1 for the continuum sphere.",
+  "relative_errors": "Fractions. Relative vector L2 is sqrt(sum(w*|g-g_ref|^2)/sum(w*|g_ref|^2)); w is leaf mass or volume. Net torque is |sum(m*x cross g)| divided by sum(m*|x cross g|). All comparisons have the angular-momentum correction enabled.",
+  "solver_args": [
+    "--problem=solid_sphere",
+    "--max_level=3",
+    "--hydro=off",
+    "--gravity=on",
+    "--radiation=off",
+    "--disable_analytic=true",
+    "--disable_diagnostics=true",
+    "--correct_am_grav=true",
+    "--hpx:threads=2",
+    "--hpx:use-process-mask",
+    "--stop_step=4"
+  ],
+  "backend_args": {
+    "cpu": [
+      "--monopole_host_kernel_type=KOKKOS",
+      "--multipole_host_kernel_type=KOKKOS"
+    ],
+    "cuda": [
+      "--monopole_host_kernel_type=DEVICE_ONLY",
+      "--multipole_host_kernel_type=DEVICE_ONLY",
+      "--monopole_device_kernel_type=CUDA",
+      "--multipole_device_kernel_type=CUDA",
+      "--number_gpus=1",
+      "--executors_per_gpu=1",
+      "--root_node_on_device=true"
+    ]
+  },
+  "timing": "Two independent launches per configuration, four gravity iterations per launch. Discard the first iteration. Median of six remaining FMM wall times (milliseconds), excluding startup and output. Repeat in reverse platform, opening-angle and layout order. Lock the host for the complete timing series. Both processes are pinned to cores 0,1. First launch saves final fields outside the timed loop. Second launch disables output.",
+  "measurements": [
+    {
+      "theta": 0.5,
+      "variant": "legacy3",
+      "backend": "cpu",
+      "median_fmm_ms": 605.0,
+      "fmm_ms_by_launch": [
+        [
+          623,
+          595,
+          548,
+          633
+        ],
+        [
+          643,
+          614,
+          621,
+          596
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        812976,
+        763500
+      ],
+      "force_mass_L2_vs_direct": 0.004409271147351,
+      "force_mass_L2_vs_analytic": 0.029588589364965,
+      "force_volume_L2_vs_direct": 0.018157275394977,
+      "interface_force_mass_L2_vs_direct": 0.0057261222871604,
+      "potential_mass_L2_vs_direct": 0.00020543911087856,
+      "relative_net_force": 6.3192298714336e-17,
+      "relative_net_torque": 1.7092996555242e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "legacy3",
+      "backend": "cuda",
+      "median_fmm_ms": 498.5,
+      "fmm_ms_by_launch": [
+        [
+          510,
+          499,
+          497,
+          500
+        ],
+        [
+          505,
+          497,
+          500,
+          498
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        973992,
+        920752
+      ],
+      "force_mass_L2_vs_direct": 0.0044092711473509,
+      "force_mass_L2_vs_analytic": 0.029588589364965,
+      "force_volume_L2_vs_direct": 0.018157275394977,
+      "interface_force_mass_L2_vs_direct": 0.0057261222871602,
+      "potential_mass_L2_vs_direct": 0.00020543911087858,
+      "relative_net_force": 2.6429419743488e-17,
+      "relative_net_torque": 1.9959433338095e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact3",
+      "backend": "cpu",
+      "median_fmm_ms": 480.5,
+      "fmm_ms_by_launch": [
+        [
+          553,
+          417,
+          479,
+          482
+        ],
+        [
+          473,
+          484,
+          511,
+          479
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        811892,
+        766212
+      ],
+      "force_mass_L2_vs_direct": 0.0040300276802441,
+      "force_mass_L2_vs_analytic": 0.030445398933351,
+      "force_volume_L2_vs_direct": 0.018259430374476,
+      "interface_force_mass_L2_vs_direct": 0.0053511521427836,
+      "potential_mass_L2_vs_direct": 0.0002054391108786,
+      "relative_net_force": 5.0744659790836e-17,
+      "relative_net_torque": 3.7094687459301e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact3",
+      "backend": "cuda",
+      "median_fmm_ms": 377.0,
+      "fmm_ms_by_launch": [
+        [
+          383,
+          377,
+          377,
+          379
+        ],
+        [
+          374,
+          379,
+          373,
+          373
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        962844,
+        913756
+      ],
+      "force_mass_L2_vs_direct": 0.0040300276802441,
+      "force_mass_L2_vs_analytic": 0.030445398933351,
+      "force_volume_L2_vs_direct": 0.018259430374476,
+      "interface_force_mass_L2_vs_direct": 0.0053511521427835,
+      "potential_mass_L2_vs_direct": 0.00020543911087858,
+      "relative_net_force": 1.8390373501014e-17,
+      "relative_net_torque": 5.0942481909691e-18
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact4",
+      "backend": "cpu",
+      "median_fmm_ms": 553.5,
+      "fmm_ms_by_launch": [
+        [
+          551,
+          553,
+          566,
+          531
+        ],
+        [
+          552,
+          573,
+          554,
+          549
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        816552,
+        769536
+      ],
+      "force_mass_L2_vs_direct": 0.0012031073209582,
+      "force_mass_L2_vs_analytic": 0.03002599600942,
+      "force_volume_L2_vs_direct": 0.012509515043385,
+      "interface_force_mass_L2_vs_direct": 0.0014911318038922,
+      "potential_mass_L2_vs_direct": 5.9628379843981e-05,
+      "relative_net_force": 4.196651351181e-17,
+      "relative_net_torque": 5.3713006657888e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact4",
+      "backend": "cuda",
+      "median_fmm_ms": 1193.0,
+      "fmm_ms_by_launch": [
+        [
+          1205,
+          1196,
+          1197,
+          1203
+        ],
+        [
+          1187,
+          1189,
+          1190,
+          1187
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        993248,
+        956336
+      ],
+      "force_mass_L2_vs_direct": 0.0012031073209583,
+      "force_mass_L2_vs_analytic": 0.03002599600942,
+      "force_volume_L2_vs_direct": 0.012509515043385,
+      "interface_force_mass_L2_vs_direct": 0.0014911318038922,
+      "potential_mass_L2_vs_direct": 5.9628379844036e-05,
+      "relative_net_force": 1.8335193895225e-17,
+      "relative_net_torque": 1.6377295097304e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact5",
+      "backend": "cpu",
+      "median_fmm_ms": 845.0,
+      "fmm_ms_by_launch": [
+        [
+          867,
+          851,
+          845,
+          839
+        ],
+        [
+          845,
+          845,
+          848,
+          823
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        819644,
+        775580
+      ],
+      "force_mass_L2_vs_direct": 0.00052818414134199,
+      "force_mass_L2_vs_analytic": 0.030070749546159,
+      "force_volume_L2_vs_direct": 0.010121151556988,
+      "interface_force_mass_L2_vs_direct": 0.00073426361820974,
+      "potential_mass_L2_vs_direct": 2.6965574746749e-05,
+      "relative_net_force": 6.8006739528775e-17,
+      "relative_net_torque": 6.9819190943224e-17
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact5",
+      "backend": "cuda",
+      "median_fmm_ms": 1779.5,
+      "fmm_ms_by_launch": [
+        [
+          1787,
+          1792,
+          1780,
+          1779
+        ],
+        [
+          1773,
+          1786,
+          1772,
+          1773
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        1010488,
+        973684
+      ],
+      "force_mass_L2_vs_direct": 0.00052818414134202,
+      "force_mass_L2_vs_analytic": 0.030070749546159,
+      "force_volume_L2_vs_direct": 0.010121151556988,
+      "interface_force_mass_L2_vs_direct": 0.00073426361820983,
+      "potential_mass_L2_vs_direct": 2.6965574746798e-05,
+      "relative_net_force": 3.5553044554232e-17,
+      "relative_net_torque": 3.8668113738638e-17
+    },
+    {
+      "theta": 0.34,
+      "variant": "legacy3",
+      "backend": "cpu",
+      "median_fmm_ms": 1313.0,
+      "fmm_ms_by_launch": [
+        [
+          1400,
+          1367,
+          1326,
+          1300
+        ],
+        [
+          1233,
+          1425,
+          1218,
+          1221
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        836064,
+        793076
+      ],
+      "force_mass_L2_vs_direct": 0.00066368361736681,
+      "force_mass_L2_vs_analytic": 0.029865375586535,
+      "force_volume_L2_vs_direct": 0.0033788148588918,
+      "interface_force_mass_L2_vs_direct": 0.00072940825396339,
+      "potential_mass_L2_vs_direct": 1.8007472841301e-05,
+      "relative_net_force": 1.0962812688896e-16,
+      "relative_net_torque": 1.4288271907219e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "legacy3",
+      "backend": "cuda",
+      "median_fmm_ms": 1305.5,
+      "fmm_ms_by_launch": [
+        [
+          1316,
+          1312,
+          1309,
+          1307
+        ],
+        [
+          1301,
+          1300,
+          1304,
+          1302
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        996168,
+        949204
+      ],
+      "force_mass_L2_vs_direct": 0.00066368361736674,
+      "force_mass_L2_vs_analytic": 0.029865375586535,
+      "force_volume_L2_vs_direct": 0.0033788148588918,
+      "interface_force_mass_L2_vs_direct": 0.0007294082539632,
+      "potential_mass_L2_vs_direct": 1.800747284128e-05,
+      "relative_net_force": 2.7108643164483e-17,
+      "relative_net_torque": 2.1018418743822e-17
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact3",
+      "backend": "cpu",
+      "median_fmm_ms": 1131.0,
+      "fmm_ms_by_launch": [
+        [
+          1209,
+          1093,
+          1182,
+          1085
+        ],
+        [
+          1196,
+          1075,
+          1169,
+          1248
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        834708,
+        792184
+      ],
+      "force_mass_L2_vs_direct": 0.00048554832939006,
+      "force_mass_L2_vs_analytic": 0.030173269315291,
+      "force_volume_L2_vs_direct": 0.0033860959327701,
+      "interface_force_mass_L2_vs_direct": 0.00055058627119971,
+      "potential_mass_L2_vs_direct": 1.8007472841303e-05,
+      "relative_net_force": 1.8082723922963e-16,
+      "relative_net_torque": 2.0604949779922e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact3",
+      "backend": "cuda",
+      "median_fmm_ms": 961.0,
+      "fmm_ms_by_launch": [
+        [
+          964,
+          961,
+          961,
+          962
+        ],
+        [
+          962,
+          961,
+          962,
+          957
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        983948,
+        945804
+      ],
+      "force_mass_L2_vs_direct": 0.00048554832939008,
+      "force_mass_L2_vs_analytic": 0.030173269315291,
+      "force_volume_L2_vs_direct": 0.0033860959327701,
+      "interface_force_mass_L2_vs_direct": 0.00055058627119966,
+      "potential_mass_L2_vs_direct": 1.8007472841276e-05,
+      "relative_net_force": 3.5315277269504e-17,
+      "relative_net_torque": 1.4959445348436e-17
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact4",
+      "backend": "cpu",
+      "median_fmm_ms": 1625.5,
+      "fmm_ms_by_launch": [
+        [
+          1626,
+          1687,
+          1696,
+          1632
+        ],
+        [
+          1614,
+          1607,
+          1609,
+          1619
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        840976,
+        793656
+      ],
+      "force_mass_L2_vs_direct": 9.3332250935728e-05,
+      "force_mass_L2_vs_analytic": 0.030054011509018,
+      "force_volume_L2_vs_direct": 0.0012770123038256,
+      "interface_force_mass_L2_vs_direct": 0.00010487301849768,
+      "potential_mass_L2_vs_direct": 2.9493112498137e-06,
+      "relative_net_force": 1.0207742527635e-16,
+      "relative_net_torque": 1.4359601457249e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact4",
+      "backend": "cuda",
+      "median_fmm_ms": 3260.5,
+      "fmm_ms_by_launch": [
+        [
+          3257,
+          3266,
+          3254,
+          3265
+        ],
+        [
+          3256,
+          3259,
+          3262,
+          3257
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        1079068,
+        1042580
+      ],
+      "force_mass_L2_vs_direct": 9.3332250935734e-05,
+      "force_mass_L2_vs_analytic": 0.030054011509018,
+      "force_volume_L2_vs_direct": 0.0012770123038256,
+      "interface_force_mass_L2_vs_direct": 0.00010487301849773,
+      "potential_mass_L2_vs_direct": 2.9493112497575e-06,
+      "relative_net_force": 1.2966324061556e-16,
+      "relative_net_torque": 1.7867741492177e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact5",
+      "backend": "cpu",
+      "median_fmm_ms": 2490.0,
+      "fmm_ms_by_launch": [
+        [
+          2494,
+          2540,
+          2506,
+          2467
+        ],
+        [
+          2513,
+          2491,
+          2456,
+          2489
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        846900,
+        798928
+      ],
+      "force_mass_L2_vs_direct": 2.9107417388855e-05,
+      "force_mass_L2_vs_analytic": 0.030058771823866,
+      "force_volume_L2_vs_direct": 0.00052209034446246,
+      "interface_force_mass_L2_vs_direct": 3.6232914447367e-05,
+      "potential_mass_L2_vs_direct": 8.8351099545606e-07,
+      "relative_net_force": 1.188341918596e-16,
+      "relative_net_torque": 1.4780057292761e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact5",
+      "backend": "cuda",
+      "median_fmm_ms": 4816.0,
+      "fmm_ms_by_launch": [
+        [
+          4820,
+          4815,
+          4810,
+          4819
+        ],
+        [
+          4810,
+          4828,
+          4807,
+          4817
+        ]
+      ],
+      "peak_process_rss_kib_by_launch": [
+        1107644,
+        1068552
+      ],
+      "force_mass_L2_vs_direct": 2.9107417388842e-05,
+      "force_mass_L2_vs_analytic": 0.030058771823866,
+      "force_volume_L2_vs_direct": 0.00052209034446244,
+      "interface_force_mass_L2_vs_direct": 3.6232914447421e-05,
+      "potential_mass_L2_vs_direct": 8.8351099547476e-07,
+      "relative_net_force": 1.2485303985176e-16,
+      "relative_net_torque": 1.708080922501e-16
+    }
+  ],
+  "standard_sphere_cpu_accuracy": [
+    {
+      "theta": 0.5,
+      "variant": "legacy3",
+      "force_mass_L2_vs_direct": 0.0054049219776004,
+      "force_mass_L2_vs_analytic": 0.016736065581185,
+      "force_volume_L2_vs_direct": 0.018419824026817,
+      "interface_force_mass_L2_vs_direct": 0.027425759787808,
+      "potential_mass_L2_vs_direct": 0.00026554916252479,
+      "relative_net_force": 1.5440059722757e-16,
+      "relative_net_torque": 1.3634695094058e-16
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact3",
+      "force_mass_L2_vs_direct": 0.00525012003044,
+      "force_mass_L2_vs_analytic": 0.017379677281103,
+      "force_volume_L2_vs_direct": 0.018519210009582,
+      "interface_force_mass_L2_vs_direct": 0.027471835201986,
+      "potential_mass_L2_vs_direct": 0.00026554916252487,
+      "relative_net_force": 1.1640185974509e-16,
+      "relative_net_torque": 1.4638927202333e-16
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact4",
+      "force_mass_L2_vs_direct": 0.0015305420752896,
+      "force_mass_L2_vs_analytic": 0.01608156496937,
+      "force_volume_L2_vs_direct": 0.014641388088941,
+      "interface_force_mass_L2_vs_direct": 0.021633192813072,
+      "potential_mass_L2_vs_direct": 8.4995588895453e-05,
+      "relative_net_force": 1.2460831277719e-16,
+      "relative_net_torque": 1.8858066882894e-16
+    },
+    {
+      "theta": 0.5,
+      "variant": "compact5",
+      "force_mass_L2_vs_direct": 0.00073228742477009,
+      "force_mass_L2_vs_analytic": 0.016055775030182,
+      "force_volume_L2_vs_direct": 0.012224623192957,
+      "interface_force_mass_L2_vs_direct": 0.017997880260828,
+      "potential_mass_L2_vs_direct": 3.6043710767635e-05,
+      "relative_net_force": 1.371476296305e-16,
+      "relative_net_torque": 1.9922838568269e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "legacy3",
+      "force_mass_L2_vs_direct": 0.00066537701269297,
+      "force_mass_L2_vs_analytic": 0.015951640821741,
+      "force_volume_L2_vs_direct": 0.0039538675355831,
+      "interface_force_mass_L2_vs_direct": 0.0067680508257986,
+      "potential_mass_L2_vs_direct": 2.2511138545823e-05,
+      "relative_net_force": 1.0691983493903e-16,
+      "relative_net_torque": 1.0377487440812e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact3",
+      "force_mass_L2_vs_direct": 0.00056977716462963,
+      "force_mass_L2_vs_analytic": 0.016228871429765,
+      "force_volume_L2_vs_direct": 0.0039600428516826,
+      "interface_force_mass_L2_vs_direct": 0.0067626162285429,
+      "potential_mass_L2_vs_direct": 2.2511138545858e-05,
+      "relative_net_force": 2.3837452404242e-16,
+      "relative_net_torque": 2.4261771937821e-16
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact4",
+      "force_mass_L2_vs_direct": 0.00011043961914321,
+      "force_mass_L2_vs_analytic": 0.016082998008998,
+      "force_volume_L2_vs_direct": 0.001411597508995,
+      "interface_force_mass_L2_vs_direct": 0.0023669640764343,
+      "potential_mass_L2_vs_direct": 3.678669758453e-06,
+      "relative_net_force": 4.4146181844869e-17,
+      "relative_net_torque": 3.3990229242142e-17
+    },
+    {
+      "theta": 0.34,
+      "variant": "compact5",
+      "force_mass_L2_vs_direct": 3.5433503065612e-05,
+      "force_mass_L2_vs_analytic": 0.016088016527367,
+      "force_volume_L2_vs_direct": 0.00060630651240776,
+      "interface_force_mass_L2_vs_direct": 0.00096398210161086,
+      "potential_mass_L2_vs_direct": 1.1581072767651e-06,
+      "relative_net_force": 4.2829401948139e-17,
+      "relative_net_torque": 5.8522370670845e-17
+    }
+  ],
+  "direct_sum": {
+    "ordered_distinct_pairs": 21743124480,
+    "CPU_threads": 2,
+    "cpu_affinity": [
+      0,
+      1
+    ],
+    "timing_scope": "Force and potential summation loop only, no reference-cache lookup, I/O, allocation, or long-double check. Double SIMD blocks of 128 sources with long-double accumulation across blocks.",
+    "seconds_by_run": [
+      74.5014,
+      74.8679
+    ],
+    "direct_vs_analytic_force_mass_L2_cross": 0.030058912015672,
+    "direct_vs_analytic_force_mass_L2_standard": 0.016089633318133,
+    "cross_sampled_max_relative_error_vs_long_double": 2.4587e-16,
+    "maximum_cellwise_relative_force_difference_from_cached_reference": 3.0543083916030206e-12,
+    "CPU_reference_sha256": "357aaa3c17b73e1b2723646ed844e2c498555e3a3f4ad771b6cbbf38e419733b",
+    "CUDA_reference_sha256": "e6132c5367df048a3090125e8d1673218b8119c90ca2d570a26722e078656134",
+    "prior_CPU_reference_sha256": "a9d727c747c899cf388bbd039f6f0953b0c015cb7e761988fb107799008dd89a",
+    "note": "All crossing-sphere FMM errors use newly computed direct references. The peak cellwise difference shown compares the new CPU reference with the archived one."
+  },
+  "validation": {
+    "degree5_two_localities": {
+      "theta": 0.34,
+      "variant": "compact5",
+      "fields": "gx,gy,gz,potential, all leaves; one and two HPX MPI localities matched bitwise",
+      "sha256": "ff74215fd4ba8bd67f71be0027f90bf874d4156df877143573aa4964cdfad81f"
+    },
+    "independently_differentiated_degree5_potential_max_component_error": 5.55112e-17,
+    "degree5_two_stage_local_shift_absolute_error": 3.25261e-19,
+    "native_cuda_degree5_profile": {
+      "refined_target_calls": 174,
+      "leaf_target_calls": 1224
+    },
+    "raw_compact_degree5_force_RMS_delta_corrected": 4.73568e-17,
+    "coupled_hydro_gravity_degree5": {
+      "problem": "SOD, one step, level 2",
+      "max_CPU_GPU_acceleration_component_relative_RMS": 1.995523034e-15,
+      "CUDA_profile": "Both corrected RHO and density-derivative kernels ran on refined and leaf targets."
+    }
+  }
+}

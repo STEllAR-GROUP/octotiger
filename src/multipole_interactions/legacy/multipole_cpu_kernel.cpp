@@ -23,6 +23,47 @@ namespace octotiger {
 namespace fmm {
     namespace multipole_interactions {
 
+        namespace {
+            // A final pack may cover fewer cells than a vector on custom grid sizes.
+            // For the usual divisible sizes the partial-pack paths compile away.
+            struct cell_pack {
+                explicit cell_pack(size_t z) : remaining(INX - z) {}
+
+                m2m_vector load(const real* source) const {
+                    if constexpr (INX % m2m_vector::size() != 0) {
+                        if (remaining < m2m_vector::size()) {
+                            m2m_vector result(source[0]);
+                            for (size_t lane = 1; lane < remaining; ++lane)
+                                result[lane] = source[lane];
+                            return result;
+                        }
+                    }
+                    return m2m_vector(source, Vc::Unaligned);
+                }
+
+                template <bool Add>
+                void store(real* target, const m2m_vector& value) const {
+                    if constexpr (INX % m2m_vector::size() != 0) {
+                        if (remaining < m2m_vector::size()) {
+                            for (size_t lane = 0; lane < remaining; ++lane) {
+                                if constexpr (Add)
+                                    target[lane] += value[lane];
+                                else
+                                    target[lane] = value[lane];
+                            }
+                            return;
+                        }
+                    }
+                    if constexpr (Add)
+                        (m2m_vector(target, Vc::Unaligned) + value).store(target, Vc::Unaligned);
+                    else
+                        value.store(target, Vc::Unaligned);
+                }
+
+                size_t remaining;
+            };
+        }
+
         multipole_cpu_kernel::multipole_cpu_kernel()
           : theta_rec_squared(sqr(1.0 / opts().theta)) {
             for (size_t i = 0; i < m2m_int_vector::size(); i++) {
@@ -81,12 +122,17 @@ namespace fmm {
             }
         }
         void multipole_cpu_kernel::apply_stencil_non_blocked(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const cpu_monopole_buffer_t& mons,
+            const multipole_field& source,
+            const real* center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const real* mons,
             const std::vector<bool>& stencil, const std::vector<bool>& inner_stencil,
             gsolve_type type) {
+            const auto interact = type == RHO
+                ? (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_interaction_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_interaction_rho<20>)
+                : (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_interaction_non_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_interaction_non_rho<20>);
             for (size_t i0 = 0; i0 < INNER_CELLS_PER_DIRECTION; i0++) {
                 for (size_t i1 = 0; i1 < INNER_CELLS_PER_DIRECTION; i1++) {
                     // for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2++) {
@@ -110,51 +156,37 @@ namespace fmm {
                         // -> maps to the same for some SIMD lanes
                         cell_index_coarse.transform_coarse();
 
-                        if (type == RHO) {
-                            this->non_blocked_interaction_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, mons, cell_index, cell_flat_index,
-                                cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
-                                stencil, inner_stencil, 0);
-                        } else {
-                            this->non_blocked_interaction_non_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, mons, cell_index, cell_flat_index,
-                                cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
-                                stencil, inner_stencil, 0);
-                        }
+                        (this->*interact)(source.data(),
+                            center_of_masses_SoA, potential_expansions_SoA,
+                            angular_corrections_SoA, mons, cell_index, cell_flat_index,
+                            cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
+                            stencil, inner_stencil, 0);
                     }
                 }
             }
         }
         void multipole_cpu_kernel::apply_stencil_root_non_blocked(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const std::vector<bool>& inner_stencil,
+            const multipole_field& source,
+            const fmm_field<3>& center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const std::vector<bool>& inner_stencil,
             gsolve_type type) {
+            const auto interact = type == RHO
+                ? (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_root_interaction_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_root_interaction_rho<20>)
+                : (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_root_interaction_non_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_root_interaction_non_rho<20>);
             for (size_t i0 = 0; i0 < INNER_CELLS_PER_DIRECTION; i0++) {
                 for (size_t i1 = 0; i1 < INNER_CELLS_PER_DIRECTION; i1++) {
                     for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2 += m2m_vector::size()) {
-                        const multiindex<> cell_index(i0 + INNER_CELLS_PADDING_DEPTH,
-                            i1 + INNER_CELLS_PADDING_DEPTH, i2 + INNER_CELLS_PADDING_DEPTH);
-                        const int64_t cell_flat_index =
-                            to_flat_index_padded(cell_index);    // iii0...
                         const multiindex<> cell_index_unpadded(i0, i1, i2);
                         const int64_t cell_flat_index_unpadded =
                             to_inner_flat_index_not_padded(cell_index_unpadded);
 
-                        if (type == RHO) {
-                            this->non_blocked_root_interaction_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, cell_index, cell_flat_index,
-                                cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
-                        } else {
-                            this->non_blocked_root_interaction_non_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, cell_index, cell_flat_index,
-                                cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
-                        }
+                        (this->*interact)(source.data(),
+                            center_of_masses_SoA, potential_expansions_SoA,
+                            angular_corrections_SoA,
+                            cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
                     }
                 }
             }
@@ -205,8 +237,8 @@ namespace fmm {
             for (size_t inner_stencil_index = 0; inner_stencil_index < STENCIL_BLOCKING &&
                  outer_stencil_index + inner_stencil_index < stencil.stencil_elements.size();
                  inner_stencil_index += 1) {
-                const bool phase_one =
-                    stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index];
+                if (!stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index])
+                    continue;
                 const multiindex<>& stencil_element =
                     stencil.stencil_elements[outer_stencil_index + inner_stencil_index];
                 const multiindex<> interaction_partner_index(cell_index.x + stencil_element.x,
@@ -242,11 +274,9 @@ namespace fmm {
                 Y[1] = center_of_masses_SoA.value<1, m2m_vector>(interaction_partner_flat_index);
                 Y[2] = center_of_masses_SoA.value<2, m2m_vector>(interaction_partner_flat_index);
 
-                m2m_vector::mask_type mask_phase_one(phase_one);
 
                 Vc::where(mask, m_partner[0]) =
                     m2m_vector(mons.data() + interaction_partner_flat_index);
-                mask = mask & mask_phase_one;    // do not load multipoles outside the inner stencil
                 Vc::where(mask, m_partner[0]) = m_partner[0] +
                     local_expansions_SoA.value<0, m2m_vector>(interaction_partner_flat_index);
                 Vc::where(mask, m_partner[1]) =
@@ -391,8 +421,8 @@ namespace fmm {
             for (size_t inner_stencil_index = 0; inner_stencil_index < STENCIL_BLOCKING &&
                  outer_stencil_index + inner_stencil_index < stencil.stencil_elements.size();
                  inner_stencil_index += 1) {
-                const bool phase_one =
-                    stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index];
+                if (!stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index])
+                    continue;
                 const multiindex<>& stencil_element =
                     stencil.stencil_elements[outer_stencil_index + inner_stencil_index];
                 const multiindex<> interaction_partner_index(cell_index.x + stencil_element.x,
@@ -428,11 +458,9 @@ namespace fmm {
                 Y[1] = center_of_masses_SoA.value<1, m2m_vector>(interaction_partner_flat_index);
                 Y[2] = center_of_masses_SoA.value<2, m2m_vector>(interaction_partner_flat_index);
 
-                m2m_vector::mask_type mask_phase_one(phase_one);
 
                 Vc::where(mask, m_partner[0]) =
                     m2m_vector(mons.data() + interaction_partner_flat_index);
-                mask = mask & mask_phase_one;    // do not load multipoles outside the inner stencil
                 Vc::where(mask, m_partner[0]) = m_partner[0] +
                     local_expansions_SoA.value<0, m2m_vector>(interaction_partner_flat_index);
                 Vc::where(mask, m_partner[1]) =
@@ -543,44 +571,28 @@ namespace fmm {
             }
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_interaction_rho(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const cpu_monopole_buffer_t& mons,
+            const real* local_expansions_SoA,
+            const real* center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const real* mons,
             const multiindex<>& cell_index, const size_t cell_flat_index,
             const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
             const std::vector<bool>& stencil, const std::vector<bool>& inner_mask,
             const size_t outer_stencil_index) {
+            constexpr size_t stride = ENTRIES + SOA_PADDING;
+            const cell_pack pack(cell_index_unpadded.z);
             m2m_vector X[3];
-            X[0] = center_of_masses_SoA.value<0, m2m_vector>(cell_flat_index);
-            X[1] = center_of_masses_SoA.value<1, m2m_vector>(cell_flat_index);
-            X[2] = center_of_masses_SoA.value<2, m2m_vector>(cell_flat_index);
+            for (size_t c = 0; c < NDIM; ++c)
+                X[c] = pack.load(center_of_masses_SoA + c * stride + cell_flat_index);
             m2m_vector tmpstore[20];
             m2m_vector tmp_corrections[3];
 
-            m2m_vector m_cell[20];
-            m_cell[0] = local_expansions_SoA.value<0, m2m_vector>(cell_flat_index);
-            m_cell[1] = local_expansions_SoA.value<1, m2m_vector>(cell_flat_index);
-            m_cell[2] = local_expansions_SoA.value<2, m2m_vector>(cell_flat_index);
-            m_cell[3] = local_expansions_SoA.value<3, m2m_vector>(cell_flat_index);
-            m_cell[4] = local_expansions_SoA.value<4, m2m_vector>(cell_flat_index);
-            m_cell[5] = local_expansions_SoA.value<5, m2m_vector>(cell_flat_index);
-            m_cell[6] = local_expansions_SoA.value<6, m2m_vector>(cell_flat_index);
-            m_cell[7] = local_expansions_SoA.value<7, m2m_vector>(cell_flat_index);
-            m_cell[8] = local_expansions_SoA.value<8, m2m_vector>(cell_flat_index);
-            m_cell[9] = local_expansions_SoA.value<9, m2m_vector>(cell_flat_index);
-            m_cell[10] = local_expansions_SoA.value<10, m2m_vector>(cell_flat_index);
-            m_cell[11] = local_expansions_SoA.value<11, m2m_vector>(cell_flat_index);
-            m_cell[12] = local_expansions_SoA.value<12, m2m_vector>(cell_flat_index);
-            m_cell[13] = local_expansions_SoA.value<13, m2m_vector>(cell_flat_index);
-            m_cell[14] = local_expansions_SoA.value<14, m2m_vector>(cell_flat_index);
-            m_cell[15] = local_expansions_SoA.value<15, m2m_vector>(cell_flat_index);
-            m_cell[16] = local_expansions_SoA.value<16, m2m_vector>(cell_flat_index);
-            m_cell[17] = local_expansions_SoA.value<17, m2m_vector>(cell_flat_index);
-            m_cell[18] = local_expansions_SoA.value<18, m2m_vector>(cell_flat_index);
-            m_cell[19] = local_expansions_SoA.value<19, m2m_vector>(cell_flat_index);
+            m2m_vector m_cell[SourceComponents];
+            for (size_t c = 0; c < SourceComponents; ++c)
+                m_cell[c] = pack.load(local_expansions_SoA + c * stride + cell_flat_index);
 
             m2m_vector Y[3];
 
@@ -600,7 +612,6 @@ namespace fmm {
                             continue;
                         }
                         calculated++;
-                        const bool phase_one = inner_mask[index];
                         const multiindex<> stencil_element(stencil_x, stencil_y, stencil_z);
                         const multiindex<> interaction_partner_index(
                             cell_index.x + stencil_element.x, cell_index.y + stencil_element.y,
@@ -632,61 +643,16 @@ namespace fmm {
                         }
                         changed_data = true;
 
-                        m2m_vector m_partner[20];
-                        Y[0] = center_of_masses_SoA.value<0, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Y[1] = center_of_masses_SoA.value<1, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Y[2] = center_of_masses_SoA.value<2, m2m_vector>(
-                            interaction_partner_flat_index);
-
-                        m2m_vector::mask_type mask_phase_one(phase_one);
+                        m2m_vector m_partner[SourceComponents];
+                        for (size_t c = 0; c < NDIM; ++c)
+                            Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
                         Vc::where(mask, m_partner[0]) =
-                            m2m_vector(mons.data() + interaction_partner_flat_index);
-                        mask = mask &
-                            mask_phase_one;    // do not load multipoles outside the inner stencil
+                            pack.load(mons + interaction_partner_flat_index);
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
-                            local_expansions_SoA.value<0, m2m_vector>(
-                                interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) = local_expansions_SoA.value<1, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) = local_expansions_SoA.value<2, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) = local_expansions_SoA.value<3, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) = local_expansions_SoA.value<4, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) = local_expansions_SoA.value<5, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) = local_expansions_SoA.value<6, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) = local_expansions_SoA.value<7, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) = local_expansions_SoA.value<8, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) = local_expansions_SoA.value<9, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) = local_expansions_SoA.value<10, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) = local_expansions_SoA.value<11, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) = local_expansions_SoA.value<12, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) = local_expansions_SoA.value<13, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) = local_expansions_SoA.value<14, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) = local_expansions_SoA.value<15, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) = local_expansions_SoA.value<16, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) = local_expansions_SoA.value<17, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) = local_expansions_SoA.value<18, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) = local_expansions_SoA.value<19, m2m_vector>(
-                            interaction_partner_flat_index);
+                            pack.load(local_expansions_SoA + interaction_partner_flat_index);
+                        for (size_t c = 1; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = pack.load(local_expansions_SoA + c * stride + interaction_partner_flat_index);
 
                         compute_kernel_rho(X, Y, m_partner, tmpstore, tmp_corrections, m_cell,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {
@@ -696,96 +662,32 @@ namespace fmm {
                 }
             }
             if (changed_data) {
-                tmpstore[0] = tmpstore[0] +
-                    potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[1] = tmpstore[1] +
-                    potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[2] = tmpstore[2] +
-                    potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[3] = tmpstore[3] +
-                    potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[4] = tmpstore[4] +
-                    potential_expansions_SoA.value<4, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[5] = tmpstore[5] +
-                    potential_expansions_SoA.value<5, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[6] = tmpstore[6] +
-                    potential_expansions_SoA.value<6, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[7] = tmpstore[7] +
-                    potential_expansions_SoA.value<7, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[8] = tmpstore[8] +
-                    potential_expansions_SoA.value<8, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[9] = tmpstore[9] +
-                    potential_expansions_SoA.value<9, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[10] = tmpstore[10] +
-                    potential_expansions_SoA.value<10, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[11] = tmpstore[11] +
-                    potential_expansions_SoA.value<11, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[12] = tmpstore[12] +
-                    potential_expansions_SoA.value<12, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[13] = tmpstore[13] +
-                    potential_expansions_SoA.value<13, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[14] = tmpstore[14] +
-                    potential_expansions_SoA.value<14, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[15] = tmpstore[15] +
-                    potential_expansions_SoA.value<15, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[16] = tmpstore[16] +
-                    potential_expansions_SoA.value<16, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[17] = tmpstore[17] +
-                    potential_expansions_SoA.value<17, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[18] = tmpstore[18] +
-                    potential_expansions_SoA.value<18, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[19] = tmpstore[19] +
-                    potential_expansions_SoA.value<19, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[0].store(potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded));
-                tmpstore[1].store(potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded));
-                tmpstore[2].store(potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded));
-                tmpstore[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
-                tmpstore[4].store(potential_expansions_SoA.pointer<4>(cell_flat_index_unpadded));
-                tmpstore[5].store(potential_expansions_SoA.pointer<5>(cell_flat_index_unpadded));
-                tmpstore[6].store(potential_expansions_SoA.pointer<6>(cell_flat_index_unpadded));
-                tmpstore[7].store(potential_expansions_SoA.pointer<7>(cell_flat_index_unpadded));
-                tmpstore[8].store(potential_expansions_SoA.pointer<8>(cell_flat_index_unpadded));
-                tmpstore[9].store(potential_expansions_SoA.pointer<9>(cell_flat_index_unpadded));
-                tmpstore[10].store(potential_expansions_SoA.pointer<10>(cell_flat_index_unpadded));
-                tmpstore[11].store(potential_expansions_SoA.pointer<11>(cell_flat_index_unpadded));
-                tmpstore[12].store(potential_expansions_SoA.pointer<12>(cell_flat_index_unpadded));
-                tmpstore[13].store(potential_expansions_SoA.pointer<13>(cell_flat_index_unpadded));
-                tmpstore[14].store(potential_expansions_SoA.pointer<14>(cell_flat_index_unpadded));
-                tmpstore[15].store(potential_expansions_SoA.pointer<15>(cell_flat_index_unpadded));
-                tmpstore[16].store(potential_expansions_SoA.pointer<16>(cell_flat_index_unpadded));
-                tmpstore[17].store(potential_expansions_SoA.pointer<17>(cell_flat_index_unpadded));
-                tmpstore[18].store(potential_expansions_SoA.pointer<18>(cell_flat_index_unpadded));
-                tmpstore[19].store(potential_expansions_SoA.pointer<19>(cell_flat_index_unpadded));
-
-                tmp_corrections[0] = tmp_corrections[0] +
-                    angular_corrections_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-                tmp_corrections[1] = tmp_corrections[1] +
-                    angular_corrections_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-                tmp_corrections[2] = tmp_corrections[2] +
-                    angular_corrections_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-                tmp_corrections[0].store(
-                    angular_corrections_SoA.pointer<0>(cell_flat_index_unpadded));
-                tmp_corrections[1].store(
-                    angular_corrections_SoA.pointer<1>(cell_flat_index_unpadded));
-                tmp_corrections[2].store(
-                    angular_corrections_SoA.pointer<2>(cell_flat_index_unpadded));
+                for (size_t c = 0; c < 20; ++c) {
+                    auto* out = potential_expansions_SoA.component(c) + cell_flat_index_unpadded;
+                    pack.store<true>(out, tmpstore[c]);
+                }
             }
+            for (size_t c = 0; c < NDIM; ++c)
+                pack.store<false>(angular_corrections_SoA.component(c) + cell_flat_index_unpadded,
+                    tmp_corrections[c]);
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_interaction_non_rho(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const cpu_monopole_buffer_t& mons,
+            const real* local_expansions_SoA,
+            const real* center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const real* mons,
             const multiindex<>& cell_index, const size_t cell_flat_index,
             const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
             const std::vector<bool>& stencil, const std::vector<bool>& inner_mask,
             const size_t outer_stencil_index) {
+            constexpr size_t stride = ENTRIES + SOA_PADDING;
+            const cell_pack pack(cell_index_unpadded.z);
             m2m_vector X[3];
-            X[0] = center_of_masses_SoA.value<0, m2m_vector>(cell_flat_index);
-            X[1] = center_of_masses_SoA.value<1, m2m_vector>(cell_flat_index);
-            X[2] = center_of_masses_SoA.value<2, m2m_vector>(cell_flat_index);
+            for (size_t c = 0; c < NDIM; ++c)
+                X[c] = pack.load(center_of_masses_SoA + c * stride + cell_flat_index);
             m2m_vector tmpstore[20];
 
             m2m_vector Y[3];
@@ -812,7 +714,6 @@ namespace fmm {
                             cell_index.x + stencil_element.x, cell_index.y + stencil_element.y,
                             cell_index.z + stencil_element.z);
 
-                        const bool phase_one = inner_mask[index];
 
                         const size_t interaction_partner_flat_index =
                             to_flat_index_padded(interaction_partner_index);    // iii1n
@@ -840,61 +741,16 @@ namespace fmm {
                         }
                         changed_data = true;
 
-                        m2m_vector m_partner[20];
-                        Y[0] = center_of_masses_SoA.value<0, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Y[1] = center_of_masses_SoA.value<1, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Y[2] = center_of_masses_SoA.value<2, m2m_vector>(
-                            interaction_partner_flat_index);
-
-                        m2m_vector::mask_type mask_phase_one(phase_one);
+                        m2m_vector m_partner[SourceComponents];
+                        for (size_t c = 0; c < NDIM; ++c)
+                            Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
                         Vc::where(mask, m_partner[0]) =
-                            m2m_vector(mons.data() + interaction_partner_flat_index);
-                        mask = mask &
-                            mask_phase_one;    // do not load multipoles outside the inner stencil
+                            pack.load(mons + interaction_partner_flat_index);
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
-                            local_expansions_SoA.value<0, m2m_vector>(
-                                interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) = local_expansions_SoA.value<1, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) = local_expansions_SoA.value<2, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) = local_expansions_SoA.value<3, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) = local_expansions_SoA.value<4, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) = local_expansions_SoA.value<5, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) = local_expansions_SoA.value<6, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) = local_expansions_SoA.value<7, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) = local_expansions_SoA.value<8, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) = local_expansions_SoA.value<9, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) = local_expansions_SoA.value<10, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) = local_expansions_SoA.value<11, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) = local_expansions_SoA.value<12, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) = local_expansions_SoA.value<13, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) = local_expansions_SoA.value<14, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) = local_expansions_SoA.value<15, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) = local_expansions_SoA.value<16, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) = local_expansions_SoA.value<17, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) = local_expansions_SoA.value<18, m2m_vector>(
-                            interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) = local_expansions_SoA.value<19, m2m_vector>(
-                            interaction_partner_flat_index);
+                            pack.load(local_expansions_SoA + interaction_partner_flat_index);
+                        for (size_t c = 1; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = pack.load(local_expansions_SoA + c * stride + interaction_partner_flat_index);
 
                         compute_kernel_non_rho(X, Y, m_partner, tmpstore,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {
@@ -904,105 +760,31 @@ namespace fmm {
                 }
             }
             if (changed_data) {
-                tmpstore[0] = tmpstore[0] +
-                    potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[1] = tmpstore[1] +
-                    potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[2] = tmpstore[2] +
-                    potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[3] = tmpstore[3] +
-                    potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[4] = tmpstore[4] +
-                    potential_expansions_SoA.value<4, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[5] = tmpstore[5] +
-                    potential_expansions_SoA.value<5, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[6] = tmpstore[6] +
-                    potential_expansions_SoA.value<6, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[7] = tmpstore[7] +
-                    potential_expansions_SoA.value<7, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[8] = tmpstore[8] +
-                    potential_expansions_SoA.value<8, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[9] = tmpstore[9] +
-                    potential_expansions_SoA.value<9, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[10] = tmpstore[10] +
-                    potential_expansions_SoA.value<10, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[11] = tmpstore[11] +
-                    potential_expansions_SoA.value<11, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[12] = tmpstore[12] +
-                    potential_expansions_SoA.value<12, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[13] = tmpstore[13] +
-                    potential_expansions_SoA.value<13, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[14] = tmpstore[14] +
-                    potential_expansions_SoA.value<14, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[15] = tmpstore[15] +
-                    potential_expansions_SoA.value<15, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[16] = tmpstore[16] +
-                    potential_expansions_SoA.value<16, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[17] = tmpstore[17] +
-                    potential_expansions_SoA.value<17, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[18] = tmpstore[18] +
-                    potential_expansions_SoA.value<18, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[19] = tmpstore[19] +
-                    potential_expansions_SoA.value<19, m2m_vector>(cell_flat_index_unpadded);
-                tmpstore[0].store(potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded));
-                tmpstore[1].store(potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded));
-                tmpstore[2].store(potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded));
-                tmpstore[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
-                tmpstore[4].store(potential_expansions_SoA.pointer<4>(cell_flat_index_unpadded));
-                tmpstore[5].store(potential_expansions_SoA.pointer<5>(cell_flat_index_unpadded));
-                tmpstore[6].store(potential_expansions_SoA.pointer<6>(cell_flat_index_unpadded));
-                tmpstore[7].store(potential_expansions_SoA.pointer<7>(cell_flat_index_unpadded));
-                tmpstore[8].store(potential_expansions_SoA.pointer<8>(cell_flat_index_unpadded));
-                tmpstore[9].store(potential_expansions_SoA.pointer<9>(cell_flat_index_unpadded));
-                tmpstore[10].store(potential_expansions_SoA.pointer<10>(cell_flat_index_unpadded));
-                tmpstore[11].store(potential_expansions_SoA.pointer<11>(cell_flat_index_unpadded));
-                tmpstore[12].store(potential_expansions_SoA.pointer<12>(cell_flat_index_unpadded));
-                tmpstore[13].store(potential_expansions_SoA.pointer<13>(cell_flat_index_unpadded));
-                tmpstore[14].store(potential_expansions_SoA.pointer<14>(cell_flat_index_unpadded));
-                tmpstore[15].store(potential_expansions_SoA.pointer<15>(cell_flat_index_unpadded));
-                tmpstore[16].store(potential_expansions_SoA.pointer<16>(cell_flat_index_unpadded));
-                tmpstore[17].store(potential_expansions_SoA.pointer<17>(cell_flat_index_unpadded));
-                tmpstore[18].store(potential_expansions_SoA.pointer<18>(cell_flat_index_unpadded));
-                tmpstore[19].store(potential_expansions_SoA.pointer<19>(cell_flat_index_unpadded));
+                for (size_t c = 0; c < 20; ++c) {
+                    auto* out = potential_expansions_SoA.component(c) + cell_flat_index_unpadded;
+                    pack.store<true>(out, tmpstore[c]);
+                }
             }
         }
 
         // root kernels
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_root_interaction_rho(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
-            const size_t cell_flat_index, const multiindex<>& cell_index_unpadded,
+            const real* local_expansions_SoA,
+            const fmm_field<3>& center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const multiindex<>& cell_index_unpadded,
             const size_t cell_flat_index_unpadded, const std::vector<bool>& inner_mask) {
+            const cell_pack pack(cell_index_unpadded.z);
             m2m_vector X[3];
-            X[0] = center_of_masses_SoA.value<0, m2m_vector>(cell_flat_index);
-            X[1] = center_of_masses_SoA.value<1, m2m_vector>(cell_flat_index);
-            X[2] = center_of_masses_SoA.value<2, m2m_vector>(cell_flat_index);
+            for (size_t c = 0; c < NDIM; ++c)
+                X[c] = pack.load(center_of_masses_SoA.component(c) + cell_flat_index_unpadded);
             m2m_vector tmpstore[20];
             m2m_vector tmp_corrections[3];
 
-            m2m_vector m_cell[20];
-            m_cell[0] = local_expansions_SoA.value<0, m2m_vector>(cell_flat_index);
-            m_cell[1] = local_expansions_SoA.value<1, m2m_vector>(cell_flat_index);
-            m_cell[2] = local_expansions_SoA.value<2, m2m_vector>(cell_flat_index);
-            m_cell[3] = local_expansions_SoA.value<3, m2m_vector>(cell_flat_index);
-            m_cell[4] = local_expansions_SoA.value<4, m2m_vector>(cell_flat_index);
-            m_cell[5] = local_expansions_SoA.value<5, m2m_vector>(cell_flat_index);
-            m_cell[6] = local_expansions_SoA.value<6, m2m_vector>(cell_flat_index);
-            m_cell[7] = local_expansions_SoA.value<7, m2m_vector>(cell_flat_index);
-            m_cell[8] = local_expansions_SoA.value<8, m2m_vector>(cell_flat_index);
-            m_cell[9] = local_expansions_SoA.value<9, m2m_vector>(cell_flat_index);
-            m_cell[10] = local_expansions_SoA.value<10, m2m_vector>(cell_flat_index);
-            m_cell[11] = local_expansions_SoA.value<11, m2m_vector>(cell_flat_index);
-            m_cell[12] = local_expansions_SoA.value<12, m2m_vector>(cell_flat_index);
-            m_cell[13] = local_expansions_SoA.value<13, m2m_vector>(cell_flat_index);
-            m_cell[14] = local_expansions_SoA.value<14, m2m_vector>(cell_flat_index);
-            m_cell[15] = local_expansions_SoA.value<15, m2m_vector>(cell_flat_index);
-            m_cell[16] = local_expansions_SoA.value<16, m2m_vector>(cell_flat_index);
-            m_cell[17] = local_expansions_SoA.value<17, m2m_vector>(cell_flat_index);
-            m_cell[18] = local_expansions_SoA.value<18, m2m_vector>(cell_flat_index);
-            m_cell[19] = local_expansions_SoA.value<19, m2m_vector>(cell_flat_index);
+            m2m_vector m_cell[SourceComponents];
+            for (size_t c = 0; c < SourceComponents; ++c)
+                m_cell[c] = pack.load(local_expansions_SoA + c * INNER_CELLS + cell_flat_index_unpadded);
 
             for (int x = 0; x < INX; x++) {
                 const int stencil_x = x - cell_index_unpadded.x;
@@ -1030,59 +812,16 @@ namespace fmm {
 
                         if (!Vc::any_of(mask))
                             continue;
-                        const multiindex<> interaction_partner_index(x + INX, y + INX, z + INX);
+                        const multiindex<> interaction_partner_index(x, y, z);
                         const size_t interaction_partner_flat_index =
-                            to_flat_index_padded(interaction_partner_index);
+                            to_inner_flat_index_not_padded(interaction_partner_index);
 
-                        m2m_vector m_partner[20];
+                        m2m_vector m_partner[SourceComponents];
                         m2m_vector Y[3];
-                        Vc::where(mask, Y[0]) =
-                            center_of_masses_SoA.at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, Y[1]) =
-                            center_of_masses_SoA.at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, Y[2]) =
-                            center_of_masses_SoA.at<2>(interaction_partner_flat_index);
-
-                        Vc::where(mask, m_partner[0]) =
-                            local_expansions_SoA.at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) =
-                            local_expansions_SoA.at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) =
-                            local_expansions_SoA.at<2>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) =
-                            local_expansions_SoA.at<3>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) =
-                            local_expansions_SoA.at<4>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) =
-                            local_expansions_SoA.at<5>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) =
-                            local_expansions_SoA.at<6>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) =
-                            local_expansions_SoA.at<7>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) =
-                            local_expansions_SoA.at<8>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) =
-                            local_expansions_SoA.at<9>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) =
-                            local_expansions_SoA.at<10>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) =
-                            local_expansions_SoA.at<11>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) =
-                            local_expansions_SoA.at<12>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) =
-                            local_expansions_SoA.at<13>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) =
-                            local_expansions_SoA.at<14>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) =
-                            local_expansions_SoA.at<15>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) =
-                            local_expansions_SoA.at<16>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) =
-                            local_expansions_SoA.at<17>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) =
-                            local_expansions_SoA.at<18>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) =
-                            local_expansions_SoA.at<19>(interaction_partner_flat_index);
+                        for (size_t c = 0; c < NDIM; ++c)
+                            Vc::where(mask, Y[c]) = center_of_masses_SoA(c, interaction_partner_flat_index);
+                        for (size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA[c * INNER_CELLS + interaction_partner_flat_index];
 
                         compute_kernel_rho(X, Y, m_partner, tmpstore, tmp_corrections, m_cell,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {
@@ -1091,89 +830,26 @@ namespace fmm {
                     }
                 }
             }
-            tmpstore[0] = tmpstore[0] +
-                potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[1] = tmpstore[1] +
-                potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[2] = tmpstore[2] +
-                potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[3] = tmpstore[3] +
-                potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[4] = tmpstore[4] +
-                potential_expansions_SoA.value<4, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[5] = tmpstore[5] +
-                potential_expansions_SoA.value<5, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[6] = tmpstore[6] +
-                potential_expansions_SoA.value<6, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[7] = tmpstore[7] +
-                potential_expansions_SoA.value<7, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[8] = tmpstore[8] +
-                potential_expansions_SoA.value<8, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[9] = tmpstore[9] +
-                potential_expansions_SoA.value<9, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[10] = tmpstore[10] +
-                potential_expansions_SoA.value<10, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[11] = tmpstore[11] +
-                potential_expansions_SoA.value<11, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[12] = tmpstore[12] +
-                potential_expansions_SoA.value<12, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[13] = tmpstore[13] +
-                potential_expansions_SoA.value<13, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[14] = tmpstore[14] +
-                potential_expansions_SoA.value<14, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[15] = tmpstore[15] +
-                potential_expansions_SoA.value<15, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[16] = tmpstore[16] +
-                potential_expansions_SoA.value<16, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[17] = tmpstore[17] +
-                potential_expansions_SoA.value<17, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[18] = tmpstore[18] +
-                potential_expansions_SoA.value<18, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[19] = tmpstore[19] +
-                potential_expansions_SoA.value<19, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[0].store(potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded));
-            tmpstore[1].store(potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded));
-            tmpstore[2].store(potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded));
-            tmpstore[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
-            tmpstore[4].store(potential_expansions_SoA.pointer<4>(cell_flat_index_unpadded));
-            tmpstore[5].store(potential_expansions_SoA.pointer<5>(cell_flat_index_unpadded));
-            tmpstore[6].store(potential_expansions_SoA.pointer<6>(cell_flat_index_unpadded));
-            tmpstore[7].store(potential_expansions_SoA.pointer<7>(cell_flat_index_unpadded));
-            tmpstore[8].store(potential_expansions_SoA.pointer<8>(cell_flat_index_unpadded));
-            tmpstore[9].store(potential_expansions_SoA.pointer<9>(cell_flat_index_unpadded));
-            tmpstore[10].store(potential_expansions_SoA.pointer<10>(cell_flat_index_unpadded));
-            tmpstore[11].store(potential_expansions_SoA.pointer<11>(cell_flat_index_unpadded));
-            tmpstore[12].store(potential_expansions_SoA.pointer<12>(cell_flat_index_unpadded));
-            tmpstore[13].store(potential_expansions_SoA.pointer<13>(cell_flat_index_unpadded));
-            tmpstore[14].store(potential_expansions_SoA.pointer<14>(cell_flat_index_unpadded));
-            tmpstore[15].store(potential_expansions_SoA.pointer<15>(cell_flat_index_unpadded));
-            tmpstore[16].store(potential_expansions_SoA.pointer<16>(cell_flat_index_unpadded));
-            tmpstore[17].store(potential_expansions_SoA.pointer<17>(cell_flat_index_unpadded));
-            tmpstore[18].store(potential_expansions_SoA.pointer<18>(cell_flat_index_unpadded));
-            tmpstore[19].store(potential_expansions_SoA.pointer<19>(cell_flat_index_unpadded));
-
-            tmp_corrections[0] = tmp_corrections[0] +
-                angular_corrections_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-            tmp_corrections[1] = tmp_corrections[1] +
-                angular_corrections_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-            tmp_corrections[2] = tmp_corrections[2] +
-                angular_corrections_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-            tmp_corrections[0].store(angular_corrections_SoA.pointer<0>(cell_flat_index_unpadded));
-            tmp_corrections[1].store(angular_corrections_SoA.pointer<1>(cell_flat_index_unpadded));
-            tmp_corrections[2].store(angular_corrections_SoA.pointer<2>(cell_flat_index_unpadded));
+            for (size_t c = 0; c < 20; ++c) {
+                auto* out = potential_expansions_SoA.component(c) + cell_flat_index_unpadded;
+                pack.store<true>(out, tmpstore[c]);
+            }
+            for (size_t c = 0; c < NDIM; ++c)
+                pack.store<false>(angular_corrections_SoA.component(c) + cell_flat_index_unpadded,
+                    tmp_corrections[c]);
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_root_interaction_non_rho(
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
-            cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
-            const size_t cell_flat_index, const multiindex<>& cell_index_unpadded,
+            const real* local_expansions_SoA,
+            const fmm_field<3>& center_of_masses_SoA,
+            fmm_field<20>& potential_expansions_SoA,
+            fmm_field<3>& angular_corrections_SoA, const multiindex<>& cell_index_unpadded,
             const size_t cell_flat_index_unpadded, const std::vector<bool>& inner_mask) {
+            const cell_pack pack(cell_index_unpadded.z);
             m2m_vector X[3];
-            X[0] = center_of_masses_SoA.value<0, m2m_vector>(cell_flat_index);
-            X[1] = center_of_masses_SoA.value<1, m2m_vector>(cell_flat_index);
-            X[2] = center_of_masses_SoA.value<2, m2m_vector>(cell_flat_index);
+            for (size_t c = 0; c < NDIM; ++c)
+                X[c] = pack.load(center_of_masses_SoA.component(c) + cell_flat_index_unpadded);
             m2m_vector tmpstore[20];
 
             for (int x = 0; x < INX; x++) {
@@ -1202,58 +878,15 @@ namespace fmm {
 
                         if (!Vc::any_of(mask))
                             continue;
-                        const multiindex<> interaction_partner_index(x + INX, y + INX, z + INX);
+                        const multiindex<> interaction_partner_index(x, y, z);
                         const size_t interaction_partner_flat_index =
-                            to_flat_index_padded(interaction_partner_index);
-                        m2m_vector m_partner[20];
+                            to_inner_flat_index_not_padded(interaction_partner_index);
+                        m2m_vector m_partner[SourceComponents];
                         m2m_vector Y[3];
-                        Vc::where(mask, Y[0]) =
-                            center_of_masses_SoA.at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, Y[1]) =
-                            center_of_masses_SoA.at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, Y[2]) =
-                            center_of_masses_SoA.at<2>(interaction_partner_flat_index);
-
-                        Vc::where(mask, m_partner[0]) =
-                            local_expansions_SoA.at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) =
-                            local_expansions_SoA.at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) =
-                            local_expansions_SoA.at<2>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) =
-                            local_expansions_SoA.at<3>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) =
-                            local_expansions_SoA.at<4>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) =
-                            local_expansions_SoA.at<5>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) =
-                            local_expansions_SoA.at<6>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) =
-                            local_expansions_SoA.at<7>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) =
-                            local_expansions_SoA.at<8>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) =
-                            local_expansions_SoA.at<9>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) =
-                            local_expansions_SoA.at<10>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) =
-                            local_expansions_SoA.at<11>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) =
-                            local_expansions_SoA.at<12>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) =
-                            local_expansions_SoA.at<13>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) =
-                            local_expansions_SoA.at<14>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) =
-                            local_expansions_SoA.at<15>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) =
-                            local_expansions_SoA.at<16>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) =
-                            local_expansions_SoA.at<17>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) =
-                            local_expansions_SoA.at<18>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) =
-                            local_expansions_SoA.at<19>(interaction_partner_flat_index);
+                        for (size_t c = 0; c < NDIM; ++c)
+                            Vc::where(mask, Y[c]) = center_of_masses_SoA(c, interaction_partner_flat_index);
+                        for (size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA[c * INNER_CELLS + interaction_partner_flat_index];
 
                         compute_kernel_non_rho(X, Y, m_partner, tmpstore,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {
@@ -1262,66 +895,10 @@ namespace fmm {
                     }
                 }
             }
-            tmpstore[0] = tmpstore[0] +
-                potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[1] = tmpstore[1] +
-                potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[2] = tmpstore[2] +
-                potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[3] = tmpstore[3] +
-                potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[4] = tmpstore[4] +
-                potential_expansions_SoA.value<4, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[5] = tmpstore[5] +
-                potential_expansions_SoA.value<5, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[6] = tmpstore[6] +
-                potential_expansions_SoA.value<6, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[7] = tmpstore[7] +
-                potential_expansions_SoA.value<7, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[8] = tmpstore[8] +
-                potential_expansions_SoA.value<8, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[9] = tmpstore[9] +
-                potential_expansions_SoA.value<9, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[10] = tmpstore[10] +
-                potential_expansions_SoA.value<10, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[11] = tmpstore[11] +
-                potential_expansions_SoA.value<11, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[12] = tmpstore[12] +
-                potential_expansions_SoA.value<12, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[13] = tmpstore[13] +
-                potential_expansions_SoA.value<13, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[14] = tmpstore[14] +
-                potential_expansions_SoA.value<14, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[15] = tmpstore[15] +
-                potential_expansions_SoA.value<15, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[16] = tmpstore[16] +
-                potential_expansions_SoA.value<16, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[17] = tmpstore[17] +
-                potential_expansions_SoA.value<17, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[18] = tmpstore[18] +
-                potential_expansions_SoA.value<18, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[19] = tmpstore[19] +
-                potential_expansions_SoA.value<19, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore[0].store(potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded));
-            tmpstore[1].store(potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded));
-            tmpstore[2].store(potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded));
-            tmpstore[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
-            tmpstore[4].store(potential_expansions_SoA.pointer<4>(cell_flat_index_unpadded));
-            tmpstore[5].store(potential_expansions_SoA.pointer<5>(cell_flat_index_unpadded));
-            tmpstore[6].store(potential_expansions_SoA.pointer<6>(cell_flat_index_unpadded));
-            tmpstore[7].store(potential_expansions_SoA.pointer<7>(cell_flat_index_unpadded));
-            tmpstore[8].store(potential_expansions_SoA.pointer<8>(cell_flat_index_unpadded));
-            tmpstore[9].store(potential_expansions_SoA.pointer<9>(cell_flat_index_unpadded));
-            tmpstore[10].store(potential_expansions_SoA.pointer<10>(cell_flat_index_unpadded));
-            tmpstore[11].store(potential_expansions_SoA.pointer<11>(cell_flat_index_unpadded));
-            tmpstore[12].store(potential_expansions_SoA.pointer<12>(cell_flat_index_unpadded));
-            tmpstore[13].store(potential_expansions_SoA.pointer<13>(cell_flat_index_unpadded));
-            tmpstore[14].store(potential_expansions_SoA.pointer<14>(cell_flat_index_unpadded));
-            tmpstore[15].store(potential_expansions_SoA.pointer<15>(cell_flat_index_unpadded));
-            tmpstore[16].store(potential_expansions_SoA.pointer<16>(cell_flat_index_unpadded));
-            tmpstore[17].store(potential_expansions_SoA.pointer<17>(cell_flat_index_unpadded));
-            tmpstore[18].store(potential_expansions_SoA.pointer<18>(cell_flat_index_unpadded));
-            tmpstore[19].store(potential_expansions_SoA.pointer<19>(cell_flat_index_unpadded));
+            for (size_t c = 0; c < 20; ++c) {
+                auto* out = potential_expansions_SoA.component(c) + cell_flat_index_unpadded;
+                pack.store<true>(out, tmpstore[c]);
+            }
         }
 
     }    // namespace multipole_interactions

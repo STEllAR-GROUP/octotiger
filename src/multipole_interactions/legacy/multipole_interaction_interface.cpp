@@ -80,8 +80,8 @@ namespace fmm {
         }
 
         void multipole_interaction_interface::compute_multipole_interactions(
-            std::vector<real>& monopoles, std::vector<multipole>& M_ptr,
-            std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+            std::vector<real>& monopoles, const multipole_field& M_ptr,
+            const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::array<real, NDIM> xbase, const bool use_root_stencil) {
@@ -90,42 +90,27 @@ namespace fmm {
             else
                 cpu_launch_counter_non_rho()++;
 
-            cpu_monopole_buffer_t local_monopoles_staging_area(EXPANSION_COUNT_PADDED);
-            cpu_expansion_buffer_t local_expansions_staging_area;
-            cpu_space_vector_buffer_t center_of_masses_staging_area;
-
-            this->dX = dx;
-            this->xBase = xbase;
-            this->type = type;
-
-            update_input(monopoles, M_ptr, com_ptr, neighbors, type, dx, xbase,
-                local_monopoles_staging_area, local_expansions_staging_area,
-                center_of_masses_staging_area, grid_ptr, use_root_stencil);
-            compute_interactions(is_direction_empty, neighbors, local_monopoles_staging_area,
-                local_expansions_staging_area, center_of_masses_staging_area, use_root_stencil);
-        }
-
-        void multipole_interaction_interface::compute_interactions(
-            std::array<bool, geo::direction::count()>& is_direction_empty,
-            std::vector<neighbor_gravity_type>& all_neighbor_interaction_data,
-            const cpu_monopole_buffer_t& local_monopoles,
-            const cpu_expansion_buffer_t& local_expansions_SoA,
-            const cpu_space_vector_buffer_t& center_of_masses_SoA, const bool use_root_stencil) {
             if (m2m_type == interaction_host_kernel_type::VC) {
 #ifdef OCTOTIGER_HAVE_VC    // kernel is only compiled with Vc
-                cpu_expansion_result_buffer_t potential_expansions_SoA;
-                cpu_angular_result_t angular_corrections_SoA;
+                auto& potential_expansions_SoA = grid_ptr->get_L();
+                auto& angular_corrections_SoA = grid_ptr->get_L_c();
 
                 multipole_cpu_kernel kernel;
                 if (!use_root_stencil) {
+                    fmm_field<1> local_monopoles(ENTRIES);
+                    multipole_field local_expansions_SoA;
+                    local_expansions_SoA.resize(ENTRIES + SOA_PADDING, M_ptr.components());
+                    fmm_field<3> center_of_masses_SoA(ENTRIES + SOA_PADDING);
+                    update_input(M_ptr, *com_ptr[0], neighbors, dx, xbase, local_monopoles.data(),
+                        local_expansions_SoA.data(), center_of_masses_SoA.data(), *grid_ptr);
 #ifdef HPX_HAVE_APEX
                     std::string kernel_name = "kernel multipole-rho vc";
                     if (type != RHO)
                         kernel_name = "kernel multipole-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
-                    kernel.apply_stencil_non_blocked(local_expansions_SoA, center_of_masses_SoA,
-                        potential_expansions_SoA, angular_corrections_SoA, local_monopoles,
+                    kernel.apply_stencil_non_blocked(local_expansions_SoA, center_of_masses_SoA.data(),
+                        potential_expansions_SoA, angular_corrections_SoA, local_monopoles.data(),
                         stencil_masks(), inner_stencil_masks(), type);
 #ifdef HPX_HAVE_APEX
                     apex::stop(multipole_timer);
@@ -137,18 +122,13 @@ namespace fmm {
                         kernel_name = "kernel multipole-root-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
-                    kernel.apply_stencil_root_non_blocked(local_expansions_SoA,
-                        center_of_masses_SoA, potential_expansions_SoA, angular_corrections_SoA,
-                        inner_stencil_masks(), type);
+                    kernel.apply_stencil_root_non_blocked(M_ptr,
+                        *com_ptr[0], potential_expansions_SoA, angular_corrections_SoA, inner_stencil_masks(), type);
 #ifdef HPX_HAVE_APEX
                     apex::stop(multipole_timer);
 #endif
                 }
-                if (type == RHO) {
-                    angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
-                }
                 octotiger::fmm::multipole_vc_cpu_subgrids_launched++;
-                potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
 #else    // should not happen - option gets already checked at application startup
                 std::cerr << "Tried to call Vc kernel in non-Vc build!" << std::endl;
                 abort();
@@ -166,7 +146,7 @@ namespace fmm {
                 // computes boundary interactions
                 for (auto const& dir : geo::direction::full_set()) {
                     if (!is_direction_empty[dir]) {
-                        neighbor_gravity_type& neighbor_data = all_neighbor_interaction_data[dir];
+                        neighbor_gravity_type& neighbor_data = neighbors[dir];
                         grid_ptr->compute_boundary_interactions(type, neighbor_data.direction,
                             neighbor_data.is_monopole, neighbor_data.data);
                     }

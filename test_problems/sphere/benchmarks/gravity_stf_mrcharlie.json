@@ -1,0 +1,382 @@
+{
+  "host": "MrCharlie",
+  "cpu": "Intel Xeon Gold 5118",
+  "workers": 12,
+  "cpu_affinity": "0-11 (one physical socket)",
+  "localities": 1,
+  "backend": "Kokkos Serial CPU, AVX SIMD",
+  "build": "GCC 13.3 Release -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off; same temporary gravity-only build for both options",
+  "scope": "Solver-internal wall time per RHO FMM iteration in milliseconds. Four paired launches per level, alternating first layout. Discard first two of eight solves per process. Timings summarized by median of process medians.",
+  "arguments": [
+    "--problem=solid_sphere",
+    "--solid_sphere_xcenter=0.197",
+    "--solid_sphere_ycenter=-0.123",
+    "--solid_sphere_zcenter=0.261",
+    "--hydro=off",
+    "--gravity=on",
+    "--radiation=off",
+    "--disable_output=true",
+    "--disable_analytic=true",
+    "--disable_diagnostics=true",
+    "--correct_am_grav=true",
+    "--theta=0.5",
+    "--monopole_host_kernel_type=KOKKOS",
+    "--multipole_host_kernel_type=KOKKOS",
+    "--stop_step=8",
+    "--hpx:threads=12",
+    "--hpx:use-process-mask"
+  ],
+  "runs": [
+    {
+      "level": 3,
+      "pair": 1,
+      "layout": "raw",
+      "iteration_ms": [
+        872,
+        876,
+        883,
+        872,
+        872,
+        869,
+        867,
+        867
+      ],
+      "process_median_ms": 870.5,
+      "peak_rss_kib": 795084
+    },
+    {
+      "level": 3,
+      "pair": 1,
+      "layout": "stf",
+      "iteration_ms": [
+        865,
+        866,
+        883,
+        869,
+        873,
+        860,
+        869,
+        875
+      ],
+      "process_median_ms": 871.0,
+      "peak_rss_kib": 793112
+    },
+    {
+      "level": 4,
+      "pair": 1,
+      "layout": "raw",
+      "iteration_ms": [
+        4451,
+        4474,
+        4472,
+        4494,
+        4485,
+        4473,
+        4477,
+        4474
+      ],
+      "process_median_ms": 4475.5,
+      "peak_rss_kib": 3637128
+    },
+    {
+      "level": 4,
+      "pair": 1,
+      "layout": "stf",
+      "iteration_ms": [
+        4460,
+        4508,
+        4484,
+        4514,
+        4502,
+        4498,
+        4465,
+        4469
+      ],
+      "process_median_ms": 4491.0,
+      "peak_rss_kib": 3630080
+    },
+    {
+      "level": 4,
+      "pair": 2,
+      "layout": "stf",
+      "iteration_ms": [
+        4466,
+        4465,
+        4461,
+        4482,
+        4465,
+        4485,
+        4460,
+        4478
+      ],
+      "process_median_ms": 4471.5,
+      "peak_rss_kib": 3629504
+    },
+    {
+      "level": 4,
+      "pair": 2,
+      "layout": "raw",
+      "iteration_ms": [
+        4475,
+        4494,
+        4480,
+        4461,
+        4462,
+        4484,
+        4463,
+        4470
+      ],
+      "process_median_ms": 4466.5,
+      "peak_rss_kib": 3633724
+    },
+    {
+      "level": 3,
+      "pair": 2,
+      "layout": "stf",
+      "iteration_ms": [
+        871,
+        868,
+        866,
+        874,
+        866,
+        871,
+        883,
+        880
+      ],
+      "process_median_ms": 872.5,
+      "peak_rss_kib": 789572
+    },
+    {
+      "level": 3,
+      "pair": 2,
+      "layout": "raw",
+      "iteration_ms": [
+        868,
+        875,
+        886,
+        878,
+        863,
+        867,
+        871,
+        870
+      ],
+      "process_median_ms": 870.5,
+      "peak_rss_kib": 794480
+    },
+    {
+      "level": 3,
+      "pair": 3,
+      "layout": "raw",
+      "iteration_ms": [
+        875,
+        873,
+        881,
+        878,
+        862,
+        869,
+        865,
+        865
+      ],
+      "process_median_ms": 867.0,
+      "peak_rss_kib": 794568
+    },
+    {
+      "level": 3,
+      "pair": 3,
+      "layout": "stf",
+      "iteration_ms": [
+        870,
+        880,
+        881,
+        859,
+        864,
+        868,
+        864,
+        860
+      ],
+      "process_median_ms": 864.0,
+      "peak_rss_kib": 798700
+    },
+    {
+      "level": 4,
+      "pair": 3,
+      "layout": "raw",
+      "iteration_ms": [
+        4492,
+        4492,
+        4463,
+        4502,
+        4471,
+        4459,
+        4478,
+        4464
+      ],
+      "process_median_ms": 4467.5,
+      "peak_rss_kib": 3636876
+    },
+    {
+      "level": 4,
+      "pair": 3,
+      "layout": "stf",
+      "iteration_ms": [
+        4500,
+        4493,
+        4488,
+        4468,
+        4507,
+        4476,
+        4463,
+        4466
+      ],
+      "process_median_ms": 4472.0,
+      "peak_rss_kib": 3632428
+    },
+    {
+      "level": 4,
+      "pair": 4,
+      "layout": "stf",
+      "iteration_ms": [
+        4455,
+        4474,
+        4474,
+        4483,
+        4502,
+        4474,
+        4457,
+        4453
+      ],
+      "process_median_ms": 4474.0,
+      "peak_rss_kib": 3632860
+    },
+    {
+      "level": 4,
+      "pair": 4,
+      "layout": "raw",
+      "iteration_ms": [
+        4475,
+        4498,
+        4496,
+        4477,
+        4482,
+        4483,
+        4462,
+        4469
+      ],
+      "process_median_ms": 4479.5,
+      "peak_rss_kib": 3642944
+    },
+    {
+      "level": 3,
+      "pair": 4,
+      "layout": "stf",
+      "iteration_ms": [
+        861,
+        875,
+        878,
+        869,
+        872,
+        869,
+        861,
+        879
+      ],
+      "process_median_ms": 870.5,
+      "peak_rss_kib": 796204
+    },
+    {
+      "level": 3,
+      "pair": 4,
+      "layout": "raw",
+      "iteration_ms": [
+        880,
+        869,
+        865,
+        861,
+        863,
+        861,
+        870,
+        863
+      ],
+      "process_median_ms": 863.0,
+      "peak_rss_kib": 802084
+    }
+  ],
+  "checkout_base": "c1aa429dc",
+  "baseline": "gravity_stf=false",
+  "candidate": "gravity_stf=true",
+  "build_notes": "Single Release executable with the current gravity sources and the existing MrCharlie gravity-only build fixture for missing checkout dependencies. Radiation disabled.",
+  "measurements": {
+    "3": {
+      "nodes": 329,
+      "leaf_blocks": 288,
+      "leaf_cells": 147456,
+      "raw_ms": 868.75,
+      "stf_ms": 870.75,
+      "stf_elapsed_change_percent": 0.2302,
+      "paired_stf_elapsed_change_percent": [
+        0.0574,
+        0.2298,
+        -0.346,
+        0.8691
+      ],
+      "raw_median_peak_rss_mib": 776.197265625,
+      "stf_median_peak_rss_mib": 776.033203125
+    },
+    "4": {
+      "nodes": 1673,
+      "leaf_blocks": 1464,
+      "leaf_cells": 749568,
+      "raw_ms": 4471.5,
+      "stf_ms": 4473.0,
+      "stf_elapsed_change_percent": 0.0335,
+      "paired_stf_elapsed_change_percent": [
+        0.3463,
+        0.1119,
+        0.1007,
+        -0.1228
+      ],
+      "raw_median_peak_rss_mib": 3551.759765625,
+      "stf_median_peak_rss_mib": 3546.146484375
+    }
+  },
+  "force_comparison": {
+    "input": "Same off-axis level-3 sphere and theta. Four single-locality runs with both source layouts and both correction settings, 2 CPU workers, 147456 leaf cells.",
+    "relative_rms_definition": "sqrt(sum(m*|g_stf-g_raw|^2)/sum(m*|g_raw|^2))",
+    "relative_peak_definition": "max(|g_stf-g_raw|)/max(|g_raw|)",
+    "residual_torque_definition": "|sum(r cross m*g)|/sum(|r cross m*g|)",
+    "uncorrected": {
+      "relative_rms": 5.23102e-16,
+      "relative_peak": 1.4759e-15,
+      "raw_residual_torque": 9.32065e-07,
+      "stf_residual_torque": 9.32065e-07
+    },
+    "corrected": {
+      "relative_rms": 0.00134993,
+      "relative_peak": 0.00327607,
+      "raw_residual_torque": 1.36444e-16,
+      "stf_residual_torque": 1.11293e-16,
+      "raw_residual_force": 1.54393e-16,
+      "stf_residual_force": 6.68318e-17
+    },
+    "grid": {
+      "level_2_leaf_blocks": 32,
+      "level_3_leaf_blocks": 256
+    }
+  },
+  "mpi_verification": "VC CPU, default-center level-3 sphere. All 589824 finite potential and acceleration values matched bit for bit for one versus two HPX localities with STF, and for the new default versus the pre-change AVX2 executable.",
+  "uniform_legacy_comparison": {
+    "backend": "LEGACY CPU",
+    "input": "Same off-axis sphere, maximum level 2, 64 uniformly refined leaf blocks, 32768 leaf cells. Same normalization as force_comparison.",
+    "uncorrected": {
+      "relative_rms": 6.59097e-17,
+      "relative_peak": 3.09416e-16,
+      "raw_residual_torque": 4.03138e-06,
+      "stf_residual_torque": 4.03138e-06
+    },
+    "corrected": {
+      "relative_rms": 0.00258311,
+      "relative_peak": 0.00480318,
+      "raw_residual_torque": 1.3252e-16,
+      "stf_residual_torque": 1.39977e-16
+    }
+  }
+}

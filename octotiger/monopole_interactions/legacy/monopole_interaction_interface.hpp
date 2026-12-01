@@ -30,10 +30,9 @@ namespace fmm {
         {
         public:
             monopole_interaction_interface();
-            /** Takes AoS data, converts it, calculates FMM monopole-monopole interactions,
-             * stores results in L */
+            /// Computes the leaf potential and its three derivatives.
             void compute_interactions(const std::vector<real>& monopoles,
-                std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
+                std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
                 std::array<bool, geo::direction::count()>& is_direction_empty,
                 std::shared_ptr<grid>& grid, const bool contains_multipole_neighbor);
@@ -67,10 +66,10 @@ namespace fmm {
             monopole_container& local_monopoles,
             std::shared_ptr<grid> &grid_ptr) {
 #ifdef HPX_HAVE_APEX
-            auto timer = apex::start("monopole soa conversion");
+            auto timer = apex::start("monopole stencil assembly");
 #endif
             iterate_inner_cells_padded(
-                [&local_monopoles, mons](const multiindex<>& i, const size_t flat_index,
+                [&local_monopoles, &mons](const multiindex<>& i, const size_t flat_index,
                     const multiindex<>& i_unpadded, const size_t flat_index_unpadded) {
                     local_monopoles[flat_index] = mons[flat_index_unpadded];
                 });
@@ -99,7 +98,7 @@ namespace fmm {
                             const bool fullsizes = neighbor_mons.size() == INNER_CELLS;
                             if (fullsizes) {
                                 iterate_inner_cells_padding(dir,
-                                    [&local_monopoles, neighbor_mons](const multiindex<>& i,
+                                    [&local_monopoles, &neighbor_mons](const multiindex<>& i,
                                         const size_t flat_index, const multiindex<>&,
                                         const size_t flat_index_unpadded) {
                                         // initializes whole expansion, relatively expansion
@@ -115,10 +114,10 @@ namespace fmm {
                                         // initializes whole expansion, relatively expansion
                                         local_monopoles[flat_index] = 0.0;
                                     });
-                                auto list = grid_ptr->get_ilist_n_bnd(dir);
+                                const auto& list = grid_ptr->get_ilist_n_bnd(dir);
                                 size_t counter = 0;
                                 // Load relevant stuff
-                                for (auto i : list) {
+                                for (const auto& i : list) {
                                     const integer iii = i.second;
                                     const multiindex<> offset =
                                         flat_index_to_multiindex_not_padded(iii);
