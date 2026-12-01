@@ -187,7 +187,7 @@ void run_study(study experiment, unitiger_riemann::solver selected, unitiger_rec
             << std::defaultfloat << std::setprecision(17) << row.time << "\n"
             << "Evolution " << std::fixed << std::setprecision(6) << row.seconds << " s, "
             << std::setprecision(0) << row.cells*row.steps/row.seconds << " cell-steps/s\n";
-        if (selected == unitiger_riemann::solver::hllc) {
+        if (selected != unitiger_riemann::solver::legacy) {
             out << "Fallbacks at face quadrature points: HLL " << row.fallbacks.hll
                 << ", exact " << row.fallbacks.exact << "\n";
         }

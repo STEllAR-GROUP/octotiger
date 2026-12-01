@@ -14,6 +14,11 @@ add_executable(unitiger_riemann_test unitiger_riemann.cpp)
 target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
 add_test(NAME tests.unitiger.riemann_flux COMMAND unitiger_riemann_test)
 
+add_executable(unitiger_carbuncle_test
+    unitiger_carbuncle.cpp ${PROJECT_SOURCE_DIR}/src/unitiger/carbuncle.cpp)
+target_link_libraries(unitiger_carbuncle_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
+add_test(NAME tests.unitiger.carbuncle_regression COMMAND unitiger_carbuncle_test)
+
 add_executable(unitiger_sod_reference_test sod_convergence.cpp)
 target_include_directories(unitiger_sod_reference_test PRIVATE "${PROJECT_SOURCE_DIR}")
 add_test(NAME tests.unitiger.sod_reference COMMAND unitiger_sod_reference_test)
@@ -27,7 +32,7 @@ set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    set(unitiger_problems kepler sod contact kh sod-convergence contact-discontinuity contact-wave)
+    set(unitiger_problems kepler sod contact kh carbuncle sod-convergence contact-discontinuity contact-wave)
     if(OCTOTIGER_WITH_BLAST_TEST)
         list(APPEND unitiger_problems blast)
     endif()

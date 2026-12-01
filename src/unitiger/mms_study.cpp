@@ -25,7 +25,7 @@ void write_grid(std::ostream& out, const grid_result& row, const grid_result* pr
         << " s (reconstruction + flux " << row.hydro_seconds << " s), total " << total_seconds << " s, ";
     const double cell_steps = static_cast<double>(row.n) * row.n * row.n * row.steps;
     out << std::setprecision(0) << cell_steps / row.seconds << " cell-steps/s\n";
-    if (selected == unitiger_riemann::solver::hllc) {
+    if (selected != unitiger_riemann::solver::legacy) {
         out << "Fallbacks at face quadrature points: HLL " << row.fallbacks.hll
             << ", exact " << row.fallbacks.exact << "\n";
     }

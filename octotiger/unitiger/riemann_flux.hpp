@@ -4,6 +4,7 @@
 #include "octotiger/unitiger/hydro_impl/flux.hpp"
 #include "octotiger/unitiger/riemann.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/unitiger/shock_sensor.hpp"
 
 namespace unitiger_riemann {
 
@@ -18,17 +19,42 @@ void hllc_point(const std::vector<double>& left, const std::vector<double>& righ
     }
 }
 
-// Select the solver once per RK stage, outside the quadrature loops.
+template<int D, class Physics, class Point, class Output>
+void hll_point(const std::vector<double>& left, const std::vector<double>& right, int dim,
+        const Point& point, const Point& grid_velocity, Output& result,
+        double& am, double& ap, fallback_counts* counts) {
+    const method used = face_flux<D, Physics, Output, method::hll>(
+        left, right, dim, point, grid_velocity[dim], result, am, ap);
+    if (used == method::exact && counts) ++counts->exact;
+}
+
+// Make one decision per physical face, shared by all its quadrature points.
+template<int D, class Physics>
+auto point_solver(bool use_hll, fallback_counts* counts) {
+    return [=](auto&... args) {
+        if (use_hll) hll_point<D, Physics>(args..., counts);
+        else hllc_point<D, Physics>(args..., counts);
+    };
+}
+
+template<int D, int N, class Physics>
+auto transverse_shock_faces(solver selected, const hydro::state_type& u) {
+    using geo = cell_geometry<D,N>;
+    std::array<int,D> strides;
+    std::copy_n(geo::H_DN, D, strides.begin());
+    return [selected, sensor = shock_sensor<D,Physics>(u, strides)](int cell, int dim) {
+        return selected == solver::hllc_shock && sensor(cell, dim);
+    };
+}
+
 template<int D, int N, class Physics, class Flux>
 timestep_t flux(solver selected, hydro_computer<D, N, Physics>& computer,
         const hydro::state_type& u, const hydro::recon_type<D>& q, Flux& f,
         hydro::x_type& x, safe_real omega, fallback_counts* counts = nullptr) {
     if (selected == solver::legacy) return computer.flux(u, q, f, x, omega);
-    auto hllc = [counts](const auto& left, const auto& right, int dim, const auto& point,
-            const auto& grid_velocity, auto& result, safe_real& am, safe_real& ap) {
-        hllc_point<D, Physics>(left, right, dim, point, grid_velocity, result, am, ap, counts);
-    };
-    return hydro::integrate_face_fluxes<D, N>(q, f, x, omega, computer.get_nf(), hllc);
+    const auto shock = transverse_shock_faces<D,N,Physics>(selected, u);
+    const auto select = [&](int cell, int dim) { return point_solver<D,Physics>(shock(cell, dim), counts); };
+    return hydro::integrate_face_fluxes<D, N>(q, f, x, omega, computer.get_nf(), select);
 }
 
 } // namespace unitiger_riemann

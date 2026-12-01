@@ -15,6 +15,12 @@ void hllc_face4(const double* left, const double* right, int nf, int dim,
         const std::array<double,4>& face_speed, double* flux,
         std::array<double,4>& speed, fallback_counts* counts = nullptr);
 
+// Checked two-wave solve at all four quadrature points of a shock-selected face.
+void hll_face4(const double* left, const double* right, int nf, int dim,
+        const std::array<std::array<double,4>,3>& point,
+        const std::array<double,4>& face_speed, double* flux,
+        std::array<double,4>& speed, fallback_counts* counts = nullptr);
+
 // Two four-point faces sharing a normal axis. Coordinates and speeds use
 // lanes 0..3 for the first face, 4..7 for the second. Each face retains its
 // own field-major input and output buffers, requiring no staging copies.

@@ -18,7 +18,7 @@ namespace hydro {
 // and timestep reduction for the production solver and the Unitiger experiment.
 template<int NDIM, int INX, class Flux, class FaceSolver>
 timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_type& X,
-        safe_real omega, int nf, FaceSolver solve) {
+        safe_real omega, int nf, FaceSolver select_face) {
 
 	PROFILE();
 	// input Q, X
@@ -49,6 +49,7 @@ timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_typ
 		}
 
 		for (const auto &i : indices) {
+            auto solve = select_face(i, dim);
 			safe_real ap = 0.0, am = 0.0;
 			safe_real this_ap, this_am;
 			for (int fi = 0; fi < geo.NFACEDIR; fi++) {
@@ -131,6 +132,6 @@ template<class Flux>
 timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type&,
         const hydro::recon_type<NDIM>& Q, Flux& F, hydro::x_type& X, safe_real omega) {
     auto legacy = [](auto&... args) { hydro::legacy_face_flux<INX, PHYS>(args...); };
-    return hydro::integrate_face_fluxes<NDIM, INX>(Q, F, X, omega, nf_, legacy);
+    return hydro::integrate_face_fluxes<NDIM, INX>(Q, F, X, omega, nf_, [legacy](int, int) { return legacy; });
 }
 #endif

@@ -19,6 +19,7 @@
 #include "octotiger/debug.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/convergence_report.hpp"
+#include "octotiger/unitiger/carbuncle.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
@@ -61,24 +62,6 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     const auto name = phys::get_test_type_string(problem);
     const bool packed_faces = reconstruction != unitiger_reconstruction::scheme::legacy;
     unitiger_reconstruction::stage_capture<D> captured;
-    auto reference = [&](int step) {
-        const auto& q = *captured.traces;
-        if (create) {
-            computer.outputU(U, step, name);
-            if (packed_faces) unitiger_io::reference<'Q', true>(computer, q, nf, step, name, true);
-            else computer.outputQ(q, step, name);
-            computer.outputF(F, step, name);
-        } else {
-            const bool matches_q = packed_faces
-                ? unitiger_io::reference<'Q', true>(computer, q, nf, step, name, false) == 1
-                : computer.compareQ(q, step, name) == 1;
-            if (!matches_q || computer.compareU(U, step, name) != 1 || computer.compareF(F, step, name) != 1) {
-                throw std::runtime_error("Missing or mismatched " + name + " reference at " +
-                    (step < 0 ? std::string("final state") : "step " + std::to_string(step)));
-            }
-        }
-    };
-
     const double cfl = unitiger_time::full_step_cfl(integrator, 0.4 / D);
     constexpr double omega = 0.0;
     const double dx = X[0][geo::H_DNX] - X[0][0];
@@ -115,9 +98,9 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         }
         std::printf("%d %e %e\n", iter, t, dt);
         if (create || compare) {
-            reference(iter);
+            unitiger_io::stage_reference(computer, U, *captured.traces, F, nf, iter, name, packed_faces, create);
             if (t >= stop_time) {
-                reference(-1);
+                unitiger_io::stage_reference(computer, U, *captured.traces, F, nf, -1, name, packed_faces, create);
             }
         }
     }
@@ -146,11 +129,11 @@ int main(int argc, char* argv[]) {
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
-            ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
+            ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), carbuncle (2D Mach 8 shock), or sod (3D, 8x8x8)")
             ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
             ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
             ("simd-width", po::value(&simd_width)->default_value(4), "3D CWENO/HLLC SIMD lanes (4 or 8)")
-            ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
+            ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc, hllc-shock or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
             ("contact-wave", "Measure convergence of a smooth subsonic density wave")
@@ -188,10 +171,11 @@ int main(int argc, char* argv[]) {
         else if (integrator_name == "rk1") time_method = integrator::rk1;
         else throw std::invalid_argument("Unknown time integrator: " + integrator_name + " (use rk4, rk3, rk2 or rk1)");
         using unitiger_riemann::solver;
-        if (riemann != "hllc" && riemann != "legacy") {
-            throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc or legacy)");
-        }
-        const auto selected = riemann == "hllc" ? solver::hllc : solver::legacy;
+        solver selected;
+        if (riemann == "hllc") selected = solver::hllc;
+        else if (riemann == "hllc-shock") selected = solver::hllc_shock;
+        else if (riemann == "legacy") selected = solver::legacy;
+        else throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc, hllc-shock or legacy)");
         if (!(stop_time > 0.0) || !std::isfinite(stop_time)) {
             throw std::invalid_argument("--stop-time must be positive and finite");
         }
@@ -221,7 +205,11 @@ int main(int argc, char* argv[]) {
         }
         if (ran_study) return EXIT_SUCCESS;
         std::srand(123);
-        if (problem == "sod") {
+        if (problem == "carbuncle") {
+            const double end = args["stop-time"].defaulted() ? unitiger_carbuncle::default_stop_time : stop_time;
+            unitiger_carbuncle::run(reconstruction, selected, time_method, end, 0,
+                unitiger_carbuncle::default_seed, true, create, compare);
+        } else if (problem == "sod") {
             run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction, time_method, simd_width);
         } else {
             using phys = physics<2>;

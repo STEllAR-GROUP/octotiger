@@ -74,6 +74,20 @@ Choose the Riemann solver independently. Unitiger defaults to `--riemann=hllc`. 
 
 For a regression experiment, run once with `-C` to write references, then repeat the same problem, reconstruction, time integrator, Riemann solver, and stop time with `--compare`. Unitiger checks the conserved fields, reconstructed face states, and fluxes after every step and at the final time. A missing or differing reference makes the comparison exit with a failure. Generate fresh references with this version because older files stored incomplete fields. A short stop time keeps per-step reference files small.
 
+### Running the carbuncle problem
+
+`unitiger carbuncle` evolves a stationary Mach 8 ideal-gas shock on a 16 × 16 unit square. The central shock column starts with a downstream volume fraction of 0.7. A displacement alternating by 0.001 cell widths from row to row seeds odd–even decoupling, with a smaller four-row perturbation to excite transverse velocity. The problem holds the upstream and downstream Rankine–Hugoniot states fixed and wraps the transverse direction periodically. Run each solver in its own directory to keep both sets of snapshots.
+
+```sh
+mkdir -p baseline corrected
+(cd baseline && unitiger carbuncle --riemann=hllc)
+(cd corrected && unitiger carbuncle --riemann=hllc-shock)
+```
+
+Both commands use CWENO3 and SSPRK3 by default. Add `--reconstruction=weno4` to both commands to compare CWENO4. The default stop time is 0.375, three upstream crossing times. Use `--stop-time` to sample a different evolution time. Each run writes the initial and final states to `Y.0.silo` and `Y.1.silo`. The final diagnostics report the largest alternating density amplitude across rows, normalized by the shock density jump, and the largest absolute transverse velocity, normalized by the upstream speed.
+
+The `hllc-shock` solver checks the two cells adjoining each face. If either cell borders a compressive pressure jump of at least a factor of two along a transverse axis, it selects the two-wave HLL flux at every quadrature point of that face. The detector uses cell-average pressures with the hydro EOS. The flux uses the CWENO left and right traces at their original Gauss points. HLLC handles the other faces, including the faces normal to the propagation of a planar shock. The sensor uses the existing ghost cells and needs no additional grid field.
+
 ### Measuring hydro convergence
 
 Run `unitiger convergence` or `unitiger --convergence` to run all four studies with the selected reconstruction, time integrator and Riemann solver. Each writes its own timestamped report. The following command runs the fourth-order pair on one logical CPU (choose an available CPU on your machine).

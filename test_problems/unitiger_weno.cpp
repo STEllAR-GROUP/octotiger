@@ -399,6 +399,85 @@ void check_face_quadrature(unitiger_reconstruction::scheme scheme, int width=4) 
     }
 }
 
+// A density contact runs through a smooth compression in z. Adding a pressure
+// jump between k=1 and k=2 marks the two adjacent x faces. The SIMD face
+// pairs (0,1) and (2,3) must therefore make opposite choices in their halves.
+void check_transverse_shock_quadrature() {
+    using unitiger_riemann::method;
+    using unitiger_reconstruction::scheme;
+    constexpr int n=4;
+    using g=cell_geometry<3,n>;
+    constexpr int nf=phys::spc_i+5;
+    constexpr double h=1.0/n, omega=0.125;
+    hydro_computer<3,n,phys> computer;
+    const auto& faces=computer.get_indexes(g::H_BW,g::face_pts()[0][0]);
+    std::array<std::array<std::array<double,g::H_N3>,nf>,3> flux;
+#ifndef NDEBUG
+    for (auto& axis : flux) for (auto& field : axis)
+        field.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    for (bool shock : {false,true}) {
+        hydro::state_type u(nf);
+        hydro::x_type x(3);
+        for (auto& field : u) field.reserve(g::H_N3);
+        for (auto& axis : x) axis.reserve(g::H_N3);
+        for (int cell=0; cell<g::H_N3; ++cell) {
+            const int i=cell/g::H_DNX-g::H_BW, j=(cell/g::H_DNY)%g::H_NX-g::H_BW, k=cell%g::H_NX-g::H_BW;
+            for (int d=0; d<3; ++d) x[d].push_back(((cell/g::H_DN[d])%g::H_NX-g::H_BW+0.5)*h);
+            const double rho=(i<2 ? 1.0 : 2.0) + 0.02*j;
+            const double p=1.0+0.03*k+0.01*j+(shock && k>=2 ? 7.0 : 0.0);
+            const double vz=0.5-0.02*k-(shock && k>=2 ? 0.25 : 0.0);
+            auto mean=density_only(rho);
+            mean[phys::sz_i]=rho*vz;
+            mean[phys::egas_i]=p/(phys::fgamma_-1.0)+0.5*rho*vz*vz;
+            mean[phys::tau_i]=std::pow(p/(phys::fgamma_-1.0),1.0/phys::fgamma_);
+            for (int f=0; f<nf; ++f) u[f].push_back(mean[f]);
+        }
+        for (auto reconstruction : {scheme::weno3,scheme::weno4}) for (int width : {4,8}) {
+            unitiger_reconstruction::stage_capture<3> capture;
+            unitiger_reconstruction::stage_flux(reconstruction,unitiger_riemann::solver::hllc_shock,
+                computer,u,flux,x,omega,nullptr,&capture,width);
+            for (int k=0; k<n; ++k) {
+                const int cell=g::to_index(g::H_BW+2,g::H_BW+1,g::H_BW+k);
+                const auto face=std::find(faces.begin(),faces.end(),cell)-faces.begin();
+                const bool flagged=shock && (k==1 || k==2);
+                state hll{}, hllc{};
+                for (int q=0; q<4; ++q) {
+                    std::vector<double> left, right;
+                    left.reserve(nf);
+                    right.reserve(nf);
+                    for (int f=0; f<nf; ++f) {
+                        left.push_back(capture.gauss[f][2*q].at(face));
+                        right.push_back(capture.gauss[f][2*q+1].at(face));
+                    }
+                    const auto offset=face_point(0,0,q);
+                    point at;
+                    for (int d=0; d<3; ++d) at[d]=x[d][cell]+h*offset[d];
+                    double sl,sr;
+                    state point_flux;
+#ifndef NDEBUG
+                    point_flux.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+                    const auto scalar_hll=unitiger_riemann::face_flux<3,phys,state,method::hll>(
+                        left,right,0,at,-omega*at[1],point_flux,sl,sr);
+                    for (int f=0; f<nf; ++f) hll[f]+=0.25*point_flux[f];
+                    const auto scalar_hllc=unitiger_riemann::face_flux<3,phys>(
+                        left,right,0,at,-omega*at[1],point_flux,sl,sr);
+                    for (int f=0; f<nf; ++f) hllc[f]+=0.25*point_flux[f];
+                    if (scalar_hll!=method::hll || scalar_hllc!=method::hllc)
+                        throw std::runtime_error("Transverse shock fixture reached a Riemann fallback");
+                }
+                if (std::abs(hll[phys::rho_i]-hllc[phys::rho_i]) < 1e-3)
+                    throw std::runtime_error("Transverse contact must distinguish both solvers");
+                const auto& expected=flagged ? hll : hllc;
+                for (int f=0; f<nf; ++f)
+                    near("transverse shock face quadrature",flux[0][f][cell],expected[f],
+                        1e-12*std::max(1.0,std::abs(expected[f])));
+            }
+        }
+    }
+}
+
 // The periodic profile contains both one-sided limiter choices, a centered
 // slope, and a local extremum. Values and slopes are in cell units.
 void check_face_center_schemes() {
@@ -579,6 +658,7 @@ int main() {
     check_zero_mean_quadratic();
     check_sharp_shear();
     check_packed_donors();
+    check_transverse_shock_quadrature();
     for (auto scheme : {unitiger_reconstruction::scheme::weno3, unitiger_reconstruction::scheme::weno4}) {
         check_face_quadrature<1>(scheme);
         check_face_quadrature<2>(scheme);
