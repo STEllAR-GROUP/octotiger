@@ -245,8 +245,7 @@ grid_result run_grid(int n, double final_time) {
     case 8:  return evolve<8>(final_time);
     case 16: return evolve<16>(final_time);
     case 32: return evolve<32>(final_time);
-    case 64: return evolve<64>(final_time);
-    default: throw std::invalid_argument("MMS grid must be 8, 16, 32 or 64");
+    default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }
 

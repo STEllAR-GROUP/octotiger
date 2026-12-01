@@ -139,7 +139,7 @@ int main(int argc, char* argv[]) {
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
-            ("mms", "Measure manufactured-solution convergence on 8, 16, 32 and 64 cubed grids (also: unitiger mms)")
+            ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");

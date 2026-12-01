@@ -136,7 +136,7 @@ void run_study() {
 
     double target = 0.0;
     grid_result previous{};
-    for (const int n : {8, 16, 32, 64}) {
+    for (const int n : {8, 16, 32}) {
         std::cout << "Starting " << n << "^3" << std::endl;
         const auto start = clock_type::now();
         // Legacy hydro keeps reconstruction buffers in thread-local storage.

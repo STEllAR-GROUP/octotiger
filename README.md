@@ -58,7 +58,7 @@ For a regression experiment, run once with `-C` to write references, then repeat
 
 Build Unitiger with the double-precision FFTW3 development library, then run `unitiger --mms` (also `unitiger mms`) from a directory for the results. This runs the 3D legacy hydro reconstruction and flux solver on a smooth, time-dependent manufactured flow, with periodic boundaries and no gravity or rotation.
 
-The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier spectrum at every resolution. It computes the continuous Euler forcing independently of the hydro stencil and uses cell averages for initialization, forcing, and comparison. The 8³ grid takes 48 SSP/TVD RK3 steps at CFL 1/6. The 16³, 32³ and 64³ grids use the same CFL and stop at the coarse grid’s measured final time.
+The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier spectrum at every resolution. It computes the continuous Euler forcing independently of the hydro stencil and uses cell averages for initialization, forcing, and comparison. The 8³ grid takes 48 SSP/TVD RK3 steps at CFL 1/6. The 16³ and 32³ grids use the same CFL and stop at the coarse grid’s measured final time.
 
 Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the build’s Git revision, absolute and relative L1 and L2 errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
 
