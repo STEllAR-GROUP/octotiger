@@ -1,6 +1,8 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 
+#include "octotiger/unitiger/cweno_jacobian.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -39,6 +41,7 @@ private:
     static void poison(V& v) {
         if constexpr (std::is_floating_point_v<V>) v = std::numeric_limits<V>::signaling_NaN();
         else if constexpr (std::is_integral_v<V>) v = static_cast<V>(~V(0));
+        else if constexpr (std::is_assignable_v<V&, double>) v = std::numeric_limits<double>::signaling_NaN();
         else for (auto& element : v) poison(element);
     }
 #endif
@@ -54,69 +57,71 @@ constexpr int mixed(int i, int j) {
     return 2*D + i*(2*D-i-1)/2 + j-i-1;
 }
 
-template<int D>
-using polynomial = std::array<double, coefficients<D>>;
+template<int D, class T = double>
+using polynomial = std::array<T, coefficients<D>>;
 
-template<int D>
+template<int D, class T = double>
 struct weights {
-    double central;                     // twice the central nonlinear weight
-    std::array<double,D> directional;  // signed sum over plane weights per axis
+    T central;                     // twice the central nonlinear weight
+    std::array<T,D> directional;  // signed sum over plane weights per axis
 };
 
-template<int D>
-weights<D> combine_indicators(double central_beta,
-        const std::array<std::array<double,2>,D>& axial_beta, double epsilon) {
+template<int D, class T, class Valid>
+weights<D,T> combine_indicators(T central_beta,
+        const std::array<std::array<T,2>,D>& axial_beta, T epsilon, Valid valid) {
+    using std::min;
     constexpr int planes = 1 << D;
-    const double central_den = epsilon + central_beta;
-    double smallest = central_den;
-    scratch<double,planes> den;
+    const T central_den = epsilon + central_beta;
+    T smallest = central_den;
+    scratch<T,planes> den;
     for (int s = 0; s < planes; ++s) {
-        double b = epsilon;
+        T b = epsilon;
         for (int d = 0; d < D; ++d) b += axial_beta[d][(s >> d) & 1];
         den[s] = b;
-        smallest = std::min(smallest, b);
+        smallest = min(smallest, b);
     }
-    if (!(std::isfinite(smallest) && smallest > 0.0))
+    if (!valid(smallest))
         throw std::runtime_error("Invalid CWENO3 smoothness indicators");
 
     // Scale all alphas by a common factor. The central linear weight is
     // 1/2, and each plane's is 1/(2*planes).
-    const double ratio = smallest/central_den;
-    const double wc = planes*ratio*ratio;
-    double sum = wc;
-    std::array<double,D> signed_sum{};
+    const T ratio = smallest/central_den;
+    const T wc = planes*ratio*ratio;
+    T sum = wc;
+    std::array<T,D> signed_sum;
+    signed_sum.fill(T(0.0));
     for (int s = 0; s < planes; ++s) {
-        const double r = smallest/den[s], w = r*r;
+        const T r = smallest/den[s], w = r*r;
         sum += w;
         for (int d = 0; d < D; ++d) signed_sum[d] += (s & (1 << d)) ? w : -w;
     }
-    const double inv = 1.0/sum;
+    const T inv = 1.0/sum;
     for (auto& w : signed_sum) w *= inv;
     return {2*wc*inv, signed_sum};
 }
 
 // Evaluate the blended zero-mean polynomial on every face. At the Gauss
 // points only the normal pure quadratic survives, with factor 1/6.
-template<int D, class Emit>
-void face_differences(polynomial<D> q, const weights<D>& weight, Emit emit) {
+template<int D, class T, class Emit>
+void face_differences(polynomial<D,T> q, const weights<D,T>& weight, Emit emit) {
     for (int d = 0; d < D; ++d) q[d] += weight.directional[d]*q[D+d];
     for (int k = D; k < coefficients<D>; ++k) q[k] *= weight.central;
     for (int axis = 0; axis < D; ++axis) {
         for (int side = 0; side < 2; ++side) {
             const double normal = side ? 0.5 : -0.5;
-            const double base = normal*q[axis] + q[D+axis]/6.0;
+            const T base = normal*q[axis] + q[D+axis]/6.0;
             if constexpr (D == 1) {
                 emit(axis, side, 0, base);
             } else {
                 const int t = axis == 0 ? 1 : 0;
-                const double t1 = gauss_offset*(q[t] + normal*q[mixed<D>(axis,t)]);
+                const T t1 = gauss_offset*(q[t] + normal*q[mixed<D>(axis,t)]);
                 if constexpr (D == 2) {
                     emit(axis, side, 0, base-t1);
                     emit(axis, side, 1, base+t1);
                 } else {
                     const int v = 3-axis-t;
-                    const double t2 = gauss_offset*(q[v] + normal*q[mixed<D>(axis,v)]);
-                    const double cross = q[mixed<D>(t,v)]/12.0;
+                    const T t2 = gauss_offset*(q[v] + normal*q[mixed<D>(axis,v)]);
+                    const T cross = q[mixed<D>(t,v)]/12.0;
                     emit(axis, side, 0, (base-t2) - (t1-cross));
                     emit(axis, side, 1, (base-t2) + (t1-cross));
                     emit(axis, side, 2, (base+t2) - (t1+cross));
@@ -151,37 +156,8 @@ double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
     const double inv_c = 1.0/std::sqrt(gamma*pressure*inv_rho);
     const double specific_kinetic = kinetic*inv_rho;
     const double internal_scale = dual ? std::max(pressure/(gamma-1.0), std::abs(energy)) : pressure/(gamma-1.0);
-    const auto& density = q[Phys::rho_i];
-    add_indicator([&](int k) { return density[k]*inv_rho; });
-    const double velocity_scale = inv_rho*inv_c;
-    for (int d = 0; d < D; ++d) {
-        add_indicator([&](int k) {
-            return (q[Phys::sx_i+d][k] - velocity[d]*density[k])*velocity_scale;
-        });
-    }
-    const double inv_internal = 1.0/internal_scale;
-    add_indicator([&](int k) {
-        double di = q[Phys::egas_i][k] + specific_kinetic*density[k];
-        for (int d = 0; d < D; ++d) di -= velocity[d]*q[Phys::sx_i+d][k];
-        // In the energy branch this is exactly delta(p)/p. With dual energy
-        // active pressure depends on tau and di is an independent coordinate.
-        return di*inv_internal;
-    });
-    const auto add_specific = [&](int f) {
-        const double concentration = mean[f]*inv_rho;
-        // Auxiliary concentrations use their local magnitude with a one
-        // code-unit reference floor; species mass fractions use unity.
-        const double scale = f < Phys::spc_i ? inv_rho/std::max(1.0,std::abs(concentration)) : inv_rho;
-        add_indicator([&](int k) { return (q[f][k] - concentration*density[k])*scale; });
-    };
-    if (dual) {
-        const double dp_over_p = gamma/tau;
-        add_indicator([&](int k) { return q[Phys::tau_i][k]*dp_over_p; });
-    } else {
-        add_specific(Phys::tau_i);
-    }
-    add_specific(Phys::pot_i);
-    for (int f = Phys::lx_i; f < nf; ++f) add_specific(f);
+    project_components<D,Phys>(mean, q, nf, velocity, inv_rho, specific_kinetic,
+        inv_rho*inv_c, 1.0/internal_scale, dual, add_indicator);
     return internal;
 }
 
@@ -346,7 +322,8 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
         }
     };
     const double internal = detail::for_scaled_components<D,Phys>(mean, q, nf, add_indicator);
-    const auto weights = detail::combine_indicators<D>(central_beta, axial_beta, h);
+    const auto weights = detail::combine_indicators<D>(central_beta, axial_beta, h,
+        [](double den) { return den > 0.0 && std::isfinite(den); });
     for (int f = 0; f < nf; ++f) {
         detail::scratch<double,nc> modes;
         std::copy_n(q[f].begin(), nc, modes.begin());

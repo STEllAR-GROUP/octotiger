@@ -230,13 +230,76 @@ void check_sharp_shear() {
     }
 }
 
+// Compare all lanes of four consecutive donors to independently reconstructed
+// single cells. The two-cell halo in every direction covers the CWENO4 stencil.
+void check_four_donors() {
+    using unitiger_reconstruction::scheme;
+    constexpr int nf=phys::spc_i+5;
+    constexpr int trace_size=6*nf*4;
+    constexpr std::array<int,3> strides{40,8,1};
+    constexpr int first=2*strides[0]+2*strides[1]+2;
+    enum class fixture { smooth, dual_energy, positivity };
+    for (auto kind : {fixture::smooth, fixture::dual_energy, fixture::positivity}) {
+        hydro::state_type u(nf);
+        for (auto& field : u) field.reserve(5*5*8);
+        for (int x=-2; x<=2; ++x) for (int y=-2; y<=2; ++y) for (int z=-2; z<=5; ++z) {
+            // Nonlinear, asymmetric data distinguishes lanes, axes and all Gauss signs.
+            state v=affine({0.3*x+0.04*y*z, 0.22*y+0.031*z*z, 0.3*z+0.06*x*y});
+            if (kind==fixture::dual_energy && x==0 && y==0 && z==1) {
+                // Only one of the four donors switches to entropy-based pressure.
+                const double rho=v[phys::rho_i];
+                v[phys::sx_i]=128*rho;
+                v[phys::sx_i+1]=v[phys::sx_i+2]=0.0;
+                v[phys::egas_i]=0.5*128*128*rho+0.3;
+            }
+            if (kind==fixture::positivity) {
+                // The target-cell thermal energy is tiny compared to the shear
+                // in its neighbours. The second species vanishes in some lanes.
+                constexpr double thermal=1e-8;
+                const double velocity=x*(1.0+0.07*z);
+                v=density_only(1.0);
+                v[phys::sx_i]=velocity;
+                v[phys::egas_i]=0.5*velocity*velocity+thermal;
+                v[phys::tau_i]=std::pow(thermal,1.0/phys::fgamma_);
+                v[phys::spc_i+1]=0.07*std::max(0,z-1);
+                v[phys::spc_i]-=v[phys::spc_i+1];
+            }
+            for (int f=0; f<nf; ++f) u[f].push_back(v[f]);
+        }
+        for (auto method : {scheme::weno3,scheme::weno4}) {
+            std::array<double,4*trace_size> batch;
+            std::array<double,trace_size> scalar;
+#ifndef NDEBUG
+            batch.fill(std::numeric_limits<double>::signaling_NaN());
+            scalar.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+            unitiger_reconstruction::reconstruct_four_cells(method,u,first,strides,0.1,batch.data());
+            for (int lane=0; lane<4; ++lane) {
+                unitiger_reconstruction::reconstruct_face4(method,u,first+lane,strides,0.1,scalar.data());
+                for (int i=0; i<trace_size; ++i)
+                    near("four donor face states",batch[lane*trace_size+i],scalar[i],
+                        2e-14*std::max(1.0,std::abs(scalar[i])));
+                if (kind!=fixture::positivity) continue;
+                for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
+                    const auto v=[&](int f) {return batch[lane*trace_size+4*(face*nf+f)+q];};
+                    const double rho=v(phys::rho_i);
+                    double kinetic=0.0;
+                    for (int d=0; d<3; ++d) kinetic+=0.5*v(phys::sx_i+d)*v(phys::sx_i+d)/rho;
+                    if (!(rho>0.0 && v(phys::egas_i)>kinetic && v(phys::spc_i+1)>=0.0))
+                        throw std::runtime_error("Inadmissible four-donor face state");
+                }
+            }
+        }
+    }
+}
+
 // With constant density/energy and affine momentum, the normal momentum
 // flux is quadratic even though each conserved reconstruction is exact.
 // Its analytic face integral tests tangential quadrature, matching of both
 // traces at one physical point, and indexing of every shared and boundary face.
 template<int D>
 void check_face_quadrature(unitiger_reconstruction::scheme scheme) {
-    constexpr int n=4;
+    constexpr int n=D==3 ? 5 : 4; // Exercise the scalar tail of a four-cell batch.
     using g=cell_geometry<D,n>;
     using ph=physics<D>;
     constexpr double h=1.0/n, energy=4.0;
@@ -510,6 +573,7 @@ int main() {
     check_frozen_jacobian<4>();
     check_zero_mean_quadratic();
     check_sharp_shear();
+    check_four_donors();
     for (auto scheme : {unitiger_reconstruction::scheme::weno3, unitiger_reconstruction::scheme::weno4}) {
         check_face_quadrature<1>(scheme);
         check_face_quadrature<2>(scheme);

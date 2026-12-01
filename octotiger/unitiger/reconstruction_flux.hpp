@@ -337,12 +337,15 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
         if constexpr (face4) return 4*f+q;
         else return q*nf+f;
     };
-    const auto count = (offsets[D] + 2*D + (face4 ? 1 : 0))*face_size;
+    constexpr int batch = face4 && N >= 4 ? 4 : 1;
+    const int trace_size = 2*D*face_size;
+    const auto count = (offsets[D] + batch*2*D + (face4 ? 1 : 0))*face_size;
     std::unique_ptr<double[]> storage(new double[count]);
 #ifndef NDEBUG
     std::fill_n(storage.get(), count, std::numeric_limits<double>::signaling_NaN());
 #endif
-    double* cell_traces = storage.get() + offsets[D]*face_size;
+    double* const batch_traces = storage.get() + offsets[D]*face_size;
+    double* cell_traces = batch_traces;
 
     if (capture) prepare_capture<D,N,points>(*capture, nf);
 
@@ -367,7 +370,18 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
                 int cell = 0;
                 for (int d = 0; d < D; ++d) cell += (position[d]+geo::H_BW)*strides[d];
                 if constexpr (face4) {
-                    reconstruct_face4(reconstruction, u, cell, strides, dx, cell_traces);
+                    // Physical k cells form independent contiguous rows, even
+                    // when i or j denotes a boundary donor. Handle k ghosts
+                    // and any short tail with the single-cell kernel.
+                    if (k >= 0 && k < N-N%4) {
+                        const int lane = k%4;
+                        if (lane == 0)
+                            reconstruct_four_cells(reconstruction, u, cell, strides, dx, batch_traces);
+                        cell_traces = batch_traces+lane*trace_size;
+                    } else {
+                        cell_traces = batch_traces;
+                        reconstruct_face4(reconstruction, u, cell, strides, dx, cell_traces);
+                    }
                 } else if (reconstruction == scheme::weno4) {
                     unitiger_weno::reconstruct_cell4<D,Physics>(u, cell, strides, dx, store_cell);
                 } else {
@@ -382,7 +396,7 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
                     if (position[dim] >= 0) {
                         const double* lower = cell_traces + 2*dim*face_size;
                         if constexpr (face4) {
-                            double* batch_flux = cell_traces + 2*D*face_size;
+                            double* batch_flux = batch_traces + batch*trace_size;
                             integrate_face4(waiting, lower, nf, dim, cell, x, dx, omega,
                                 batch_flux, flux, timestep, solve);
                         } else {

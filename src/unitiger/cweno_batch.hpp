@@ -1,0 +1,119 @@
+// Distributed under the Boost Software License, Version 1.0.
+#pragma once
+
+#include "octotiger/unitiger/unitiger.hpp"
+#include "octotiger/unitiger/hydro.hpp"
+#include "octotiger/unitiger/physics.hpp"
+#include "octotiger/unitiger/physics_impl.hpp"
+#include "octotiger/unitiger/cweno3.hpp"
+#include "octotiger/unitiger/cweno_jacobian.hpp"
+
+#include <experimental/simd>
+
+namespace unitiger_weno::detail {
+
+namespace sx = std::experimental;
+using cell_pack = sx::fixed_size_simd<double,4>;
+
+inline cell_pack load_cells(const double* pointer) {
+    return cell_pack(pointer, sx::element_aligned);
+}
+
+struct batch_context {
+    using Phys = physics<3>;
+#ifdef OCTOTIGER_MAX_NUMBER_FIELDS
+    static constexpr int max_fields = std::max(Phys::spc_i+5, OCTOTIGER_MAX_NUMBER_FIELDS);
+#else
+    static constexpr int max_fields = Phys::spc_i+5;
+#endif
+    static constexpr int nodes = 24;
+    int nf;
+    double* traces;
+    scratch<cell_pack,max_fields> mean;
+    scratch<cell_pack,3> velocity;
+    cell_pack inv_rho, internal, specific_kinetic, velocity_scale, inv_internal;
+
+    batch_context(int fields, double* output) : nf(fields), traces(output) {}
+
+    // A mixed EOS branch is handled by the ordinary per-cell implementation.
+    bool prepare(const hydro::state_type& u, int first) {
+        if (nf < Phys::spc_i || nf > max_fields || Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
+            return false;
+        for (int f = 0; f < nf; ++f) mean[f] = load_cells(u[f].data()+first);
+        const cell_pack rho = mean[Phys::rho_i], energy = mean[Phys::egas_i];
+        if (!sx::all_of((rho > 0.0) && sx::isfinite(rho))) return false;
+        inv_rho = 1.0/rho;
+        cell_pack kinetic(0.0);
+        for (int d = 0; d < 3; ++d) {
+            const cell_pack m = mean[Phys::sx_i+d];
+            velocity[d] = m*inv_rho;
+            kinetic += (0.5*m)*velocity[d];
+        }
+        internal = energy-kinetic;
+        const double gm1 = Phys::fgamma_-1.0;
+        const cell_pack pressure = gm1*internal;
+        if (!sx::all_of((internal > Phys::de_switch_1*energy) && (pressure > 0.0)
+                && sx::isfinite(pressure) && (mean[Phys::tau_i] >= 0.0))) return false;
+        specific_kinetic = kinetic*inv_rho;
+        velocity_scale = inv_rho*(1.0/sx::sqrt(Phys::fgamma_*pressure*inv_rho));
+        inv_internal = 1.0/(pressure/gm1);
+        return true;
+    }
+
+    template<class Coefficients, class Accumulate>
+    void scaled_components(const Coefficients& q, Accumulate&& add) const {
+        project_components<3,Phys>(mean, q, nf, velocity, inv_rho, specific_kinetic,
+            velocity_scale, inv_internal, false, add);
+    }
+
+    template<class Rows>
+    void finish(const Rows& q, int offset) const {
+        const cell_pack rho = mean[Phys::rho_i], tau = mean[Phys::tau_i];
+        cell_pack::mask_type valid(true);
+        for (int p = offset; p < offset+nodes; ++p) {
+            const cell_pack t = tau+q[Phys::tau_i][p];
+            valid &= (rho+q[Phys::rho_i][p] > 0.0) && ((t > 0.0) || ((tau == 0.0) && (t == 0.0)));
+        }
+        for (int f = Phys::spc_i; f < nf; ++f)
+            for (int p = offset; p < offset+nodes; ++p) valid &= mean[f]+q[f][p] >= 0.0;
+        if (sx::all_of(valid)) {
+            for (int p = offset; p < offset+nodes; ++p) {
+                const cell_pack r = rho+q[Phys::rho_i][p], e = mean[Phys::egas_i]+q[Phys::egas_i][p];
+                cell_pack kinetic(0.0);
+                for (int d = 0; d < 3; ++d) {
+                    const cell_pack m = mean[Phys::sx_i+d]+q[Phys::sx_i+d][p];
+                    kinetic += (0.5*m)*(m/r);
+                }
+                const cell_pack ei = e-kinetic;
+                valid &= sx::isfinite(ei) && (ei > 0.0) && ((ei > Phys::de_switch_1*e) || (tau+q[Phys::tau_i][p] > 0.0));
+            }
+        }
+        if (!sx::all_of(valid)) {
+            // Reuse the fitted polynomials, including on the rare limited cells.
+            for (int lane = 0; lane < 4; ++lane) {
+                scratch<double,max_fields> lane_mean;
+                for (int f = 0; f < nf; ++f) lane_mean[f] = mean[f][lane];
+                store_admissible_points<3,Phys>(lane_mean,
+                    [&](int p, int f) { return double(q[f][offset+p][lane]); }, nf, internal[lane],
+                    [&](int axis, int side, int p, int f, double v) {
+                        traces[(lane*nodes+4*(2*axis+side))*nf+4*f+p] = v;
+                    });
+            }
+            return;
+        }
+        // Transpose four cell lanes into the four Gauss lanes consumed by HLLC.
+        for (int face = 0; face < 6; ++face) {
+            for (int f = 0; f < nf; ++f) {
+                const int p = offset+4*face;
+                const std::array<cell_pack,4> value = {mean[f]+q[f][p], mean[f]+q[f][p+1],
+                    mean[f]+q[f][p+2], mean[f]+q[f][p+3]};
+                for (int lane = 0; lane < 4; ++lane) {
+                    cell_pack gauss([&](auto point) { return double(value[point][lane]); });
+                    gauss.copy_to(traces+(lane*nodes+4*face)*nf+4*f, sx::element_aligned);
+                }
+            }
+        }
+    }
+};
+
+} // namespace unitiger_weno::detail
