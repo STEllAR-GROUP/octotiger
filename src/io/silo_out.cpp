@@ -362,6 +362,13 @@ void output_stage4(std::string fname, int cycle) {
 		fi(db, "eos", integer(opts().eos));
 		fi(db, "gravity", integer(opts().gravity));
 		fi(db, "hydro", integer(opts().hydro));
+		const auto write_method = [db](const char* key, const std::string& method) {
+			const int size = static_cast<int>(method.size()) + 1;
+			if (DBWrite(db, key, method.c_str(), &size, 1, DB_CHAR) != 0)
+				throw std::runtime_error(std::string("Could not write checkpoint option: ") + key);
+		};
+		write_method("hydro_reconstruction", opts().hydro_reconstruction);
+		write_method("hydro_riemann", opts().hydro_riemann);
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));

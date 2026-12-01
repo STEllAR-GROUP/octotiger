@@ -142,16 +142,15 @@ int main(int argc, char* argv[]) {
         namespace po = boost::program_options;
         std::string problem, riemann, reconstruction_name, integrator_name;
         double stop_time;
-        int simd_width;
-        std::string layout_name;
+        std::string width_name, layout_name;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
             ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
             ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
-            ("hllc-layout", po::value(&layout_name)->default_value("faces"), "3D HLLC SIMD layout: faces, or sides (four left and four right states)")
-            ("simd-width", po::value(&simd_width)->default_value(4), "3D CWENO donor cells per batch (1, 4 or 8)")
+            ("hllc-layout", po::value(&layout_name)->default_value("auto"), "3D HLLC SIMD layout: auto/face4 (four points on one face), faces (pair adjacent faces with eight donors), or sides (left/right pairs)")
+            ("simd-width", po::value(&width_name)->default_value("auto"), "3D CWENO donor cells per batch (auto, 1, 4 or 8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
@@ -172,20 +171,12 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
-        if (simd_width != 1 && simd_width != 4 && simd_width != 8) throw std::invalid_argument("SIMD width must be 1, 4 or 8");
-        using unitiger_reconstruction::hllc_layout;
-        if (layout_name != "faces" && layout_name != "sides")
-            throw std::invalid_argument("HLLC layout must be faces or sides");
-        const unitiger_reconstruction::simd_options simd{simd_width,
-            layout_name == "sides" ? hllc_layout::sides : hllc_layout::faces};
-        using unitiger_reconstruction::scheme;
-        scheme reconstruction;
-        if (reconstruction_name == "weno4") reconstruction = scheme::weno4;
-        else if (reconstruction_name == "weno3") reconstruction = scheme::weno3;
-        else if (reconstruction_name == "weno2") reconstruction = scheme::weno2;
-        else if (reconstruction_name == "weno1") reconstruction = scheme::weno1;
-        else if (reconstruction_name == "legacy") reconstruction = scheme::legacy;
-        else throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno4, weno3, weno2, weno1 or legacy)");
+        const auto reconstruction = unitiger_reconstruction::parse_scheme(reconstruction_name);
+        if (width_name != "auto" && width_name != "1" && width_name != "4" && width_name != "8")
+            throw std::invalid_argument("SIMD width must be auto, 1, 4 or 8");
+        const int width = width_name == "auto" ? 0 : std::stoi(width_name);
+        const auto simd = unitiger_reconstruction::resolve_simd(reconstruction, width,
+            unitiger_reconstruction::parse_layout(layout_name));
 
         using unitiger_time::integrator;
         integrator time_method;
@@ -229,6 +220,10 @@ int main(int argc, char* argv[]) {
         if (ran_study) return EXIT_SUCCESS;
         std::srand(123);
         if (problem == "sod") {
+            if ((reconstruction == unitiger_reconstruction::scheme::weno3 ||
+                    reconstruction == unitiger_reconstruction::scheme::weno4) && selected == solver::hllc)
+                std::cout << "CWENO SIMD width " << simd.width << ", HLLC layout "
+                          << unitiger_reconstruction::name(simd.layout) << '\n';
             run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction, time_method, simd);
         } else {
             using phys = physics<2>;

@@ -6,6 +6,7 @@
 namespace unitiger_riemann {
 
 enum class solver { hllc, legacy };
+enum class energy_flux { gas_only, gas_plus_potential };
 
 struct fallback_counts {
     std::uint64_t hll = 0;

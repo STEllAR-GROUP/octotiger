@@ -106,6 +106,7 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
 
 void run(const study_info& info, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
         unitiger_time::integrator integrator, unitiger_reconstruction::simd_options simd) {
+    simd = unitiger_reconstruction::resolve_simd(reconstruction, simd.width, simd.layout);
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
     const bool mms = info.experiment == study::mms;
@@ -126,7 +127,7 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << "Time integrator: " << unitiger_time::name(integrator) << " ("
         << unitiger_time::description(integrator) << ")\n"
         << "3D CWENO/HLLC SIMD width: " << simd.width << "\n"
-        << "HLLC SIMD layout: " << (simd.layout == unitiger_reconstruction::hllc_layout::sides ? "sides" : "faces") << "\n"
+        << "HLLC SIMD layout: " << unitiger_reconstruction::name(simd.layout) << "\n"
         << "Full-step CFL = " << std::setprecision(17) << unitiger_time::full_step_cfl(integrator, rk3_cfl)
         << " (RK3 baseline 1/6, SSP coefficient " << unitiger_time::ssp_coefficient(integrator) << ").\n"
         << "Riemann solver: " << unitiger_riemann::name(selected)

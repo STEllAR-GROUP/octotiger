@@ -72,8 +72,8 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db) {
-	const auto func = [&fname, &db]() {
+void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann) {
+	const auto func = [&fname, &db, restore_reconstruction, restore_riemann]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -100,6 +100,17 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().eos = eos_type(ri(db, "eos"));
 			opts().gravity = ri(db, "gravity");
 			opts().hydro = ri(db, "hydro");
+			const auto read_method = [db](const char* key, std::string& method) {
+				if (!DBInqVarExists(db, key)) return; // Original checkpoints predate WENO.
+				char value[16];
+				const int size = DBGetVarLength(db, key);
+				if (size < 2 || size > int(sizeof(value)) || DBGetVarType(db, key) != DB_CHAR ||
+						DBReadVar(db, key, value) != 0 || value[size-1] != '\0')
+					throw std::runtime_error(std::string("Invalid checkpoint hydro option: ") + key);
+				method.assign(value, size-1);
+			};
+			if (restore_reconstruction) read_method("hydro_reconstruction", opts().hydro_reconstruction);
+			if (restore_riemann) read_method("hydro_riemann", opts().hydro_riemann);
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));

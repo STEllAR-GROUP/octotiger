@@ -13,6 +13,20 @@
 
 namespace unitiger_reconstruction {
 
+simd_options resolve_simd(scheme reconstruction, int width, hllc_layout layout) {
+    if (reconstruction != scheme::weno3 && reconstruction != scheme::weno4)
+        return {1, hllc_layout::face4};
+#if defined(__AVX512F__)
+    constexpr int preferred_width = 8;
+#elif defined(__AVX2__)
+    const int preferred_width = reconstruction == scheme::weno4 ? 4 : 8;
+#else
+    constexpr int preferred_width = 4;
+#endif
+    return {width == 0 ? preferred_width : width,
+            layout == hllc_layout::automatic ? hllc_layout::face4 : layout};
+}
+
 void reconstruct_face4(scheme reconstruction, const hydro::state_type& u,
         int cell, const std::array<int,3>& strides, double dx, double* traces) {
     const int nf = static_cast<int>(u.size());

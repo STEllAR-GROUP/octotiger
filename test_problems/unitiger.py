@@ -18,6 +18,7 @@ def run(binary, directory, *args, error=None, stop_time=0.001):
         raise RuntimeError(f"Unitiger {args} exited {result.returncode}\n{result.stdout}")
     if error is not None and error.lower() not in result.stdout.lower():
         raise RuntimeError(f"Expected {error!r} in Unitiger diagnostic\n{result.stdout}")
+    return result.stdout
 
 
 def check_evolution(directory, problem):
@@ -111,9 +112,55 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
                     raise RuntimeError(f"{problem} {field} expected order {expected}, measured {order:.2f}")
 
 
-def main(binary, problem):
+def check_simd_selection(binary, directory, browser):
+    def execute(work, options):
+        log = run(binary, work, "sod", *options, stop_time=None)
+        selection = re.search(r"^CWENO SIMD width ([148]), HLLC layout (face4|faces|sides)$", log, re.MULTILINE)
+        steps = re.findall(r"^\d+ ([0-9.e+-]+) ([0-9.e+-]+)$", log, re.MULTILINE)
+        if not selection or not steps or float(steps[-1][0]) != 1:
+            raise RuntimeError(f"Sod did not report a solver selection and reach t=1: {log[-1000:]}")
+        snapshots = sorted(work.glob("Y.*.silo"), key=lambda p: int(p.stem.split(".")[1]))
+        diagnostics = (work / "mags.dat").read_text().splitlines()
+        if not snapshots or len(snapshots) != len(diagnostics) or float(diagnostics[-1].split()[0]) != 1:
+            raise RuntimeError("Sod did not write the final snapshot and diagnostics")
+        return selection.groups(), steps, snapshots[-1]
+
+    for order in (3, 4):
+        # The unqualified Sod run exercises the default WENO3/RK3 selection.
+        scheme = [] if order == 3 else ["--reconstruction=weno4", "--time_integrator=rk4"]
+        reference = directory / f"weno{order}"
+        reference.mkdir()
+        selected, steps, snapshot = execute(reference, scheme)
+        if selected not in {("8", "face4"), ("4", "face4")}:
+            raise RuntimeError(f"Unexpected automatic WENO{order} selection {selected}")
+        for w, l in dict.fromkeys([("auto", "auto"), selected, ("1", "auto"),
+                                  ("4", "face4"), ("8", "face4"), ("auto", "faces"),
+                                  ("auto", "sides"), ("8", "faces"), ("8", "sides")]):
+            with tempfile.TemporaryDirectory(dir=directory) as temp:
+                work = Path(temp)
+                actual, other_steps, other_snapshot = execute(work, [
+                    *scheme, f"--simd-width={w}", f"--hllc-layout={l}"])
+                # The best width may depend on a forced layout, and vice versa.
+                requested = all(option == "auto" or option == value
+                                for option, value in zip((w, l), actual))
+                if (not requested or ((w, l) == ("auto", "auto") and actual != selected)
+                        or steps != other_steps):
+                    raise RuntimeError(f"WENO{order} requested {w}/{l}, selected {actual}, "
+                                       f"steps {len(other_steps)} vs {len(steps)}")
+                # Compare every conserved field on the final mesh, including the tracers.
+                result = subprocess.run([browser, "-e", "diff", "-q", "-x", "1.0", "-R", "1e-12",
+                                         "-E", "/_hdf5libinfo,/_silolibinfo", snapshot, other_snapshot],
+                                        capture_output=True, text=True, check=True)
+                if re.search(r"[.]vals|appears only in file", result.stdout + result.stderr):
+                    raise RuntimeError(f"WENO{order} {w}/{l} final field mismatch: {result.stdout[-1000:]}")
+
+
+def main(binary, problem, browser=None):
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
+        if problem == "simd-selection":
+            check_simd_selection(binary, directory, browser)
+            return
         if problem in ("sod-convergence", "contact-discontinuity", "contact-wave"):
             if problem == "contact-discontinuity":
                 check_planar_convergence(binary, directory, problem, "weno2", "rk2")

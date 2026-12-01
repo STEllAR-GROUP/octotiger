@@ -3,6 +3,7 @@
 #pragma once
 
 #include "octotiger/unitiger/riemann_exact.hpp"
+#include "octotiger/unitiger/riemann_solver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -192,13 +193,13 @@ void exact(const side& l, const side& r, int dim, double face_speed, euler_flux<
 // widens concentration and torque products before rounding to stored fluxes.
 template<typename Real, int D, class Phys, class Output>
 bool store(const side& l, const side& r, const std::array<double,D>& x,
-           const euler_flux<D>& f, Output& flux) {
+           const euler_flux<D>& f, Output& flux, energy_flux energy) {
     const auto& donor = f.mass >= 0.0 ? l : r;
     const Real transport = static_cast<Real>(f.mass) / donor.rho;
     flux[Phys::rho_i] = f.mass;
     flux[Phys::tau_i] = transport * donor.u[Phys::tau_i];
     flux[Phys::pot_i] = transport * donor.u[Phys::pot_i]; // U_pot = rho * phi
-    flux[Phys::egas_i] = f.energy + flux[Phys::pot_i];
+    flux[Phys::egas_i] = energy == energy_flux::gas_only ? f.energy : f.energy + flux[Phys::pot_i];
     for (std::size_t s = Phys::spc_i; s < flux.size(); ++s) flux[s] = transport * donor.u[s];
     std::array<Real,D> stress;
     for (int d = 0; d < D; ++d) {
@@ -227,7 +228,7 @@ bool store(const side& l, const side& r, const std::array<double,D>& x,
 template<int D, class Phys, class Output>
 method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, int dim,
                  const std::array<double,D>& x, double face_speed, Output& flux,
-                 double& sl, double& sr) {
+                 double& sl, double& sr, energy_flux energy = energy_flux::gas_plus_potential) {
     static_assert(D >= 1 && D <= 3);
     if (dim < 0 || dim >= D) throw std::out_of_range("Unitiger Riemann axis is out of range");
     const auto l = detail::primitive<D,Phys>(ul, dim, face_speed);
@@ -240,12 +241,12 @@ method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, i
     detail::euler_flux<D> f;
     if (sl < sr) {
         if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-            && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hllc;
+            && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hllc;
         if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-            && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hll;
+            && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hll;
     }
     detail::exact<D,Phys>(l, r, dim, face_speed, f);
-    if (!detail::store<long double,D,Phys>(l, r, x, f, flux)) {
+    if (!detail::store<long double,D,Phys>(l, r, x, f, flux, energy)) {
         throw std::runtime_error("Exact Unitiger Riemann flux is not representable");
     }
     return method::exact;

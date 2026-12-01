@@ -20,6 +20,7 @@ namespace {
 
 using phys = physics<3>;
 using method = unitiger_riemann::method;
+using energy_flux = unitiger_riemann::energy_flux;
 using state = std::vector<double>;
 using vec = std::array<double, 3>;
 constexpr double gamma_gas = 1.4;
@@ -41,12 +42,14 @@ state make_state(double rho, double p, const vec& v, double entropy, double phi)
 
 // The physical ALE flux for one uniform primitive state is independent of
 // both the HLLC star-state construction and the numerical fallback logic.
-state physical_flux(const state& u, double p, int dim, double face_speed, const vec& point=x) {
+state physical_flux(const state& u, double p, int dim, double face_speed, const vec& point=x,
+        energy_flux energy=energy_flux::gas_plus_potential) {
     const double v = u[phys::sx_i+dim]/u[phys::rho_i];
     state f = u;
     for (double& field : f) field *= v - face_speed;
     f[phys::sx_i+dim] += p;
-    f[phys::egas_i] += p*v + f[phys::pot_i];
+    f[phys::egas_i] += p*v;
+    if (energy == energy_flux::gas_plus_potential) f[phys::egas_i] += f[phys::pot_i];
     for (int axis = 0; axis < 3; ++axis) {
         const int j = (axis+1)%3, k = (axis+2)%3;
         if (dim == k) f[phys::lx_i+axis] += point[j]*p;
@@ -181,7 +184,7 @@ void check_collapsed_wave_speeds() {
 }
 
 template<int Lanes>
-void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
+void compare_lanes(const std::array<face_case,Lanes>& face, int dim, energy_flux energy) {
     static_assert(Lanes==4 || Lanes==8);
     constexpr int fields = phys::spc_i+5;
     // Extra padding separates faces, just as distinct rolling face slots can
@@ -214,9 +217,9 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
         std::array<double,4> point_speed;
         auto point_counts=counts;
         unitiger_riemann::hllc_face4(left[0].data(),right[0].data(),fields,dim,points,face_speed,
-            point_flux.data(),point_speed,&point_counts);
+            point_flux.data(),point_speed,&point_counts,energy);
         unitiger_riemann::hllc_face4_sides8(left[0].data(),right[0].data(),fields,dim,points,face_speed,
-            flux[0].data(),max_speed,&counts);
+            flux[0].data(),max_speed,&counts,energy);
         for (int q=0; q<4; ++q) {
             near("side-packed vs point-packed speed",max_speed[q],point_speed[q]);
             for (int f=0; f<fields; ++f)
@@ -226,7 +229,7 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
             throw std::runtime_error("Side packing changed HLL/exact lane counts");
     } else {
         unitiger_riemann::hllc_face8({left[0].data(),left[1].data()},{right[0].data(),right[1].data()},
-            fields,dim,points,face_speed,{flux[0].data(),flux[1].data()},max_speed,&counts);
+            fields,dim,points,face_speed,{flux[0].data(),flux[1].data()},max_speed,&counts,energy);
     }
     for (int lane=0; lane<Lanes; ++lane) {
         const auto& [ul,ur,expected_method]=face[lane];
@@ -234,17 +237,25 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
         const auto& packed=flux[lane/4];
         auto scalar=ul;
         double sl,sr;
-        const auto used=unitiger_riemann::face_flux<3,phys>(ul, ur, dim, point, face_speed[lane], scalar, sl, sr);
+        const auto used=unitiger_riemann::face_flux<3,phys>(ul, ur, dim, point, face_speed[lane], scalar, sl, sr, energy);
         if (used!=expected_method) throw std::runtime_error("Incorrect scalar branch in SIMD test fixture");
         expected_counts.hll += used==method::hll;
         expected_counts.exact += used==method::exact;
         near("SIMD point CFL speed",max_speed[lane],std::max(-sl,sr));
         for (int f=0; f<fields; ++f) near("SIMD point flux",packed[4*f+lane%4],scalar[f]);
+        if (energy == energy_flux::gas_only) {
+            auto no_potential_left = ul, no_potential_right = ur;
+            no_potential_left[phys::pot_i] = no_potential_right[phys::pot_i] = 0;
+            auto reference = ul;
+            unitiger_riemann::face_flux<3,phys>(no_potential_left,no_potential_right,dim,point,
+                face_speed[lane],reference,sl,sr);
+            near("separate gas energy",packed[4*phys::egas_i+lane%4],reference[phys::egas_i]);
+        }
         if (ul==ur && used==method::hllc) {
             double kinetic=0.0;
             for (int d=0; d<3; ++d) kinetic+=0.5*ul[phys::sx_i+d]*ul[phys::sx_i+d]/ul[phys::rho_i];
             const auto expected=physical_flux(ul,(phys::fgamma_-1)*(ul[phys::egas_i]-kinetic),
-                dim,face_speed[lane],point);
+                dim,face_speed[lane],point,energy);
             for (int f=0; f<fields; ++f) near("SIMD uniform ALE flux",packed[4*f+lane%4],expected[f]);
         }
     }
@@ -253,11 +264,13 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
 }
 
 void compare_four_lanes(const std::array<face_case,4>& face, int dim) {
-    compare_lanes<4>(face,dim);
+    for (auto formulation : {energy_flux::gas_only, energy_flux::gas_plus_potential})
+        compare_lanes<4>(face,dim,formulation);
 }
 
 void compare_two_faces(const std::array<face_case,4>& a, const std::array<face_case,4>& b, int dim) {
-    compare_lanes<8>({a[0],a[1],a[2],a[3], b[0],b[1],b[2],b[3]},dim);
+    for (auto formulation : {energy_flux::gas_only, energy_flux::gas_plus_potential})
+        compare_lanes<8>({a[0],a[1],a[2],a[3], b[0],b[1],b[2],b[3]},dim,formulation);
 }
 
 void check_four_point_faces() {
@@ -281,7 +294,8 @@ void check_four_point_faces() {
         }};
         std::array<face_case,4> uniform;
         for (int q=0; q<4; ++q) {
-            auto v=fluid(1+0.1*q,0.7+0.05*q,0.4-0.3*q,0.2*q,-1.7+0.5*q);
+            // A large potential would erase the gas flux if subtracted after rounding.
+            auto v=fluid(1+0.1*q,0.7+0.05*q,0.4-0.3*q,0.2*q,q == 0 ? 1e100 : -1.7+0.5*q);
             uniform[q]={v,v,method::hllc};
         }
         compare_two_faces(face,uniform,dim);

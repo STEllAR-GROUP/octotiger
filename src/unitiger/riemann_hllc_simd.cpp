@@ -29,7 +29,7 @@ template<std::size_t faces>
 void recover(unsigned failed, const std::array<const double*,faces>& left,
         const std::array<const double*,faces>& right, int nf, int dim,
         const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
-        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts) {
+        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts, energy_flux energy_form) {
     std::vector<double> ul, ur;
     ul.reserve(nf);
     ur.reserve(nf);
@@ -44,7 +44,7 @@ void recover(unsigned failed, const std::array<const double*,faces>& left,
         const std::array<double,3> x{point[0][q], point[1][q], point[2][q]};
         double sl, sr;
         lane_flux result{flux[q/4]+q%4, static_cast<std::size_t>(nf)};
-        const auto used = face_flux<3,Phys>(ul, ur, dim, x, face_speed[q], result, sl, sr);
+        const auto used = face_flux<3,Phys>(ul, ur, dim, x, face_speed[q], result, sl, sr, energy_form);
         speed[q] = std::max(-sl, sr);
         if (counts && used != method::hllc) {
             if (used == method::hll) ++counts->hll;
@@ -171,7 +171,7 @@ inline point_pack<2> join_sides(const face_pack& left, const face_pack& right) {
 template<std::size_t faces, bool side_lanes=false>
 void hllc_faces(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
         int nf, int dim, const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
-        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts) {
+        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts, energy_flux energy_form) {
     static_assert(faces == 1 || faces == 2);
     constexpr unsigned all_lanes = (1u << (4*faces)) - 1;
     if (dim < 0 || dim >= 3) throw std::out_of_range("Unitiger Riemann axis is out of range");
@@ -179,7 +179,7 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
     using pack = point_pack<faces>;
     using mask = typename pack::mask_type;
     if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0) {
-        recover(all_lanes, left, right, nf, dim, point, face_speed, flux, speed, counts);
+        recover(all_lanes, left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
         return;
     }
     const pack w(face_speed.data(), sx::element_aligned);
@@ -245,7 +245,7 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
     store(Phys::tau_i, advected(Phys::tau_i));
     const pack potential = advected(Phys::pot_i);
     store(Phys::pot_i, potential);
-    store(Phys::egas_i, gas_flux + potential);
+    store(Phys::egas_i, energy_form == energy_flux::gas_only ? gas_flux : gas_flux + potential);
     for (int f = Phys::spc_i; f < nf; ++f) store(f, advected(f));
     std::array<pack,3> stress;
 #ifndef NDEBUG
@@ -271,28 +271,28 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
 #else
     constexpr unsigned failed = all_lanes;
 #endif
-    recover(failed, left, right, nf, dim, point, face_speed, flux, speed, counts);
+    recover(failed, left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
 }
 
 } // namespace
 
 void hllc_face4(const double* left, const double* right, int nf, int dim,
         const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
-        double* flux, std::array<double,4>& speed, fallback_counts* counts) {
-    hllc_faces<1>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts);
+        double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
+    hllc_faces<1>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
 }
 
 void hllc_face4_sides8(const double* left, const double* right, int nf, int dim,
         const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
-        double* flux, std::array<double,4>& speed, fallback_counts* counts) {
-    hllc_faces<1,true>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts);
+        double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
+    hllc_faces<1,true>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
 }
 
 void hllc_face8(const std::array<const double*,2>& left, const std::array<const double*,2>& right,
         int nf, int dim, const std::array<std::array<double,8>,3>& point,
         const std::array<double,8>& face_speed, const std::array<double*,2>& flux,
-        std::array<double,8>& speed, fallback_counts* counts) {
-    hllc_faces<2>(left, right, nf, dim, point, face_speed, flux, speed, counts);
+        std::array<double,8>& speed, fallback_counts* counts, energy_flux energy_form) {
+    hllc_faces<2>(left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
 }
 
 } // namespace unitiger_riemann

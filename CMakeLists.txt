@@ -218,6 +218,7 @@ set(source_files
     src/geometry.cpp
     src/grid_amr.cpp
     src/grid.cpp
+    src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp
@@ -543,6 +544,7 @@ function(octotiger_require_strict_fp)
 endfunction()
 octotiger_require_strict_fp(
   src/grid.cpp
+  src/grid_weno.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
 
@@ -578,6 +580,7 @@ if(OCTOTIGER_WITH_KOKKOS)
 
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
+    src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp 
@@ -672,6 +675,9 @@ endif()
 # Scalar buffers keep their interfaces independent of the native SIMD width.
 add_library(unitiger_face_flux OBJECT src/unitiger/riemann_hllc_simd.cpp src/unitiger/cweno_face4.cpp)
 target_link_libraries(unitiger_face_flux PRIVATE hydrolib)
+target_compile_definitions(unitiger_face_flux PRIVATE OCTOTIGER_LIBRARY_EXPORTS)
+set_target_properties(unitiger_face_flux PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_sources(octolib PRIVATE $<TARGET_OBJECTS:unitiger_face_flux>)
 if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
   separate_arguments(unitiger_face_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
   target_compile_options(unitiger_face_flux PRIVATE ${unitiger_face_arch}
@@ -694,7 +700,6 @@ add_hpx_executable(
     ${hydro_header_files}
 )
 set_property(TARGET unitiger PROPERTY FOLDER "Octo-Tiger")
-target_link_libraries(unitiger PRIVATE unitiger_face_flux)
 
 foreach(target octotiger unitiger)
   target_link_libraries(${target} PRIVATE octotiger_stacktrace)

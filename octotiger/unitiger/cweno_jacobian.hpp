@@ -42,7 +42,10 @@ inline void project_components(const Mean& mean, const Coefficients& q, int nf,
         add_specific(Phys::tau_i);
     }
     add_specific(Phys::pot_i);
-    for (int f = Phys::lx_i; f < nf; ++f) add_specific(f);
+    // A translation changes total angular momentum by a cross momentum.
+    // Its coefficients use the shared weights, but measuring them here
+    // would make the Euler flux depend on the coordinate origin.
+    for (int f = Phys::spc_i; f < nf; ++f) add_specific(f);
 }
 
 } // namespace unitiger_weno::detail

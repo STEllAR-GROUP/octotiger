@@ -157,6 +157,10 @@ public:
 	interaction_device_kernel_type monopole_device_kernel_type;
 	interaction_host_kernel_type hydro_host_kernel_type;
 	interaction_device_kernel_type hydro_device_kernel_type;
+	std::string hydro_reconstruction = "legacy";
+	std::string hydro_riemann = "auto";
+	int hydro_simd_width = 0;
+	std::string hydro_hllc_layout = "auto";
 
 	std::vector<real> atomic_mass;
 	std::vector<real> atomic_number;
@@ -234,6 +238,10 @@ public:
 		arc & monopole_device_kernel_type;
 		arc & hydro_host_kernel_type;
 		arc & hydro_device_kernel_type;
+		arc & hydro_reconstruction;
+		arc & hydro_riemann;
+		arc & hydro_simd_width;
+		arc & hydro_hllc_layout;
 		arc & entropy_driving_rate;
 		arc & entropy_driving_time;
 		arc & driving_rate;

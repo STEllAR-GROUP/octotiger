@@ -76,9 +76,9 @@ void grid::static_init() {
 	field_bw.resize(opts().n_fields, 3);
 	energy_bw.resize(opts().n_fields, 0);
 	energy_bw[egas_i] = 1;
-	for (int dim = 0; dim < NDIM; dim++) {
-		field_bw[lx_i + dim] = 2;
-	}
+	// The boundary donors for CWENO4 read two further cells in each axis.
+	const int angular_width = opts().hydro_reconstruction == "weno4" ? H_BW : 2;
+	for (int dim = 0; dim < NDIM; ++dim) field_bw[lx_i + dim] = angular_width;
 
 	str_to_index_hydro[std::string("egas")] = egas_i;
 	str_to_index_hydro[std::string("tau")] = tau_i;
@@ -1953,6 +1953,8 @@ timestep_t grid::compute_fluxes() {
 		}
 		physics<NDIM>::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
 	});
+
+	if (opts().hydro_reconstruction != "legacy") return compute_weno_fluxes();
 
 	/******************************/
 //	hydro.set_low_order();

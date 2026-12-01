@@ -6,6 +6,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/grid.hpp"
 #include "octotiger/options.hpp"
+#include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
@@ -122,6 +123,10 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_nr_maxiter", po::value<integer>(&(opts().ipr_nr_maxiter))->default_value(50), "Newton-Raphson max iterations for solving ideal gas plus radiation eos")                              //
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
+	("hydro_reconstruction", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy or ideal-gas CPU weno1, weno2, weno3, weno4")
+	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, or legacy")
+	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO batch width: 0 for auto, or 1, 4, 8")
+	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC SIMD layout: auto/face4 (one face), faces, or sides")
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
 	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
@@ -216,7 +221,6 @@ bool options::process_options(int argc, char *argv[]) {
         if (opts().problem == MOVING_STAR || opts().problem == ROTATING_STAR) {
                 opts().n_species = std::max(int(2), int(opts().n_species));
 	}
-	n_fields = n_species + 10;
 	if (!opts().restart_filename.empty()) {
 		FILE *fp = fopen(opts().restart_filename.c_str(), "rb");
 		if (fp == NULL) {
@@ -226,7 +230,31 @@ bool options::process_options(int argc, char *argv[]) {
 		} else {
 			fclose(fp);
 		}
-		load_options_from_silo(opts().restart_filename);
+		const bool restore_reconstruction = vm["hydro_reconstruction"].defaulted();
+		const bool restore_riemann = vm["hydro_riemann"].defaulted() &&
+			(restore_reconstruction || hydro_reconstruction != "legacy");
+		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann);
+	}
+	n_fields = n_species + 10;
+	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
+	unitiger_reconstruction::parse_layout(hydro_hllc_layout);
+	if (hydro_simd_width != 0 && hydro_simd_width != 1 && hydro_simd_width != 4 && hydro_simd_width != 8)
+		throw std::invalid_argument("hydro_simd_width must be 0 (auto), 1, 4 or 8");
+	if (hydro_riemann != "auto" && hydro_riemann != "hllc" && hydro_riemann != "legacy")
+		throw std::invalid_argument("hydro_riemann must be auto, hllc or legacy");
+	if (reconstruction != unitiger_reconstruction::scheme::legacy) {
+		if (n_species < 1)
+			throw std::invalid_argument("WENO hydro computes mass flux from its species and requires n_species >= 1");
+		if ((reconstruction == unitiger_reconstruction::scheme::weno3 ||
+				reconstruction == unitiger_reconstruction::scheme::weno4) &&
+				n_fields > std::max(15, OCTOTIGER_MAX_NUMBER_FIELDS))
+			throw std::invalid_argument("Too many conserved fields for CWENO: increase OCTOTIGER_WITH_MAX_NUMBER_FIELDS");
+		if (eos != IDEAL)
+			throw std::invalid_argument("WENO hydro requires the ideal-gas EOS");
+		if (hydro_device_kernel_type != OFF || hydro_host_kernel_type == DEVICE_ONLY)
+			throw std::invalid_argument("WENO hydro requires a CPU host and hydro_device_kernel_type=OFF");
+	} else if (hydro_riemann == "hllc") {
+		throw std::invalid_argument("hydro_riemann=hllc requires a WENO hydro_reconstruction");
 	}
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
@@ -346,6 +374,10 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(monopole_host_kernel_type);
 		SHOW(hydro_device_kernel_type);
 		SHOW(hydro_host_kernel_type);
+		SHOW(hydro_reconstruction);
+		SHOW(hydro_riemann);
+		std::cout << "hydro_simd_width = " << hydro_simd_width << '\n';
+		SHOW(hydro_hllc_layout);
 
 	}
 	while (atomic_number.size() < opts().n_species) {

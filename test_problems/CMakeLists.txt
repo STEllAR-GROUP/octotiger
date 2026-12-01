@@ -6,12 +6,18 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 
+add_hpx_executable(production_weno_flux_test DEPENDENCIES hydrolib octolib SOURCES production_weno_flux.cpp)
+foreach(method weno1 weno2 weno3 weno4)
+    add_test(NAME tests.production.flux.${method} COMMAND production_weno_flux_test --scheme=${method})
+    set_tests_properties(tests.production.flux.${method} PROPERTIES PROCESSORS 1 TIMEOUT 120)
+endforeach()
+
 add_executable(unitiger_weno_test unitiger_weno.cpp)
-target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
+target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib)
 add_test(NAME tests.unitiger.weno3 COMMAND unitiger_weno_test)
 
 add_executable(unitiger_riemann_test unitiger_riemann.cpp)
-target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
+target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib)
 add_test(NAME tests.unitiger.riemann_flux COMMAND unitiger_riemann_test)
 
 add_executable(unitiger_sod_reference_test sod_convergence.cpp)
@@ -27,6 +33,10 @@ set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME tests.unitiger.simd-selection
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unitiger.py"
+            "$<TARGET_FILE:unitiger>" simd-selection "${Silo_BROWSER}")
+    set_tests_properties(tests.unitiger.simd-selection PROPERTIES TIMEOUT 120)
     set(unitiger_problems kepler sod contact kh sod-convergence contact-discontinuity contact-wave)
     if(OCTOTIGER_WITH_BLAST_TEST)
         list(APPEND unitiger_problems blast)
