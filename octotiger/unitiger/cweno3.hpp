@@ -132,6 +132,23 @@ void face_differences(polynomial<D,T> q, const weights<D,T>& weight, Emit emit) 
     }
 }
 
+template<int D, class Emit>
+void quadratic_child_differences(polynomial<D> q, const weights<D,double>& weight, Emit emit) {
+    for (int d = 0; d < D; ++d) q[d] += weight.directional[d]*q[D+d];
+    for (int s = 0; s < (1<<D); ++s) {
+        double departure = 0;
+        for (int i = 0; i < D; ++i) {
+            const double xi = s & (1 << i) ? 0.25 : -0.25;
+            departure += xi*q[i];
+            for (int j = i+1; j < D; ++j) {
+                const double y = s & (1 << j) ? 0.25 : -0.25;
+                departure += xi*y*weight.central*q[detail::mixed<D>(i,j)];
+            }
+        }
+        emit(s,departure);
+    }
+}
+
 // Apply the target cell's frozen primitive Jacobian and nondimensionalization
 // to each conserved coefficient column. A shared blend then commutes with
 // the inverse transformation, so the face states can be evaluated in U.
@@ -161,10 +178,11 @@ double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
     return internal;
 }
 
-template<int D, class Phys, class Mean, class Differences, class Store>
+template<int D, class Phys, bool Children = false, class Mean, class Differences, class Store>
 void store_admissible_points(const Mean& mean, const Differences& difference, int nf,
         double internal, Store&& store) {
-    constexpr int points = 1 << (D-1), nodes = 2*D*points;
+    constexpr int groups = Children ? 1 : 2*D;
+    constexpr int points = Children ? 1 << D : 1 << (D-1), nodes = groups*points;
     const double rho = mean[Phys::rho_i], energy = mean[Phys::egas_i], tau = mean[Phys::tau_i];
     // One theta for the entire polynomial preserves its mean and all linear
     // identities (including species closure). Start with the linear density
@@ -198,7 +216,7 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
             }
         }
         if (rejected == 0) {
-            for (int face = 0; face < 2*D; ++face)
+            for (int face = 0; face < groups; ++face)
                 for (int f = 0; f < nf; ++f)
                     for (int p = 0; p < points; ++p)
                         store(face/2, face%2, p, f, mean[f]+difference(face*points+p,f));
@@ -233,7 +251,7 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
             theta *= 0.5;
         }
     }
-    for (int face = 0; face < 2*D; ++face) {
+    for (int face = 0; face < groups; ++face) {
         for (int f = 0; f < nf; ++f) {
             for (int p = 0; p < points; ++p)
                 store(face/2, face%2, p, f, mean[f]+theta*difference(face*points+p,f));
@@ -246,12 +264,13 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
 // Target, 2*D axial neighbors, and the 2^D corners (corners add no
 // new neighbors in 1D). The states and polynomial coefficients are finite-
 // volume quantities in conserved variables, including the auxiliary fields.
-template<int D, class Phys, class State, class Store>
+template<int D, class Phys, bool Children = false, class State, class Store>
 void reconstruct_cell(const State& u, int center, const std::array<int,D>& stride,
         double h, Store&& store) {
     static_assert(D >= 1 && D <= 3);
-    constexpr int planes = 1 << D, points = 1 << (D-1), nodes = 2*D*points;
+    constexpr int planes = 1 << D, points = 1 << (D-1);
     constexpr int nc = detail::coefficients<D>;
+    constexpr int nodes = Children ? std::max(planes,nc) : 2*D*points;
 #ifdef OCTOTIGER_MAX_NUMBER_FIELDS
     constexpr int max_fields = std::max(Phys::spc_i + 5, OCTOTIGER_MAX_NUMBER_FIELDS);
 #else
@@ -327,12 +346,14 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
     for (int f = 0; f < nf; ++f) {
         detail::scratch<double,nc> modes;
         std::copy_n(q[f].begin(), nc, modes.begin());
-        detail::face_differences<D>(modes, weights, [&](int axis,int side,int point,double v) {
+        if constexpr (Children) {
+            detail::quadratic_child_differences<D>(modes,weights,[&](int s,double v) { q[f][s] = v; });
+        } else detail::face_differences<D>(modes, weights, [&](int axis,int side,int point,double v) {
             q[f][(2*axis+side)*points+point] = v;
         });
     }
 
-    detail::store_admissible_points<D,Phys>(mean,
+    detail::store_admissible_points<D,Phys,Children>(mean,
         [&](int point, int f) { return q[f][point]; }, nf, internal, store);
 }
 

@@ -27,6 +27,12 @@ OCTOTIGER_EXPORT std::vector<real> blast_wave(real, real, real, real);
 OCTOTIGER_EXPORT std::vector<real> blast_wave_analytic(
     real x, real y, real z, real t);
 #endif
+OCTOTIGER_EXPORT std::vector<real> amr_advection_init(real, real, real, real);
+OCTOTIGER_EXPORT std::vector<real> amr_advection_analytic(real, real, real, real);
+OCTOTIGER_EXPORT std::vector<real> amr_advection_cell_average(real,real,real,real,real);
+OCTOTIGER_EXPORT real amr_advection_inflow_energy(real,real,real,real,real);
+OCTOTIGER_EXPORT bool refine_amr_advection(integer, integer, real, real, real,
+    std::vector<real> const&, std::array<std::vector<real>, NDIM> const&);
 OCTOTIGER_EXPORT std::vector<real> advection_test_init(real,real,real,real);
 OCTOTIGER_EXPORT std::vector<real> advection_test_analytic(real,real,real,real);
 

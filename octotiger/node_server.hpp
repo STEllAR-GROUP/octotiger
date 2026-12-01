@@ -136,9 +136,9 @@ private:
 	static node_count_type cumulative_node_count;
 	static bool static_initialized;
 	static std::atomic<integer> static_initializing;
-	void initialize(real, real);
+	void initialize(real, real, std::shared_ptr<grid> restored = {});
 	void send_hydro_amr_boundaries(bool energy_only=false);
-	void collect_hydro_boundaries(bool energy_only=false);
+	void collect_hydro_boundaries(bool energy_only=false, real stage_offset=0.0);
 	static void static_initialize();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
@@ -156,8 +156,9 @@ public:
 		return step_num;
 	}
 	void exchange_interlevel_hydro_data();
-	void all_hydro_bounds();
-	void energy_hydro_bounds();
+	void all_hydro_bounds(real stage_offset=0.0);
+    void exchange_stage_boundaries(bool final_stage, real stage_offset);
+	void energy_hydro_bounds(real stage_offset=0.0);
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));
 	}

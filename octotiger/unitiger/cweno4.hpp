@@ -198,9 +198,29 @@ void cubic_face_differences(const Row& q, Emit emit) {
     });
 }
 
+template<int D, class Row, class Emit>
+void cubic_child_differences(const Row& row, Emit emit) {
+    using L = cubic_layout<D>;
+    // Mean of t, t²-1/12, t³-t/4 on a half cell: s/4, 0, -s/32.
+    for (int s = 0; s < L::octants; ++s) {
+        double v(0.0);
+        for (int i = 0; i < D; ++i) {
+            const double xi = s & (1 << i) ? 0.25 : -0.25;
+            v += xi*(row[i] - 0.125*row[2*D+i]);
+            for (int j = i+1; j < D; ++j)
+                v += xi*(s & (1 << j) ? 0.25 : -0.25)*row[L::pair(i,j)];
+        }
+        if constexpr (D == 3) {
+            const double xyz = ((s ^ (s>>1) ^ (s>>2)) & 1) ? 1.0/64.0 : -1.0/64.0;
+            v += xyz*row[L::modes-1];
+        }
+        emit(s,v);
+    }
+}
+
 // Blend the nine candidate polynomials independently in each target cell.
 // Real is a double or a pack with one independent target cell per lane.
-template<int D, class Rows, class Norm, class Real, class Valid>
+template<int D, bool Children = false, class Rows, class Norm, class Real, class Valid>
 inline void blend_cubic_faces(Rows& q, int nf, Norm& norm, Real epsilon, Valid valid_smallest) {
     using L = cubic_layout<D>;
     using std::min;
@@ -252,7 +272,9 @@ inline void blend_cubic_faces(Rows& q, int nf, Norm& norm, Real epsilon, Valid v
 #pragma GCC unroll 27
 #endif
         for (int r = 1; r < L::cube; ++r) row[L::map.cube_mode[r]] += row[L::modes+r-1];
-        detail::cubic_face_differences<D>(row, [&](int axis, int side, int point, Real value) {
+        if constexpr (Children) {
+            detail::cubic_child_differences<D>(row,[&](int s,double v) { row[L::modes+s] = v; });
+        } else detail::cubic_face_differences<D>(row, [&](int axis, int side, int point, Real value) {
             row[L::modes+(2*axis+side)*points+point] = value;
         });
     }
@@ -260,7 +282,7 @@ inline void blend_cubic_faces(Rows& q, int nf, Norm& norm, Real epsilon, Valid v
 
 } // namespace detail
 
-template<int D, class Phys, class State, class Store>
+template<int D, class Phys, bool Children = false, class State, class Store>
 void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stride,
         double h, Store&& store) {
     using L = detail::cubic_layout<D>;
@@ -301,9 +323,9 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
             norm[k] += value*value;
         }
     });
-    detail::blend_cubic_faces<D>(q, nf, norm, h,
+    detail::blend_cubic_faces<D,Children>(q, nf, norm, h,
         [](double value) { return value > 0.0 && std::isfinite(value); });
-    detail::store_admissible_points<D,Phys>(mean,
+    detail::store_admissible_points<D,Phys,Children>(mean,
         [&](int point, int f) { return q[f][L::modes+point]; }, nf, internal, store);
 }
 

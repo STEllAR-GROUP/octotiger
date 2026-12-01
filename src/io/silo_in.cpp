@@ -20,6 +20,7 @@
 #include <hpx/collectives/broadcast.hpp>
 #include <hpx/io_service/io_service_pool.hpp>
 
+#include <filesystem>
 #include <future>
 #include <mutex>
 #include <map>
@@ -72,8 +73,8 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann) {
-	const auto func = [&fname, &db, restore_reconstruction, restore_riemann]() {
+void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann, bool restore_integrator) {
+	const auto func = [&fname, &db, restore_reconstruction, restore_riemann, restore_integrator]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -85,7 +86,13 @@ void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstr
 
 			read_silo_var<integer> ri;
 			read_silo_var<real> rr;
-			integer version = ri(db, "version");
+			if (restore_integrator && DBInqVarExists(db, "time_integrator")) {
+                const integer method = ri(db, "time_integrator");
+                if (method < RK3 || method > RK4)
+                    throw std::runtime_error("Invalid Runge-Kutta method in Silo checkpoint");
+                opts().time_integrator = static_cast<time_integrator_type>(method);
+            }
+            integer version = ri(db, "version");
 			if (version > SILO_VERSION) {
 				printf("WARNING: Attempting to load a version %i SILO file, maximum version allowed for this Octo-tiger is %i\n", int(version), SILO_VERSION);
 			}
@@ -113,8 +120,8 @@ void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstr
 			if (restore_riemann) read_method("hydro_riemann", opts().hydro_riemann);
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
-			opts().problem = problem_type(ri(db, "problem"));
 			opts().radiation = ri(db, "radiation");
+			opts().problem = problem_type_from_checkpoint(ri(db,"problem"),opts().radiation);
 			opts().refinement_floor = rr(db, "refinement_floor");
 			opts().xscale = rr(db, "xscale");
 			opts().atomic_number.resize(opts().n_species);
@@ -296,6 +303,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 			DBReadVar(db, "node_positions", positions.data());
 		}).get();
 		GET(hpx::threads::run_as_os_thread(DBClose, db));
+		const auto checkpoint_dir = std::filesystem::path(fname).parent_path();
 		std::map<node_location::node_id, std::string> load_locs;
 		for (int i = 0; i < master_mesh->nblocks; i++) {
 			load_locs.insert(split_mesh_id(master_mesh->meshnames[i]));
@@ -307,7 +315,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 			entry.load = bool(tmp != load_locs.end());
 			entry.locality_id = positions[i] * nprocs / positions.size();
 			if (entry.load) {
-				entry.filename = tmp->second;
+				entry.filename = (checkpoint_dir / tmp->second).string();
 			} else {
 				entry.filename = "";
 			}

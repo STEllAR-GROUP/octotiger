@@ -31,6 +31,16 @@ using real = double;
 
 #define CHECK_FLUX( er, fx, fy, fz) if( ((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c) > 1 ) {printf( "flux exceded %s %i %e fx %e fy %e fz %e er %e\n", __FILE__, __LINE__, sqrt(((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c)), fx, fy, fz, er*physcon().c); abort();}
 
+namespace {
+constexpr int radiation_shadow_pitch = INX / 2 + 2 * RAD_BW;
+constexpr int radiation_shadow_plane = radiation_shadow_pitch * radiation_shadow_pitch;
+constexpr int radiation_shadow_cells = radiation_shadow_plane * radiation_shadow_pitch;
+
+constexpr int radiation_shadow_index(int i, int j, int k) {
+	return (i * radiation_shadow_pitch + j) * radiation_shadow_pitch + k;
+}
+}
+
 std::unordered_map<std::string, int> rad_grid::str_to_index;
 std::unordered_map<int, std::string> rad_grid::index_to_str;
 
@@ -155,9 +165,15 @@ void node_client::send_rad_children(std::vector<real> &&data, const geo::octant 
 	hpx::apply<typename node_server::send_rad_children_action>(get_unmanaged_gid(), std::move(data), ci, cycle);
 }
 
-void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vector<real> &sx, std::vector<real> &sy,
-		std::vector<real> &sz, const std::vector<real> &rho, real dt) {
+void rad_grid::rad_imp(grid& gas, real dt) {
 	PROFILE()
+	const auto &rho = gas.get_field(rho_i);
+	auto &egas = gas.get_field(egas_i);
+	auto &tau = gas.get_field(tau_i);
+	auto &sx = gas.get_field(sx_i);
+	auto &sy = gas.get_field(sy_i);
+	auto &sz = gas.get_field(sz_i);
+	const int width = gas.ghost_width();
 	feenableexcept(FE_DIVBYZERO);
 	feenableexcept(FE_INVALID);
 	feenableexcept(FE_OVERFLOW);
@@ -177,7 +193,6 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 								/ 2.;
 
 			};
-	const integer d = H_BW - RAD_BW;
 	const real clight = physcon().c; // / opts().clight_retard;
 	const real sigma = physcon().sigma;
 	const real kb = physcon().kb;
@@ -185,12 +200,12 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 	const real clightinv = INVERSE(clight);
 	const real fgamma = grid::get_fgamma();
 	const auto chat = physcon().c / opts().clight_retard;
-	for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
-		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
-			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
-				const integer D = H_BW - RAD_BW;
-				const integer iiir = rindex(xi, yi, zi);
-				const integer iiih = hindex(xi + D, yi + D, zi + D);
+	for (integer i = 0; i < INX; ++i) {
+		for (integer j = 0; j < INX; ++j) {
+			for (integer k = 0; k < INX; ++k) {
+				const integer cell = h0index(i, j, k);
+				const integer iiir = rindex(i + RAD_BW, j + RAD_BW, k + RAD_BW);
+				const integer iiih = gas.hydro_index(i + width, j + width, k + width);
 				CHECK_FLUX(U[er_i][iiir], U[fx_i][iiir], U[fy_i][iiir], U[fz_i][iiir]);
 				const real rhoinv = INVERSE(rho[iiih]);
 				real vx = sx[iiih] * rhoinv;
@@ -206,8 +221,8 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 				if (e0 < egas[iiih] * 0.001) {
 					e0 = std::pow(tau[iiih], fgamma);
 				}
-				real kap_p = kappa_p(rho[iiih], e0, mmw[iiih], X_spc[iiih], Z_spc[iiih]);
-				real kap_r = kappa_R(rho[iiih], e0, mmw[iiih], X_spc[iiih], Z_spc[iiih]);
+				real kap_p = kappa_p(rho[iiih], e0, mmw[cell], X_spc[cell], Z_spc[cell]);
+				real kap_r = kappa_R(rho[iiih], e0, mmw[cell], X_spc[cell], Z_spc[cell]);
 
 				auto dFx = kap_r * (4.0 / 3.0) * (sx[iiih] / rho[iiih]) * U[er_i][iiir];
 				auto dFy = kap_r * (4.0 / 3.0) * (sy[iiih] / rho[iiih]) * U[er_i][iiir];
@@ -230,8 +245,8 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 				U[er_i][iiir] += dEy * dt;
 				U[er_i][iiir] += dEz * dt;
 
-				kap_p = kappa_p(rho[iiih], e0, mmw[iiih], X_spc[iiih], Z_spc[iiih]);
-				kap_r = kappa_R(rho[iiih], e0, mmw[iiih], X_spc[iiih], Z_spc[iiih]);
+				kap_p = kappa_p(rho[iiih], e0, mmw[cell], X_spc[cell], Z_spc[cell]);
+				kap_r = kappa_R(rho[iiih], e0, mmw[cell], X_spc[cell], Z_spc[cell]);
 				vx = sx[iiih] * rhoinv;
 				vy = sy[iiih] * rhoinv;
 				vz = sz[iiih] * rhoinv;
@@ -245,8 +260,8 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 				if (e0 < egas[iiih] * 0.001) {
 					e0 = std::pow(tau[iiih], fgamma);
 				}
-		//		printf( "%e\n", mmw[iiih]); cm * g / s^2  (g /  (1/ s^2 / cm, 4)
-				const real A = 4.0 * dt * kap_p * sigma * pow(mmw[iiih] * mh * (fgamma - 1.) / (kb * rho[iiih]), 4.0);
+		//		printf( "%e\n", mmw[cell]); cm * g / s^2  (g /  (1/ s^2 / cm, 4)
+				const real A = 4.0 * dt * kap_p * sigma * pow(mmw[cell] * mh * (fgamma - 1.) / (kb * rho[iiih]), 4.0);
 				const real B = (1.0 + clight * dt * kap_p);
 				const real C = -(1.0 + clight * dt * kap_p) * e0 - U[er_i][iiir] * dt * clight * kap_p;
 		//		printf( "2. %e %e %e\n", A, B, C );
@@ -282,35 +297,39 @@ void rad_grid::set_dx(real _dx) {
 	dx = _dx;
 }
 
-void rad_grid::set_X(const std::vector<std::vector<real>> &x) {
+void rad_grid::set_X(const std::array<real, NDIM>& xmin) {
 	X.resize(NDIM);
-	for (integer d = 0; d != NDIM; ++d) {
-		X[d].resize(RAD_N3);
-		for (integer xi = 0; xi != RAD_NX; ++xi) {
-			for (integer yi = 0; yi != RAD_NX; ++yi) {
-				for (integer zi = 0; zi != RAD_NX; ++zi) {
-					const auto D = H_BW - RAD_BW;
-					const integer iiir = rindex(xi, yi, zi);
-					const integer iiih = hindex(xi + D, yi + D, zi + D);
-					//		printf( "%i %i %i %i %i %i \n", d, iiir, xi, yi, zi, iiih);
-					X[d][iiir] = x[d][iiih];
-				}
+	for (auto& coordinates : X) {
+		coordinates.resize(RAD_N3);
+	}
+	for (int i = 0; i < RAD_NX; ++i) {
+		for (int j = 0; j < RAD_NX; ++j) {
+			for (int k = 0; k < RAD_NX; ++k) {
+				const int cell = rindex(i, j, k);
+				X[XDIM][cell] = (real(i - RAD_BW) + HALF) * dx + xmin[XDIM];
+				X[YDIM][cell] = (real(j - RAD_BW) + HALF) * dx + xmin[YDIM];
+				X[ZDIM][cell] = (real(k - RAD_BW) + HALF) * dx + xmin[ZDIM];
 			}
 		}
 	}
 }
 
-real rad_grid::hydro_signal_speed(const std::vector<real> &egas, const std::vector<real> &tau,
-		const std::vector<real> &sx, const std::vector<real> &sy, const std::vector<real> &sz,
-		const std::vector<real> &rho) {
+real rad_grid::hydro_signal_speed(const grid& gas) {
+	const auto &rho = gas.get_field(rho_i);
+	const auto &egas = gas.get_field(egas_i);
+	const auto &tau = gas.get_field(tau_i);
+	const auto &sx = gas.get_field(sx_i);
+	const auto &sy = gas.get_field(sy_i);
+	const auto &sz = gas.get_field(sz_i);
+	const int width = gas.ghost_width();
 	real a = 0.0;
 	const real fgamma = grid::get_fgamma();
-	for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
-		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
-			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
-				const integer D = H_BW - RAD_BW;
-				const integer iiir = rindex(xi, yi, zi);
-				const integer iiih = hindex(xi + D, yi + D, zi + D);
+	for (integer i = 0; i < INX; ++i) {
+		for (integer j = 0; j < INX; ++j) {
+			for (integer k = 0; k < INX; ++k) {
+				const integer cell = h0index(i, j, k);
+				const integer iiir = rindex(i + RAD_BW, j + RAD_BW, k + RAD_BW);
+				const integer iiih = gas.hydro_index(i + width, j + width, k + width);
 				const real rhoinv = INVERSE(rho[iiih]);
 				real vx = sx[iiih] * rhoinv;
 				real vy = sy[iiih] * rhoinv;
@@ -327,8 +346,8 @@ real rad_grid::hydro_signal_speed(const std::vector<real> &egas, const std::vect
 				}
 
 				real this_a = (4.0 / 9.0) * U[er_i][iiir] * rhoinv;
-				//		printf( "%e %e %e %e\n",rho[iiih], e0, mmw[iiir],dx );
-				const real cons = kappa_R(rho[iiih], e0, mmw[iiir], X_spc[iiir], Z_spc[iiir]) * dx;
+				//		printf( "%e %e %e %e\n",rho[iiih], e0, mmw[cell],dx );
+				const real cons = kappa_R(rho[iiih], e0, mmw[cell], X_spc[cell], Z_spc[cell]) * dx;
 				if (cons < 32.0) {
 					this_a *= std::max(1.0 - std::exp(-cons), 0.0);
 				}
@@ -339,25 +358,21 @@ real rad_grid::hydro_signal_speed(const std::vector<real> &egas, const std::vect
 	return SQRT(a);
 }
 
-void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
-	mmw.resize(RAD_N3);
-	X_spc.resize(RAD_N3);
-	Z_spc.resize(RAD_N3);
-	for (integer i = 0; i != RAD_NX; ++i) {
-		for (integer j = 0; j != RAD_NX; ++j) {
-			for (integer k = 0; k != RAD_NX; ++k) {
-				const integer d = H_BW - RAD_BW;
-				const integer iiir = rindex(i, j, k);
-				const integer iiih = hindex(i + d, j + d, k + d);
-				specie_state_t < real > spc;
-				for (integer si = 0; si != opts().n_species; ++si) {
-					spc[si] = U[spc_i + si][iiih];
+void rad_grid::compute_mmw(const grid& gas) {
+	const int width = gas.ghost_width();
+	for (int i = 0; i < INX; ++i) {
+		for (int j = 0; j < INX; ++j) {
+			for (int k = 0; k < INX; ++k) {
+				const int cell = h0index(i, j, k);
+				const int hydro_cell = gas.hydro_index(i + width, j + width, k + width);
+				specie_state_t<real> spc;
+				for (int si = 0; si < opts().n_species; ++si) {
+					spc[si] = gas.get_field(spc_i + si)[hydro_cell];
 				}
-				mean_ion_weight(spc, mmw[iiir], X_spc[iiir], Z_spc[iiir]);
+				mean_ion_weight(spc, mmw[cell], X_spc[cell], Z_spc[cell]);
 			}
 		}
 	}
-
 }
 
 void node_server::compute_radiation(real dt, real omega) {
@@ -368,7 +383,7 @@ void node_server::compute_radiation(real dt, real omega) {
 
 	rad_grid_ptr->set_dx(grid_ptr->get_dx());
 	auto rgrid = rad_grid_ptr;
-	rad_grid_ptr->compute_mmw(grid_ptr->U);
+	rad_grid_ptr->compute_mmw(*grid_ptr);
 	const real min_dx = TWO * grid::get_scaling_factor() / real(INX << opts().max_level);
 	const real clight = physcon().c / opts().clight_retard;
 	const real max_dt = min_dx / clight / 10;
@@ -379,20 +394,14 @@ void node_server::compute_radiation(real dt, real omega) {
 	integer nsteps = std::max(int(ns), 1);
 
 	const real this_dt = dt * INVERSE(real(nsteps));
-	auto &egas = grid_ptr->get_field(egas_i);
-	const auto &rho = grid_ptr->get_field(rho_i);
-	auto &tau = grid_ptr->get_field(tau_i);
-	auto &sx = grid_ptr->get_field(sx_i);
-	auto &sy = grid_ptr->get_field(sy_i);
-	auto &sz = grid_ptr->get_field(sz_i);
-	rad_grid_ptr->set_X(grid_ptr->get_X());
+	rad_grid_ptr->set_X(grid_ptr->get_xmin());
 
 	if (my_location.level() == 0) {
 		printf("Explicit %i\n", nsteps);
 	}
 	for (integer i = 0; i != nsteps; ++i) {
 		if (i == 0 && opts().rad_implicit) {
-			rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * this_dt);
+			rgrid->rad_imp(*grid_ptr, 0.5 * this_dt);
 		}
 		//	if (my_location.level() == 0)printf( "%i\n", i);
 		//	rgrid->sanity_check();
@@ -413,7 +422,7 @@ void node_server::compute_radiation(real dt, real omega) {
 		}
 		if (opts().rad_implicit) {
 			double dtt = i == nsteps - 1 ? 0.5 * this_dt : this_dt;
-			rgrid->rad_imp(egas, tau, sx, sy, sz, rho, dtt);
+			rgrid->rad_imp(*grid_ptr, dtt);
 		}
 	}
 //	rgrid->sanity_check();
@@ -430,7 +439,12 @@ T minmod(T a, T b) {
 }
 
 void rad_grid::allocate() {
-	rad_grid::dx = dx;
+#ifndef NDEBUG
+	const auto poison = std::numeric_limits<real>::signaling_NaN();
+	mmw.fill(poison);
+	X_spc.fill(poison);
+	Z_spc.fill(poison);
+#endif
 	U.resize(NRF);
 	Ushad.resize(NRF);
 	flux.resize(NDIM);
@@ -440,7 +454,7 @@ void rad_grid::allocate() {
 	for (integer f = 0; f != NRF; ++f) {
 		U0[f].resize(RAD_N3);
 		U[f].resize(RAD_N3);
-		Ushad[f].resize(RAD_N3);
+		Ushad[f].resize(radiation_shadow_cells);
 		for (integer d = 0; d != NDIM; ++d) {
 			flux[d][f].resize(RAD_N3);
 		}
@@ -755,7 +769,6 @@ void node_server::collect_radiation_bounds() {
 	rad_grid_ptr->clear_amr();
 	for (auto const &dir : geo::direction::full_set()) {
 		if (!neighbors[dir].empty()) {
-			const integer width = H_BW;
 			auto bdata = rad_grid_ptr->get_boundary(dir);
 			neighbors[dir].send_rad_boundary(std::move(bdata), dir.flip(), rcycle);
 		}
@@ -793,29 +806,13 @@ void node_server::collect_radiation_bounds() {
 
 }
 
-void rad_grid::initialize_erad(const std::vector<safe_real> rho, const std::vector<safe_real> tau) {
-	const real fgamma = grid::get_fgamma();
-	for (integer xi = 0; xi != RAD_NX; ++xi) {
-		for (integer yi = 0; yi != RAD_NX; ++yi) {
-			for (integer zi = 0; zi != RAD_NX; ++zi) {
-				const auto D = H_BW - RAD_BW;
-				const integer iiir = rindex(xi, yi, zi);
-				const integer iiih = hindex(xi + D, yi + D, zi + D);
-				const real ei = POWER(tau[iiih], fgamma);
-				//	U[er_i][iiir] = B_p((double) rho[iiih], (double) ei, (double) mmw[iiir]) * (4.0 * M_PI / physcon().c);
-				//	U[fx_i][iiir] = U[fy_i][iiir] = U[fz_i][iiir] = 0.0;
-			}
-		}
-	}
-}
-
 rad_grid::rad_grid(real _dx) :
-		dx(_dx), is_coarse(RAD_N3), has_coarse(RAD_N3) {
+		dx(_dx), is_coarse(radiation_shadow_cells), has_coarse(radiation_shadow_cells) {
 	allocate();
 }
 
 rad_grid::rad_grid() :
-		is_coarse(RAD_N3), has_coarse(RAD_N3) {
+		is_coarse(radiation_shadow_cells), has_coarse(radiation_shadow_cells) {
 	allocate();
 }
 
@@ -968,10 +965,10 @@ void node_server::send_rad_amr_bounds() {
 				if (flags[dir]) {
 					std::array<integer, NDIM> lb, ub;
 					std::vector<real> data;
-					get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
+					get_boundary_size(lb, ub, dir, OUTER, INX / 2, RAD_BW);
 					for (integer dim = 0; dim != NDIM; ++dim) {
 						lb[dim] = std::max(lb[dim] - 1, integer(0));
-						ub[dim] = std::min(ub[dim] + 1, integer(HS_NX));
+						ub[dim] = std::min(ub[dim] + 1, integer(radiation_shadow_pitch));
 						lb[dim] = lb[dim] + ci.get_side(dim) * (INX / 2);
 						ub[dim] = ub[dim] + ci.get_side(dim) * (INX / 2);
 					}
@@ -1014,27 +1011,27 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
-	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
+	get_boundary_size(lb, ub, dir, OUTER, INX / 2, RAD_BW);
 	for (int i = lb[0]; i < ub[0]; i++) {
 		for (int j = lb[1]; j < ub[1]; j++) {
 			for (int k = lb[2]; k < ub[2]; k++) {
-				is_coarse[hSindex(i, j, k)]++;
-				assert(i < H_BW || i >= HS_NX - H_BW || j < H_BW || j >= HS_NX - H_BW || k < H_BW || k >= HS_NX - H_BW);
+				is_coarse[radiation_shadow_index(i, j, k)]++;
+				assert(i < RAD_BW || i >= radiation_shadow_pitch - RAD_BW || j < RAD_BW || j >= radiation_shadow_pitch - RAD_BW || k < RAD_BW || k >= radiation_shadow_pitch - RAD_BW);
 			}
 		}
 	}
 
 	for (int dim = 0; dim < NDIM; dim++) {
 		lb[dim] = std::max(lb[dim] - 1, integer(0));
-		ub[dim] = std::min(ub[dim] + 1, integer(HS_NX));
+		ub[dim] = std::min(ub[dim] + 1, integer(radiation_shadow_pitch));
 	}
 
 	for (int f = 0; f < NRF; f++) {
 		for (int i = lb[0]; i < ub[0]; i++) {
 			for (int j = lb[1]; j < ub[1]; j++) {
 				for (int k = lb[2]; k < ub[2]; k++) {
-					has_coarse[hSindex(i, j, k)]++;
-					Ushad[f][hSindex(i, j, k)] = data[l++];
+					has_coarse[radiation_shadow_index(i, j, k)]++;
+					Ushad[f][radiation_shadow_index(i, j, k)] = data[l++];
 				}
 			}
 		}
@@ -1046,7 +1043,7 @@ void rad_grid::complete_rad_amr_boundary() {
 	PROFILE();
 
 	using oct_array = std::array<std::array<std::array<double, 2>, 2>, 2>;
-	static thread_local std::vector<std::vector<oct_array>> Uf(NRF, std::vector<oct_array> (HS_N3));
+	static thread_local std::vector<std::vector<oct_array>> Uf(NRF, std::vector<oct_array> (radiation_shadow_cells));
 
 	std::array<double, NDIM> xmin;
 	for (int dim = 0; dim < NDIM; dim++) {
@@ -1059,10 +1056,10 @@ void rad_grid::complete_rad_amr_boundary() {
 
 	for (int f = 0; f < NRF; f++) {
 
-		for (int i0 = 1; i0 < HS_NX - 1; i0++) {
-			for (int j0 = 1; j0 < HS_NX - 1; j0++) {
-				for (int k0 = 1; k0 < HS_NX - 1; k0++) {
-					const int iii0 = hSindex(i0, j0, k0);
+		for (int i0 = 1; i0 < radiation_shadow_pitch - 1; i0++) {
+			for (int j0 = 1; j0 < radiation_shadow_pitch - 1; j0++) {
+				for (int k0 = 1; k0 < radiation_shadow_pitch - 1; k0++) {
+					const int iii0 = radiation_shadow_index(i0, j0, k0);
 					if (is_coarse[iii0]) {
 						for (int ir = 0; ir < 2; ir++) {
 							for (int jr = 0; jr < 2; jr++) {
@@ -1072,17 +1069,17 @@ void rad_grid::complete_rad_amr_boundary() {
 									const auto ks = kr % 2 ? +1 : -1;
 									const auto &u0 = Ushad[f][iii0];
 									const auto &uc = Ushad[f];
-									const auto s_x = limiter(uc[iii0 + is * HS_DNX] - u0, u0 - uc[iii0 - is * HS_DNX]);
-									const auto s_y = limiter(uc[iii0 + js * HS_DNY] - u0, u0 - uc[iii0 - js * HS_DNY]);
-									const auto s_z = limiter(uc[iii0 + ks * HS_DNZ] - u0, u0 - uc[iii0 - ks * HS_DNZ]);
-									const auto s_xy = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY] - u0,
-											u0 - uc[iii0 - is * HS_DNX - js * HS_DNY]);
-									const auto s_xz = limiter(uc[iii0 + is * HS_DNX + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - is * HS_DNX - ks * HS_DNZ]);
-									const auto s_yz = limiter(uc[iii0 + js * HS_DNY + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - js * HS_DNY - ks * HS_DNZ]);
-									const auto s_xyz = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - is * HS_DNX - js * HS_DNY - ks * HS_DNZ]);
+									const auto s_x = limiter(uc[iii0 + is * radiation_shadow_plane] - u0, u0 - uc[iii0 - is * radiation_shadow_plane]);
+									const auto s_y = limiter(uc[iii0 + js * radiation_shadow_pitch] - u0, u0 - uc[iii0 - js * radiation_shadow_pitch]);
+									const auto s_z = limiter(uc[iii0 + ks] - u0, u0 - uc[iii0 - ks]);
+									const auto s_xy = limiter(uc[iii0 + is * radiation_shadow_plane + js * radiation_shadow_pitch] - u0,
+											u0 - uc[iii0 - is * radiation_shadow_plane - js * radiation_shadow_pitch]);
+									const auto s_xz = limiter(uc[iii0 + is * radiation_shadow_plane + ks] - u0,
+											u0 - uc[iii0 - is * radiation_shadow_plane - ks]);
+									const auto s_yz = limiter(uc[iii0 + js * radiation_shadow_pitch + ks] - u0,
+											u0 - uc[iii0 - js * radiation_shadow_pitch - ks]);
+									const auto s_xyz = limiter(uc[iii0 + is * radiation_shadow_plane + js * radiation_shadow_pitch + ks] - u0,
+											u0 - uc[iii0 - is * radiation_shadow_plane - js * radiation_shadow_pitch - ks]);
 									auto &uf = Uf[f][iii0][ir][jr][kr];
 									uf = u0;
 									uf += (9.0 / 64.0) * (s_x + s_y + s_z);
@@ -1098,17 +1095,17 @@ void rad_grid::complete_rad_amr_boundary() {
 	}
 
 	for (int f = 0; f < NRF; f++) {
-		for (int i = 0; i < H_NX; i++) {
-			for (int j = 0; j < H_NX; j++) {
-				for (int k = 0; k < H_NX; k++) {
-					const int i0 = (i + H_BW) / 2;
-					const int j0 = (j + H_BW) / 2;
-					const int k0 = (k + H_BW) / 2;
-					const int iii0 = hSindex(i0, j0, k0);
-					const int iiir = hindex(i, j, k);
+		for (int i = 0; i < RAD_NX; i++) {
+			for (int j = 0; j < RAD_NX; j++) {
+				for (int k = 0; k < RAD_NX; k++) {
+					const int i0 = (i + RAD_BW) / 2;
+					const int j0 = (j + RAD_BW) / 2;
+					const int k0 = (k + RAD_BW) / 2;
+					const int iii0 = radiation_shadow_index(i0, j0, k0);
+					const int iiir = rindex(i, j, k);
 					if (is_coarse[iii0]) {
 						int ir, jr, kr;
-						if constexpr (H_BW % 2 == 0) {
+						if constexpr (RAD_BW % 2 == 0) {
 							ir = i % 2;
 							jr = j % 2;
 							kr = k % 2;
@@ -1133,7 +1130,7 @@ std::vector<real> rad_grid::get_subset(const std::array<integer, NDIM> &lb, cons
 		for (int i = lb[0]; i < ub[0]; i++) {
 			for (int j = lb[1]; j < ub[1]; j++) {
 				for (int k = lb[2]; k < ub[2]; k++) {
-					data.push_back(U[f][hindex(i, j, k)]);
+					data.push_back(U[f][rindex(i, j, k)]);
 				}
 			}
 		}

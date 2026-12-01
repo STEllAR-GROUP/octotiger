@@ -6,12 +6,33 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 
-add_hpx_executable(production_weno_flux_test DEPENDENCIES hydrolib octolib SOURCES production_weno_flux.cpp)
+add_hpx_executable(production_weno_flux_test DEPENDENCIES hydrolib octolib SOURCES production_weno_flux.cpp production_weno_halo.cpp)
 foreach(method weno1 weno2 weno3 weno4)
     add_test(NAME tests.production.flux.${method} COMMAND production_weno_flux_test --scheme=${method})
     set_tests_properties(tests.production.flux.${method} PROPERTIES PROCESSORS 1 TIMEOUT 120)
 endforeach()
 add_test(NAME tests.production.flux.hllc_shock COMMAND production_weno_flux_test --scheme=weno3 --check-shock)
+
+add_executable(weno_transfer_plan_test weno_transfer_plan.cpp)
+target_include_directories(weno_transfer_plan_test PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME tests.production.weno_transfer_plan COMMAND weno_transfer_plan_test)
+
+set(amr_diagnostic_dir "${CMAKE_CURRENT_BINARY_DIR}/amr/weno2")
+file(MAKE_DIRECTORY "${amr_diagnostic_dir}")
+add_test(NAME tests.production.amr.interface_diagnostic COMMAND octotiger --problem=amr_test
+    --reconstruct=weno2 --gravity=off --disable_output=on --min_level=1 --max_level=3 --hpx:threads=1)
+set_tests_properties(tests.production.amr.interface_diagnostic PROPERTIES
+    WORKING_DIRECTORY "${amr_diagnostic_dir}" TIMEOUT 120
+    PASS_REGULAR_EXPRESSION "AMR Error: 0[.]0+e[+]00 [1-9][.][0-9]+e[+-][0-9]+ 0[.]0+e[+]00")
+
+foreach(method weno1 weno2)
+    add_test(NAME tests.production.halo.shock.${method} COMMAND production_weno_flux_test --check-shock --scheme=${method})
+endforeach()
+
+add_executable(production_weno_contact_test production_weno_contact.cpp)
+target_link_libraries(production_weno_contact_test PRIVATE Silo::silo hydrolib octolib)
+add_test(NAME tests.production.amr.smooth_contact COMMAND production_weno_contact_test)
+set_tests_properties(tests.production.amr.smooth_contact PROPERTIES PROCESSORS 1 TIMEOUT 120)
 
 add_executable(unitiger_weno_test unitiger_weno.cpp)
 target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib)

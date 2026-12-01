@@ -6,6 +6,7 @@
 #include "octotiger/unitiger/physics_impl.hpp"
 #include "octotiger/unitiger/reconstruction_flux.hpp"
 #include "octotiger/unitiger/cweno4.hpp"
+#include "octotiger/unitiger/weno_prolongation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -182,6 +183,82 @@ void check_frozen_jacobian() {
             ++count;
         });
     if (count != 24*phys::field_count()) throw std::runtime_error("Incomplete face states");
+}
+
+// Independently integrate the tensor basis over each child using two-point
+// Gauss quadrature. A single polynomial exercises all pure and mixed modes.
+void check_child_moments() {
+    namespace detail = unitiger_weno::detail;
+    using L = detail::cubic_layout<3>;
+    std::array<double,L::modes> q;
+    for (int k=0;k<L::modes;++k) q[k]=(k%2 ? -1.0 : 1.0)*(k+1)/17;
+    detail::polynomial<3> quadratic;
+    for (int k=0;k<6;++k) quadratic[k]=q[k];
+    for (int a=0;a<3;++a) for (int b=a+1;b<3;++b)
+        quadratic[detail::mixed<3>(a,b)] = q[L::pair(a,b)];
+    const auto integral = [&](int child,bool cubic) {
+        double sum = 0;
+        for (int g=0;g<8;++g) {
+            std::array<double,3> x;
+            for (int d=0;d<3;++d) x[d]=((child>>d)&1 ? 0.25 : -0.25)
+                    + ((g>>d)&1 ? 1 : -1)/(4*std::sqrt(3.0));
+            double value=0;
+            for (int d=0;d<3;++d) {
+                value+=q[d]*x[d]+q[3+d]*(x[d]*x[d]-1.0/12);
+                if (cubic) value+=q[6+d]*x[d]*(x[d]*x[d]-0.25);
+                for (int e=d+1;e<3;++e) value+=q[L::pair(d,e)]*x[d]*x[e];
+                if (cubic) for (int e=0;e<3;++e) if (e!=d)
+                    value+=q[L::square_linear(d,e)]*(x[d]*x[d]-1.0/12)*x[e];
+            }
+            if (cubic) value+=q[L::modes-1]*x[0]*x[1]*x[2];
+            sum+=value/8;
+        }
+        return sum;
+    };
+    detail::quadratic_child_differences<3>(quadratic, {1.0,{0.0,0.0,0.0}},
+        [&](int s,double value){near("quadratic child integral",value,integral(s,false),2e-15);});
+    detail::cubic_child_differences<3>(q,
+        [&](int s,double value){near("cubic child integral",value,integral(s,true),2e-15);});
+}
+
+void check_smooth_child_convergence() {
+    using namespace unitiger_reconstruction;
+    constexpr std::array<double,3> wave{1,0.7,-0.4};
+    const auto average = [&](double h, const std::array<double,3>& center) {
+        double value=1;
+        for (int d=0;d<3;++d) {
+            const double z=0.5*h*wave[d];
+            value*=std::exp(wave[d]*center[d])*std::sinh(z)/z;
+        }
+        return value;
+    };
+    for (auto scheme : {scheme::weno1,scheme::weno2,scheme::weno3,scheme::weno4}) {
+        const int order = name(scheme)[4]-'0';
+        double prior=0, rate=0;
+        for (double h : {0.2,0.1,0.05,0.025}) {
+            hydro::state_type u(phys::spc_i+5,hydro::field_type(125,0.0));
+            for (int i=0;i<5;++i) for (int j=0;j<5;++j) for (int k=0;k<5;++k) {
+                const int p=i*25+j*5+k;
+                const double rho=average(h,{(i-2)*h,(j-2)*h,(k-2)*h});
+                u[phys::rho_i][p]=rho; u[phys::egas_i][p]=2.5; u[phys::tau_i][p]=1;
+                u[phys::spc_i][p]=0.75*rho; u[phys::spc_i+1][p]=0.25*rho;
+            }
+            std::array<double,(phys::spc_i+5)*8> out;
+            prolong_family(scheme,u,62,{25,5,1},h,{0.0,0.0,0.0},out.data());
+            double error=0, mean=0;
+            for (int s=0;s<8;++s) {
+                std::array<double,3> center;
+                for (int d=0;d<3;++d) center[d]=s&(1<<d) ? h/4 : -h/4;
+                error=std::max(error,std::abs(out[s]-average(0.5*h,center)));
+                mean+=out[s]/8;
+            }
+            near("parent mean",mean,u[phys::rho_i][62],3e-15);
+            if (prior) rate=std::log2(prior/error);
+            prior=error;
+        }
+        if (!(rate>order-0.2)) throw std::runtime_error(std::string(name(scheme))+
+            " smooth child-average order "+std::to_string(rate));
+    }
 }
 
 void check_zero_mean_quadratic() {
@@ -674,6 +751,8 @@ int main() {
     check_frozen_jacobian<3>();
     check_frozen_jacobian<4>();
     check_zero_mean_quadratic();
+    check_child_moments();
+    check_smooth_child_convergence();
     check_sharp_shear();
     check_packed_donors();
     check_transverse_shock_quadrature();

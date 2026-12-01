@@ -73,7 +73,7 @@ struct physics {
 	static void physical_flux_experimental(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x,
 			std::array<safe_real, NDIM> &vg);
 
-	template<int INX>
+	template<int INX, int BW = OCTOTIGER_BW>
 	static void post_process(hydro::state_type &U, const hydro::x_type& X, safe_real dx);
 
 	static void set_degenerate_eos(safe_real, safe_real);

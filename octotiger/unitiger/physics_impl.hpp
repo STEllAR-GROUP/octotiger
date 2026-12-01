@@ -176,9 +176,9 @@ void physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<s
 }
 
 template<int NDIM>
-template<int INX>
+template<int INX, int BW>
 void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, safe_real dx) {
-	static const cell_geometry<NDIM, INX> geo;
+	static const cell_geometry<NDIM, INX, BW> geo;
 	constexpr
 	auto dir = geo.direction();
 	const auto &is = geo.get_indexes(geo.H_BW, geo.NDIR / 2);

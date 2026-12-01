@@ -30,11 +30,14 @@ bool refine_test_amr(integer level, integer max_level, real x, real y, real z, s
 
 
 real amr_test_analytic(real x, real y, real z) {
-	return y;
+	// Primitive WENO prolongation requires positive gas density throughout
+	// the domain and its physical extension. Keep the same unit gradient.
+	return opts().hydro_reconstruction == "legacy" ? y : (1.0 + 2.0*opts().xscale) + y;
 }
 
 std::vector<real> amr_test(real x, real y, real z, real) {
 	std::vector<real> u(opts().n_fields, real(0));
 	u[rho_i] = u[spc_i] = amr_test_analytic(x,y,z);
+	if (opts().hydro_reconstruction != "legacy") u[egas_i] = u[tau_i] = 1.0;
 	return u;
 }

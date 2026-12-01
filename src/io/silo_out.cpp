@@ -369,6 +369,7 @@ void output_stage4(std::string fname, int cycle) {
 		};
 		write_method("hydro_reconstruction", opts().hydro_reconstruction);
 		write_method("hydro_riemann", opts().hydro_riemann);
+		fi(db, "time_integrator", integer(opts().time_integrator));
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));

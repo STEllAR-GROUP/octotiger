@@ -24,6 +24,8 @@
 #include <unordered_map>
 #include <vector>
 
+class grid;
+
 class rad_grid {
 public:
 	static constexpr integer er_i = 0;
@@ -43,19 +45,19 @@ private:
 	std::vector<std::atomic<int>> is_coarse;
 	std::vector<std::atomic<int>> has_coarse;
 	std::vector<std::vector<real>> Ushad;
-	std::vector<std::vector<real>> U;
+	::hydro::state_type U;
 	std::array<std::vector<real>, NRF> U0;
 	std::vector<std::vector<std::vector<real>>> flux;
 	std::array<std::array<std::vector<real>*, NDIM>, NDIM> P;
-	std::vector<std::vector<real>> X;
-	std::vector<real> mmw, X_spc, Z_spc;
+	::hydro::x_type X;
+	std::array<real, INX * INX * INX> mmw, X_spc, Z_spc;
 	hydro_computer<NDIM,INX,radiation_physics<NDIM>> hydro;
 public:
 	static void static_init();
 	static std::vector<std::string> get_field_names();
 	void set(const std::string name, real* data);
 	std::vector<silo_var_t> var_data() const;
-	void set_X( const std::vector<std::vector<real>>& x );
+	void set_X(const std::array<real, NDIM>& xmin);
 	void restore();
 	void store();
 
@@ -64,18 +66,16 @@ public:
 		arc & dx;
 		arc & U;
 	}
-	void compute_mmw(const std::vector<std::vector<safe_real>>& U);
+	void compute_mmw(const grid& gas);
 	void change_units(real m, real l, real t, real k);
 	real rad_imp_comoving(real& E, real& e, real rho, real mmw, real X, real Z, real dt);
 	void sanity_check();
 	void compute_flux(real);
-	void initialize_erad(const std::vector<safe_real> rho, const std::vector<safe_real> tau);
 	void set_dx(real dx);
 	//void compute_fEdd();
 	void compute_fluxes();
 	void advance(real dt, real beta);
-	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
-			const std::vector<real>& rho, real dt);
+	void rad_imp(grid& gas, real dt);
 	std::vector<real> get_restrict() const;
 	std::vector<real> get_prolong(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);
 	void set_prolong(const std::vector<real>&);
@@ -94,8 +94,7 @@ public:
 	std::vector<real> get_boundary(const geo::direction& dir);
 	using kappa_type = std::function<real(real)>;
 
-	real hydro_signal_speed(const std::vector<real>& egas, const std::vector<real>& tau, const std::vector<real>& sx, const std::vector<real>& sy, const std::vector<real>& sz,
-			const std::vector<real>& rho);
+	real hydro_signal_speed(const grid& gas);
 
 	void clear_amr();
 	void set_rad_amr_boundary(const std::vector<real>&, const geo::direction&);

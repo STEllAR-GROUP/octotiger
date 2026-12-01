@@ -84,8 +84,8 @@ using executor_interface_cuda_t = stream_interface<device_executor_cuda, device_
 #endif
 
 timestep_t launch_hydro_kernels(hydro_computer<NDIM, INX, physics<NDIM>>& hydro,
-    const std::vector<std::vector<safe_real>>& U, std::vector<std::vector<safe_real>>& X,
-    const double omega, std::vector<hydro_state_t<std::vector<safe_real>>>& F,
+    const ::hydro::state_type& U, ::hydro::x_type& X,
+    const double omega, std::vector<hydro_state_t<::hydro::field_type>>& F,
     const interaction_host_kernel_type host_type, const interaction_device_kernel_type device_type,
     const size_t max_gpu_executor_queue_length) {
     static const cell_geometry<NDIM, INX> geo;

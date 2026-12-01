@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "safe_real.hpp"
+#include "octotiger/unitiger/field_storage.hpp"
 
 //#define SAFE_MATH_ON
 #include "../../octotiger/safe_math.hpp"
@@ -47,20 +48,18 @@ struct timestep_t {
 
 namespace hydro {
 
-using x_type = std::vector<std::vector<safe_real>>;
 
 using flux_type = std::vector<std::vector<std::vector<safe_real>>>;
 
 template<int NDIM>
 using recon_type =std::vector<std::vector<std::vector<safe_real>>>;
 
-using state_type = std::vector<std::vector<safe_real>>;
 }
 
 template<int NDIM, int INX, class PHYSICS>
 struct hydro_computer: public cell_geometry<NDIM, INX> {
 
-	void reconstruct_ppm(std::vector<std::vector<safe_real>> &q, const std::vector<safe_real> &u, bool smooth, bool disc_detect,
+	void reconstruct_ppm(std::vector<std::vector<safe_real>> &q, const ::hydro::field_type &u, bool smooth, bool disc_detect,
 			const std::vector<std::vector<double>> &disc);
 
 	using geo = cell_geometry<NDIM,INX>;

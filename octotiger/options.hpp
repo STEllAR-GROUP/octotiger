@@ -11,11 +11,14 @@
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/options_enum.hpp"
 #include "octotiger/real.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
 #include <hpx/include/naming.hpp>
 
 #include <cstddef>
 #include <string>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 /* Must look like this - no spaces
@@ -24,9 +27,75 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING);
+enum problem_type : integer {
+    DWD = 0,
+    SOD = 1,
+    BLAST = 2,
+    NONE = 3,
+    SOLID_SPHERE = 4,
+    STAR = 5,
+    MOVING_STAR = 6,
+    RADIATION_TEST = 7,
+    ROTATING_STAR = 8,
+    MARSHAK = 9,
+    AMR_TEST = 10,
+    ADVECTION = 11,
+    RADIATION_DIFFUSION = 12,
+    RADIATION_COUPLING = 13,
+    AMR_ADVECTION = 22
+};
+
+// Early non-radiative AMR pulse checkpoints used 12, which is reserved for
+// RADIATION_DIFFUSION on radiation-capable branches. New files always use 22.
+inline problem_type problem_type_from_checkpoint(integer value, bool radiation) {
+    return value == 12 && !radiation ? AMR_ADVECTION : static_cast<problem_type>(value);
+}
+
+inline constexpr std::pair<problem_type, const char*> problem_names[] = {
+    {DWD, "DWD"}, {SOD, "SOD"}, {BLAST, "BLAST"}, {NONE, "NONE"},
+    {SOLID_SPHERE, "SOLID_SPHERE"}, {STAR, "STAR"},
+    {MOVING_STAR, "MOVING_STAR"}, {ROTATING_STAR, "ROTATING_STAR"},
+    {RADIATION_TEST, "RADIATION_TEST"}, {MARSHAK, "MARSHAK"},
+    {RADIATION_DIFFUSION, "RADIATION_DIFFUSION"}, {RADIATION_COUPLING, "RADIATION_COUPLING"},
+    {AMR_TEST, "AMR_TEST"}, {ADVECTION, "ADVECTION"}, {AMR_ADVECTION, "AMR_ADVECTION"}
+};
+
+inline std::istream& operator>>(std::istream& in, problem_type& problem) {
+    std::string token;
+    if (in >> token) {
+        for (const auto& entry : problem_names) {
+            if (boost::iequals(entry.second, token)) {
+                problem = entry.first;
+                return in;
+            }
+        }
+        in.setstate(std::ios_base::failbit);
+    }
+    return in;
+}
+
+inline std::string to_string(problem_type problem) {
+    for (const auto& entry : problem_names) {
+        if (entry.first == problem) {
+            return entry.second;
+        }
+    }
+    throw std::invalid_argument("Unsupported problem type in this branch");
+}
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
+// These values are stored in Silo checkpoints.
+COMMAND_LINE_ENUM(time_integrator_type, RK3, RK1, RK2, RK4);
+
+inline unitiger_time::integrator rk_method(time_integrator_type method) {
+    using unitiger_time::integrator;
+    switch (method) {
+    case RK1: return integrator::rk1;
+    case RK2: return integrator::rk2;
+    case RK4: return integrator::rk4;
+    default: return integrator::rk3;
+    }
+}
 
 class options {
 public:
@@ -147,6 +216,7 @@ public:
 	integer n_fields;
 
 	eos_type eos;
+	time_integrator_type time_integrator = RK3;
 
 	problem_type problem;
 
@@ -276,6 +346,9 @@ public:
 		tmp = eos;
 		arc & tmp;
 		eos = static_cast<eos_type>(tmp);
+		tmp = time_integrator;
+		arc & tmp;
+		time_integrator = static_cast<time_integrator_type>(tmp);
 		arc & data_dir;
 		arc & number_gpus;
 		arc & executors_per_gpu;

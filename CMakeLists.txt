@@ -218,6 +218,7 @@ set(source_files
     src/geometry.cpp
     src/grid_amr.cpp
     src/grid.cpp
+    src/grid_layout.cpp
     src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
@@ -227,6 +228,7 @@ set(source_files
     src/node_client.cpp
     src/node_location.cpp
     src/node_registry.cpp
+    src/weno_amr_exchange.cpp
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
@@ -545,6 +547,7 @@ endfunction()
 octotiger_require_strict_fp(
   src/grid.cpp
   src/grid_weno.cpp
+  src/weno_amr_exchange.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
 
@@ -580,6 +583,7 @@ if(OCTOTIGER_WITH_KOKKOS)
 
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
+    src/grid_layout.cpp
     src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
@@ -587,6 +591,7 @@ if(OCTOTIGER_WITH_KOKKOS)
     src/node_client.cpp
     src/node_location.cpp
     src/node_registry.cpp
+    src/weno_amr_exchange.cpp
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp

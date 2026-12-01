@@ -237,7 +237,6 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 		for (integer j = 0; j != G_NX; ++j) {
 			for (integer k = 0; k != G_NX; ++k) {
 				const integer iii1 = gindex(i, j, k);
-				const integer iii0 = gindex(i + H_BW, j + H_BW, k + H_BW);
 				space_vector const &com0iii1 = com0[iii1];
 				multipole const &Miii1 = M[iii1];
 				for (integer n = 0; n != NDIM; ++n) {
@@ -969,7 +968,7 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 	auto &M = *M_ptr;
 	auto &mon = *mon_ptr;
 
-	std::array<real, NDIM> Xbase = { X[0][hindex(H_BW, H_BW, H_BW)], X[1][hindex(H_BW, H_BW, H_BW)], X[2][hindex(H_BW, H_BW, H_BW)] };
+	std::array<real, NDIM> Xbase = { X[0][hydro_index(ghost_width(), ghost_width(), ghost_width())], X[1][hydro_index(ghost_width(), ghost_width(), ghost_width())], X[2][hydro_index(ghost_width(), ghost_width(), ghost_width())] };
 
 	std::vector<space_vector> const &com0 = *(com_ptr[0]);
 	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &Xbase, &com0, &ilist_n_bnd, type, this, &M](std::size_t si) {
@@ -1640,7 +1639,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 				for (integer k = 0; k != G_NX; ++k) {
 					const integer iii = gindex(i, j, k);
 					const integer iii0 = h0index(i, j, k);
-					const integer iiih = hindex(i + H_BW, j + H_BW, k + H_BW);
+					const integer iiih = hydro_index(i + ghost_width(), j + ghost_width(), k + ghost_width());
 					if (type == RHO) {
 						G[iii][phi_i] = physcon().G * L[iii]();
 						for (integer d = 0; d < NDIM; ++d) {
@@ -1681,7 +1680,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 	}
 	if (type == RHO) {
 		com_ptr[0] = std::make_shared<std::vector<space_vector>>(G_N3);
-		const integer iii0 = hindex(H_BW, H_BW, H_BW);
+		const integer iii0 = hydro_index(ghost_width(), ghost_width(), ghost_width());
 		const std::array<real, NDIM> x0 = { X[XDIM][iii0], X[YDIM][iii0], X[ZDIM][iii0] };
 		for (integer i = 0; i != G_NX; ++i) {
 			for (integer j = 0; j != G_NX; ++j) {
@@ -1792,7 +1791,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 					} else {
 
 						if (child_poles == nullptr) {
-							const integer iiih = hindex(ip + H_BW, jp + H_BW, kp + H_BW);
+							const integer iiih = hydro_index(ip + ghost_width(), jp + ghost_width(), kp + ghost_width());
 							const integer iii0 = h0index(ip, jp, kp);
 							if (type == RHO) {
 								mon[iiip] = U[rho_i][iiih] * dx3;

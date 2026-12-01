@@ -147,27 +147,28 @@ namespace octotiger { namespace radiation {
 
     template <integer er_i, integer fx_i, integer fy_i, integer fz_i>
     void radiation_cpu_kernel(integer const d,
-        std::vector<real> const& rho,
-        std::vector<real>& sx,
-        std::vector<real>& sy,
-        std::vector<real>& sz,
-        std::vector<real>& egas,
-        std::vector<real>& tau,
+        ::hydro::field_type const& rho,
+        ::hydro::field_type& sx,
+        ::hydro::field_type& sy,
+        ::hydro::field_type& sz,
+        ::hydro::field_type& egas,
+        ::hydro::field_type& tau,
         real const fgamma,
-        std::vector<std::vector<real>>& U,
+        ::hydro::state_type& U,
         std::vector<real> const& mmw,
         std::vector<real> const& X_spc,
         std::vector<real> const& Z_spc,
         real dt,
         real const clightinv)
     {
+        const integer hydro_pitch = RAD_NX + 2 * d;
         for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i)
         {
             for (integer j = RAD_BW; j != RAD_NX - RAD_BW; ++j)
             {
                 for (integer k = RAD_BW; k != RAD_NX - RAD_BW; ++k)
                 {
-                    integer const iiih = hindex(i + d, j + d, k + d);
+                    integer const iiih = ((i + d) * hydro_pitch + j + d) * hydro_pitch + k + d;
                     integer const iiir = rindex(i, j, k);
                     real const den = rho[iiih];
                     real const deninv = INVERSE(den);

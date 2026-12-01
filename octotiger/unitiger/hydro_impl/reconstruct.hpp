@@ -70,7 +70,7 @@ void reconstruct_minmod(std::vector<std::vector<safe_real>> &q, const std::vecto
 
 template<int NDIM, int INX, class PHYSICS>
 void hydro_computer<NDIM, INX, PHYSICS>::reconstruct_ppm(std::vector<std::vector<safe_real>> &q,
-		const std::vector<safe_real> &u, bool smooth, bool disc_detect, const std::vector<std::vector<double>> &disc) {
+		const ::hydro::field_type &u, bool smooth, bool disc_detect, const std::vector<std::vector<double>> &disc) {
 	PROFILE();
 
 	static const cell_geometry<NDIM, INX> geo;

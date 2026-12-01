@@ -195,12 +195,19 @@ template<typename Real, int D, class Phys, class Output>
 bool store(const side& l, const side& r, const std::array<double,D>& x,
            const euler_flux<D>& f, Output& flux, energy_flux energy) {
     const auto& donor = f.mass >= 0.0 ? l : r;
-    const Real transport = static_cast<Real>(f.mass) / donor.rho;
-    flux[Phys::rho_i] = f.mass;
+    const Real inv_l = Real(1)/l.rho, inv_r = Real(1)/r.rho;
+    const Real species_transport = static_cast<Real>(f.mass) / donor.rho;
+    double species_mass = 0.0;
+    for (std::size_t s = Phys::spc_i; s < flux.size(); ++s) {
+        flux[s] = species_transport * donor.u[s];
+        species_mass += flux[s];
+    }
+    const double mass = energy == energy_flux::gas_only && flux.size() > Phys::spc_i ? species_mass : f.mass;
+    const Real transport = mass == f.mass ? species_transport : static_cast<Real>(mass)/donor.rho;
+    flux[Phys::rho_i] = mass;
     flux[Phys::tau_i] = transport * donor.u[Phys::tau_i];
-    flux[Phys::pot_i] = transport * donor.u[Phys::pot_i]; // U_pot = rho * phi
+    flux[Phys::pot_i] = mass * face_potential(Real(l.u[Phys::pot_i]), inv_l, Real(r.u[Phys::pot_i]), inv_r);
     flux[Phys::egas_i] = energy == energy_flux::gas_only ? f.energy : f.energy + flux[Phys::pot_i];
-    for (std::size_t s = Phys::spc_i; s < flux.size(); ++s) flux[s] = transport * donor.u[s];
     std::array<Real,D> stress;
     for (int d = 0; d < D; ++d) {
         flux[Phys::sx_i+d] = f.momentum[d];

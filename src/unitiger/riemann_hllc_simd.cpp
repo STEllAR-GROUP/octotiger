@@ -90,7 +90,7 @@ inline Pack select(const typename Pack::mask_type& condition, const Pack& yes, P
 
 template<class Pack>
 struct side {
-    Pack rho, energy, velocity, pressure, sound, transverse;
+    Pack rho, inv_rho, energy, velocity, pressure, sound, transverse;
     typename Pack::mask_type valid;
 };
 
@@ -120,7 +120,7 @@ side<pack> primitive(const std::array<const double*,faces>& u, int dim,
     const pack pressure = (Phys::fgamma_-1.0)*internal;
     const pack sound = sx::sqrt(Phys::fgamma_*(pressure*inv));
     const pack velocity = normal - face_speed;
-    return {rho, energy, velocity, pressure, sound, transverse,
+    return {rho, inv, energy, velocity, pressure, sound, transverse,
         (rho > 0.0) & sx::isfinite(rho) & sx::isfinite(inv) & sx::isfinite(kinetic)
         & (pressure > 0.0) & sx::isfinite(pressure) & (sound > 0.0)
         & sx::isfinite(sound) & sx::isfinite(velocity)};
@@ -190,7 +190,7 @@ unsigned hllc_chunk(const std::array<const double*,faces>& left, const std::arra
     const pack gas_flux = velocity*energy + normal*pressure;
 
     const mask donor = mass >= 0.0;
-    const pack transport = mass/select(donor, l.rho, r.rho);
+    pack transport = mass/select(donor, l.rho, r.rho);
     const auto advected = [&](int f) {
         return transport*select(donor, load_field<pack>(left,f,first), load_field<pack>(right,f,first));
     };
@@ -198,12 +198,25 @@ unsigned hllc_chunk(const std::array<const double*,faces>& left, const std::arra
         valid &= sx::isfinite(v);
         store_field(flux, f, first, v);
     };
-    store(Phys::rho_i, mass);
+    pack density_flux = mass;
+    if (energy_form == energy_flux::gas_only && nf > Phys::spc_i) {
+        density_flux = pack(0.0);
+        for (int f = Phys::spc_i; f < nf; ++f) {
+            const pack species = advected(f);
+            store(f, species);
+            density_flux += species;
+        }
+        transport = density_flux/select(donor, l.rho, r.rho);
+    } else {
+        for (int f = Phys::spc_i; f < nf; ++f) store(f, advected(f));
+    }
+    store(Phys::rho_i, density_flux);
     store(Phys::tau_i, advected(Phys::tau_i));
-    const pack potential = advected(Phys::pot_i);
+    const pack phi = face_potential(load_field<pack>(left,Phys::pot_i,first), l.inv_rho,
+                                    load_field<pack>(right,Phys::pot_i,first), r.inv_rho);
+    const pack potential = density_flux*phi;
     store(Phys::pot_i, potential);
     store(Phys::egas_i, energy_form == energy_flux::gas_only ? gas_flux : gas_flux + potential);
-    for (int f = Phys::spc_i; f < nf; ++f) store(f, advected(f));
     std::array<pack,3> stress;
 #ifndef NDEBUG
     stress.fill(pack(std::numeric_limits<double>::signaling_NaN()));

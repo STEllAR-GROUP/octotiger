@@ -24,6 +24,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/node_registry.hpp"
+#include "octotiger/weno_amr_exchange.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/problem.hpp"
@@ -34,6 +35,7 @@
 #include "octotiger/multipole_interactions/multipole_kernel_interface.hpp"
 #include "octotiger/unitiger/hydro_impl/hydro_boundary_exchange.hpp"
 
+#include <streambuf>
 HPX_REGISTER_COMPONENT(hpx::components::managed_component<node_server>, node_server);
 
 hpx::mutex node_server::node_count_mtx;
@@ -66,6 +68,7 @@ std::uint64_t node_server::cumulative_amrs_count(bool reset) {
 }
 
 void node_server::register_counters() {
+    weno_amr::register_counters();
 	hpx::performance_counters::install_counter_type("/octotiger/subgrids", &cumulative_nodes_count, "total number of subgrids processed");
 	hpx::performance_counters::install_counter_type("/octotiger/subgrid_leaves", &cumulative_leafs_count, "total number of subgrid leaves processed");
 	hpx::performance_counters::install_counter_type("/octotiger/amr_bounds", &cumulative_amrs_count, "total number of amr bounds processed");
@@ -154,16 +157,20 @@ future<void> node_server::exchange_flux_corrections() {
 	}, "node_server::set_flux_restrict")();
 }
 
-void node_server::all_hydro_bounds() {
+void node_server::all_hydro_bounds(real stage_offset) {
 	exchange_interlevel_hydro_data(); // bottom up step
-	collect_hydro_boundaries(); // interlevel step
+	collect_hydro_boundaries(false, stage_offset); // interlevel step
 	send_hydro_amr_boundaries(); // up-down step
 	++hcycle;
 }
 
-void node_server::energy_hydro_bounds() {
+void node_server::energy_hydro_bounds(real stage_offset) {
+    if (opts().hydro_reconstruction != "legacy") {
+        all_hydro_bounds(stage_offset);
+        return;
+    }
 	exchange_interlevel_hydro_data();
-	collect_hydro_boundaries(true);
+	collect_hydro_boundaries(true, stage_offset);
 	send_hydro_amr_boundaries(true);
 	++hcycle;
 }
@@ -184,6 +191,8 @@ void node_server::exchange_interlevel_hydro_data() {
       grid_ptr->set_outflows(std::move(outflow));
     }
     auto data = grid_ptr->get_restrict();
+    if (opts().hydro_reconstruction != "legacy")
+        weno_amr::publish_restriction(my_location,hcycle,data);
     integer ci = my_location.get_child_index();
     if (my_location.level() != 0) {
       parent.send_hydro_children(std::move(data), ci, hcycle);
@@ -191,17 +200,19 @@ void node_server::exchange_interlevel_hydro_data() {
   }, "all_hydro_bounds::exchange_interlevel_hydro_data")();
 }
 
-void node_server::collect_hydro_boundaries(bool energy_only) {
+void node_server::collect_hydro_boundaries(bool energy_only, real stage_offset) {
   hpx::annotated_function([&]() {
-	grid_ptr->clear_amr();
+  const bool weno = opts().hydro_reconstruction != "legacy" && !energy_only;
+  if (!weno) grid_ptr->clear_amr();
   const bool use_local_optimization = opts().optimize_local_communication;
-  const bool use_local_amr_optimization = opts().optimize_local_communication;
+  const bool use_local_amr_optimization = opts().optimize_local_communication && !weno;
 
   if (use_local_optimization)
     ready_for_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
 	std::vector<hpx::shared_future<void>> neighbors_ready; 
   bool local_amr_handling = false;
 	for (auto const &dir : geo::direction::full_set()) {
+    if (!neighbors[dir].empty() && !grid::has_same_level_hydro_boundary(dir, energy_only)) continue;
 		if (!neighbors[dir].empty() && neighbors[dir].is_local() && use_local_optimization) {
       /* std::vector<hpx::promise<void>> *neighbor_promises = neighbors[dir].hydro_ready_vec; */
       hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
@@ -229,41 +240,13 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 
   std::vector<hpx::shared_future<void>> neighbors_finished_reading;
 	for (auto const &dir : geo::direction::full_set()) {
-    const integer width = H_BW;
+    if (!neighbors[dir].empty() && !grid::has_same_level_hydro_boundary(dir, energy_only)) continue;
     if (neighbors[dir].is_local() && use_local_optimization && !neighbors[dir].empty()) {
       /* auto fut = sibling_hydro_channels[dir].get_future(hcycle); */
       /* fut.get(); */
       hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
       auto direct_access = pf.get();
-      const auto &uneighbor = direct_access->grid_ptr->U;
-
-      std::array<integer, NDIM> lb_orig, ub_orig;
-      std::array<integer, NDIM> lb_target, ub_target;
-      const auto& bw = energy_only ? grid_ptr->energy_bw : grid_ptr->field_bw;
-      for (integer field = 0; field != opts().n_fields; ++field) {
-        get_boundary_size(lb_orig, ub_orig, dir.flip(), INNER, INX, H_BW, bw[field]);
-        get_boundary_size(lb_target, ub_target, dir, OUTER, INX, H_BW, bw[field]);
-        for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
-          const int i_orig = i + lb_orig[XDIM];
-          const int i_target = i + lb_target[XDIM];
-          for (integer j = 0; j < ub_target[YDIM] - lb_target[YDIM]; ++j) {
-            const int j_orig = j + lb_orig[YDIM];
-            const int j_target = j + lb_target[YDIM];
-            const int k_orig = lb_orig[ZDIM];
-            const int k_target = lb_target[ZDIM];
-            std::copy(uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig),
-                uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig) + ub_target[ZDIM] - lb_target[ZDIM],
-                (grid_ptr->U)[field].begin() + hindex(i_target, j_target, k_target));
-
-            /* for (integer k = 0; k < ub_target[ZDIM] - lb_target[ZDIM]; ++k) { */
-            /*   const int k_orig = k + lb_orig[ZDIM]; */
-            /*   const int k_target = k + lb_target[ZDIM]; */
-            /*   (grid_ptr->U)[field][hindex(i_target, j_target, k_target)] = */
-            /*     (*uneighbor)[field][hindex(i_orig, j_orig, k_orig)]; */
-            /* } */
-          }
-        }
-      }
+      grid_ptr->copy_hydro_boundary(*direct_access->grid_ptr, dir, energy_only);
 
       if (!opts().gravity && !is_refined) {
         /* auto neighbor_promises_p = neighbors[dir].ready_for_hydro_update; */
@@ -351,6 +334,8 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 	std::array<future<void>, geo::direction::count()> results; 
 	integer index = 0;
 	for (auto const &dir : geo::direction::full_set()) {
+    if (!neighbors[dir].empty() && !grid::has_same_level_hydro_boundary(dir, energy_only)) continue;
+    if (weno && neighbors[dir].empty()) continue; // handled by the stage prolongation plan
     // receive data from neighbor via sibling_hydro_channels
     if (my_location.level() != 0) {
     bool is_local = !neighbors[dir].empty() && neighbors[dir].is_local() || neighbors[dir].empty() && parent.is_local();
@@ -379,6 +364,9 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 	/* 	GET(f); */
 	/* } */
 
+  if (weno) {
+    weno_amr::fill_fine(my_location,hcycle,*grid_ptr);
+  } else {
 	amr_boundary_type kernel_type = opts().amr_boundary_kernel_type;
   hpx::annotated_function([&]() {
 	if (kernel_type == AMR_LEGACY) {
@@ -415,15 +403,21 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 #endif
 	}
   }, "collect_hydro_boundaries::complete_hydro_amr_boundary")();
-	for (auto &face : geo::face::full_set()) {
-		if (my_location.is_physical_boundary(face)) {
-			grid_ptr->set_physical_boundaries(face, current_time);
-		}
-	}
+  }
+	unsigned physical_faces = 0;
+	for (auto face : geo::face::full_set())
+		if (my_location.is_physical_boundary(face)) physical_faces |= 1u << face;
+	for (auto face : geo::face::full_set())
+		if (physical_faces & (1u << face))
+			grid_ptr->set_physical_boundaries(face, current_time + stage_offset, physical_faces);
   }, "all_hydro_bounds::collect_hydro_boundaries")();
 }
 
 void node_server::send_hydro_amr_boundaries(bool energy_only) {
+  if (!energy_only && opts().hydro_reconstruction != "legacy") {
+    weno_amr::publish_coarse(my_location,hcycle,*grid_ptr);
+    return;
+  }
   hpx::annotated_function([&]() {
     if (is_refined) {
       // set promise 
@@ -500,7 +494,7 @@ void node_server::static_initialize() {
 	}
 }
 
-void node_server::initialize(real t, real rt) {
+void node_server::initialize(real t, real rt, std::shared_ptr<grid> restored) {
 	for (auto const &dir : geo::direction::full_set()) {
 		neighbor_signals[dir].signal();
 	}
@@ -517,11 +511,13 @@ void node_server::initialize(real t, real rt) {
 	for (auto &d : geo::dimension::full_set()) {
 		xmin[d] = grid::get_scaling_factor() * my_location.x_location(d);
 	}
-	if (current_time == ZERO && opts().restart_filename=="") {
+	if (restored) {
+		grid_ptr = std::move(restored);
+	} else if (current_time == ZERO && opts().restart_filename=="") {
 		const auto p = get_problem();
-		grid_ptr = std::make_shared<grid>(p, dx, xmin);
+		grid_ptr = grid::make(p, dx, xmin);
 	} else {
-		grid_ptr = std::make_shared<grid>(dx, xmin);
+		grid_ptr = grid::make(dx, xmin);
 	}
 	if (opts().radiation) {
 		rad_grid_ptr = grid_ptr->get_rad_grid();
@@ -535,7 +531,7 @@ void node_server::initialize(real t, real rt) {
 
   number_hydro_exchange_promises = 0;
   if (opts().optimize_local_communication) {
-    number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + static_cast<int>(opts().radiation)) + 1;
+    number_hydro_exchange_promises = (refinement_freq() + 1) * (unitiger_time::stages(rk_method(opts().time_integrator)) + 1 + static_cast<int>(opts().radiation)) + 1;
     ready_for_hydro_exchange.clear();
     for (int i = 0; i < number_hydro_exchange_promises; i++)
       ready_for_hydro_exchange.emplace_back();
@@ -570,7 +566,7 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 		const std::array<integer, NCHILD> &_child_d, grid _grid, const std::vector<hpx::id_type> &_c, std::size_t _hcycle, std::size_t _rcycle,
 		std::size_t _gcycle, integer position_) {
 	my_location = _my_location;
-	initialize(_current_time, _rotational_time);
+	initialize(_current_time, _rotational_time, grid::make(std::move(_grid)));
 	position = position_;
 	hcycle = _hcycle;
 	gcycle = _gcycle;
@@ -580,7 +576,7 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 	current_time = _current_time;
 	rotational_time = _rotational_time;
 //     grid test;
-	grid_ptr = std::make_shared<grid>(std::move(_grid));
+
 	if (is_refined) {
 		std::copy(_c.begin(), _c.end(), children.begin());
 	}
@@ -712,9 +708,9 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	if (!grid_ptr->get_leaf()) {
 		// Input structure, needed for multipole-monopole interactions
 		std::array<real, NDIM> Xbase = {
-		grid_ptr->get_X()[0][hindex(H_BW, H_BW, H_BW)],
-		grid_ptr->get_X()[1][hindex(H_BW, H_BW, H_BW)],
-		grid_ptr->get_X()[2][hindex(H_BW, H_BW, H_BW)] };
+		grid_ptr->get_X()[0][grid_ptr->hydro_index(grid_ptr->ghost_width(), grid_ptr->ghost_width(), grid_ptr->ghost_width())],
+		grid_ptr->get_X()[1][grid_ptr->hydro_index(grid_ptr->ghost_width(), grid_ptr->ghost_width(), grid_ptr->ghost_width())],
+		grid_ptr->get_X()[2][grid_ptr->hydro_index(grid_ptr->ghost_width(), grid_ptr->ghost_width(), grid_ptr->ghost_width())] };
 		octotiger::fmm::multipole_interactions::multipole_kernel_interface(mon_ptr, M_ptr, com_ptr,
 		all_neighbor_interaction_data, type, grid_ptr->get_dx(),
 		is_direction_empty, Xbase, grid_ptr, grid_ptr->get_root());

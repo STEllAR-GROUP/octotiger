@@ -5,7 +5,7 @@
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/physics.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
-#include "octotiger/unitiger/riemann.hpp"
+#include "octotiger/unitiger/riemann_flux.hpp"
 #include "octotiger/unitiger/riemann_hllc_simd.hpp"
 
 #include <algorithm>
@@ -73,7 +73,7 @@ state solve(const state& ul, double pl, const state& ur, double pr, int dim,
     near("right full Davis speed", sr, std::max(vl+cl, vr+cr));
     const auto& donor = f[0] >= 0 ? ul : ur;
     near("entropy flux", f[phys::tau_i], f[0]*donor[phys::tau_i]/donor[0]);
-    near("potential energy flux", f[phys::pot_i], f[0]*donor[phys::pot_i]/donor[0]);
+    near("potential energy flux", f[phys::pot_i], f[0]*0.5*(ul[phys::pot_i]/ul[0]+ur[phys::pot_i]/ur[0]));
     return f;
 }
 
@@ -89,8 +89,11 @@ void check_contacts_and_supersonic_fluxes() {
             const auto ul = make_state(2.0, pl, vl, 0.5, -2.0);
             const auto ur = make_state(0.5, pr, vr, 1.5, 3.0);
             const auto f = solve(ul, pl, ur, pr, dim, face_speed, method::hllc);
-            const auto expected = relative >= 0 ? physical_flux(ul, pl, dim, face_speed)
+            auto expected = relative >= 0 ? physical_flux(ul, pl, dim, face_speed)
                                                 : physical_flux(ur, pr, dim, face_speed);
+            expected[phys::egas_i] -= expected[phys::pot_i];
+            expected[phys::pot_i] = expected[0]*0.5*(-2.0+3.0);
+            expected[phys::egas_i] += expected[phys::pot_i];
             for (std::size_t i = 0; i < f.size(); ++i) near("upwind face flux", f[i], expected[i]);
             const auto hll = solve<method::hll>(ul, pl, ur, pr, dim, face_speed, method::hll);
             if (relative == 0.0) {
@@ -110,7 +113,7 @@ void check_sod() {
     // Full Davis bounds are +/-sqrt(1.4); the left star has rho=7/11, p=1/5.
     near("Sod mass flux", f[0], 0.43026034786179024);
     near("Sod momentum flux", f[phys::sx_i], 0.49090909090909085);
-    near("Sod total energy flux", f[phys::egas_i], 1.1617029392268334 - 1.25*f[0]);
+    near("Sod total energy flux", f[phys::egas_i], 1.1617029392268334 + 0.5*(-1.25+0.5)*f[0]);
 }
 
 void check_hll_fallback() {
@@ -171,7 +174,7 @@ void check_exact_fallback() {
     for (double face_speed : {-0.0625, 0.0, 0.0625}) {
         const auto f = solve(ul, p, ur, p, 0, face_speed, method::exact);
         const double mass = -face_speed*rhostar;
-        const double phi = mass >= 0 ? -2.0 : 3.0;
+        constexpr double phi = 0.5*(-2.0+3.0);
         near("two-rarefaction mass flux", f[0], mass);
         near("two-rarefaction momentum flux", f[phys::sx_i], pstar);
         near("two-rarefaction energy flux", f[phys::egas_i], -face_speed*pstar/(gamma_gas-1) + mass*phi);
@@ -244,6 +247,13 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim, energy_flux
         expected_counts.exact += used==method::exact;
         near("SIMD point CFL speed",max_speed[lane],std::max(-sl,sr));
         for (int f=0; f<fields; ++f) near("SIMD point flux",packed[4*f+lane%4],scalar[f]);
+        const int q = lane%4;
+        double species_mass = 0.0;
+        for (int f=phys::spc_i; f<fields; ++f) species_mass += packed[4*f+q];
+        if (energy == energy_flux::gas_only && packed[4*phys::rho_i+q] != species_mass)
+            throw std::runtime_error("Production density flux differs from its numerical species sum");
+        const double mean_phi = 0.5*(ul[phys::pot_i]/ul[0]+ur[phys::pot_i]/ur[0]);
+        near("pointwise shared potential", packed[4*phys::pot_i+q], packed[4*phys::rho_i+q]*mean_phi);
         if (energy == energy_flux::gas_only) {
             auto no_potential_left = ul, no_potential_right = ur;
             no_potential_left[phys::pot_i] = no_potential_right[phys::pot_i] = 0;
@@ -323,6 +333,43 @@ void check_four_point_faces() {
     }
 }
 
+void check_potential_shifts() {
+    for (bool legacy : {false, true}) {
+        const auto solve_point = [&](const state& ul, const state& ur) {
+            vec point=x, grid_velocity{};
+            state flux(ul);
+            double am, ap;
+            if (legacy) unitiger_riemann::legacy_weno_point<8,phys>(ul,ur,0,point,grid_velocity,flux,am,ap,
+                energy_flux::gas_only);
+            else unitiger_riemann::face_flux<3,phys>(ul,ur,0,point,0,flux,am,ap,energy_flux::gas_only);
+            return flux;
+        };
+        auto ul = make_state(1.0, 1.0, {}, 1.0, -3.0);
+        auto ur = ul;
+        ur[phys::pot_i] = 8.0;
+        const auto stationary = solve_point(ul,ur);
+        near("stationary gas with potential jump",stationary[phys::pot_i],0.0);
+        near("stationary mass",stationary[phys::rho_i],0.0);
+        for (int q=0; q<4; ++q) {
+            ul=make_state(0.85+0.33*q,1.25,{-0.5+0.3*q,0.2,0.0},1.0,-0.4-0.6*q);
+            ur=make_state(0.23+0.05*q,0.66,{0.75-0.38*q,0.0,0.1},0.5,1.3+0.9*q);
+            std::reverse(ur.begin()+phys::spc_i,ur.end());
+            const auto f=solve_point(ul,ur);
+            double density_flux=0;
+            for (std::size_t s=phys::spc_i; s<f.size(); ++s) density_flux+=f[s];
+            if (f[phys::rho_i] != density_flux) throw std::runtime_error("Species flux closure");
+            near("moving shared potential",f[phys::pot_i],density_flux*0.5*
+                (ul[phys::pot_i]/ul[0]+ur[phys::pot_i]/ur[0]));
+            constexpr double shift=13.0;
+            ul[phys::pot_i]+=shift*ul[0];
+            ur[phys::pot_i]+=shift*ur[0];
+            const auto shifted=solve_point(ul,ur);
+            near("potential offset",shifted[phys::pot_i]-f[phys::pot_i],shift*density_flux);
+            near("gas energy independent of potential offset",shifted[phys::egas_i], f[phys::egas_i]);
+        }
+    }
+}
+
 void check_exact_shock_and_vacuum() {
     // Standard Sod solution sampled in the left star behind the rarefaction.
     const auto sod = unitiger_riemann::sample_exact(1.0, 0.0, 1.0, 0.125, 0.0, 0.1, gamma_gas);
@@ -337,6 +384,9 @@ void check_exact_shock_and_vacuum() {
 } // namespace
 
 int main() {
+    phys::set_n_species(5);
+    phys::update_n_field();
+    check_potential_shifts();
     check_contacts_and_supersonic_fluxes();
     check_sod();
     check_hll_fallback();

@@ -25,6 +25,7 @@
 //#include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/safe_real.hpp"
 
+#include <hpx/serialization/array.hpp>
 #include <hpx/serialization/serialize.hpp>
 #include <hpx/serialization/traits/is_bitwise_serializable.hpp>
 
@@ -110,6 +111,16 @@ using zone_int_type = int;
 template<int, int, class >
 class hydro_computer;
 
+struct hydro_block_layout {
+	int width, pitch, cells;
+	std::array<int,3> strides;
+	explicit constexpr hydro_block_layout(int bw) : width(bw), pitch(INX+2*bw),
+		cells(pitch*pitch*pitch), strides{pitch*pitch,pitch,1} {}
+};
+
+template<int Width>
+inline constexpr hydro_block_layout hydro_layout{Width};
+
 class grid {
 public:
 	using xpoint = std::array<xpoint_type, NDIM>;
@@ -124,7 +135,34 @@ public:
 		return fgamma;
 	}
 	using roche_type = char;
+public:
+	static int configured_ghost_width();
+	static std::shared_ptr<grid> make(real dx, std::array<real,NDIM> origin);
+	static std::shared_ptr<grid> make(const init_func_type&, real dx, std::array<real,NDIM> origin);
+	static std::shared_ptr<grid> make(grid&&);
+	int ghost_width() const { return shape_->width; }
+	int hydro_pitch() const { return shape_->pitch; }
+	int hydro_size() const { return shape_->cells; }
+	const std::array<int,3>& hydro_strides() const { return shape_->strides; }
+	int hydro_index(int i,int j,int k) const { return (i*shape_->pitch+j)*shape_->pitch+k; }
+protected:
+	grid(const hydro_block_layout&, real dx, std::array<real,NDIM>);
+	grid(const hydro_block_layout&, const init_func_type&, real dx, std::array<real,NDIM>);
+	template<int BW> timestep_t compute_weno_fluxes_for();
 private:
+	explicit grid(const hydro_block_layout&);
+	static const hydro_block_layout& configured_layout();
+	// Migrated WENO blocks refresh the halo at their destination. Only the
+	// owned cell averages carry state across a topology change.
+	template<class Archive, class State>
+	void migrate_weno_interiors(Archive& arc, State& fields) const {
+		const int bw = ghost_width();
+		for (auto& field : fields)
+			for (int i = bw; i < bw + INX; ++i)
+				for (int j = bw; j < bw + INX; ++j)
+					arc & hpx::serialization::make_array(field.data()+hydro_index(i,j,bw),INX);
+	}
+	const hydro_block_layout* shape_;
 	static std::vector<int> field_bw;
 	static std::vector<int> energy_bw;
 	static std::unordered_map<std::string, int> str_to_index_hydro;
@@ -138,18 +176,18 @@ private:
 	static hpx::spinlock omega_mtx;
 	static OCTOTIGER_EXPORT real scaling_factor;
 	static double idle_rate;
-	timestep_t compute_weno_fluxes();
+	virtual timestep_t compute_weno_fluxes();
 	hydro_computer<NDIM, INX, physics<NDIM>> hydro;
 	std::shared_ptr<rad_grid> rad_grid_ptr;
 	std::vector<roche_type> roche_lobe;
 	std::vector<int> is_coarse;
 	std::vector<int> has_coarse;
 	std::vector<std::vector<real>> Ushad;
-	std::vector<std::vector<safe_real>> U;
-	std::vector<std::vector<safe_real>> U0;
-	std::vector<std::vector<safe_real>> dUdt;
-	std::vector<hydro_state_t<std::vector<safe_real>>> F;
-	std::vector<std::vector<safe_real>> X;
+	::hydro::state_type U;
+	::hydro::state_type U0;
+	::hydro::state_type dUdt;
+	std::vector<hydro_state_t<::hydro::field_type>> F;
+	::hydro::x_type X;
 #if defined(__AVX2__) && defined(OCTOTIGER_LEGACY_VC)
 	std::vector<v4sd> G;
 #else
@@ -159,7 +197,7 @@ private:
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	std::vector<expansion> L;
 	std::vector<space_vector> L_c;
-	std::vector<real> dphi_dt;
+	::hydro::field_type dphi_dt;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -218,7 +256,10 @@ public:
 	real get_dx() {
 		return dx;
 	}
-	std::vector<std::vector<safe_real>>& get_X() {
+	const ::hydro::x_type& get_X() const {
+		return X;
+	}
+	::hydro::x_type& get_X() {
 		return X;
 	}
 
@@ -233,17 +274,19 @@ public:
 	}
 	static std::vector<std::pair<std::string, std::string>> get_scalar_expressions();
 	static std::vector<std::pair<std::string, std::string>> get_vector_expressions();
-	std::vector<safe_real>& get_field(integer f) {
+	::hydro::field_type& get_field(integer f) {
 		return U[f];
 	}
-	const std::vector<safe_real>& get_field(integer f) const {
+	const ::hydro::field_type& get_field(integer f) const {
 		return U[f];
 	}
-	void set_field(std::vector<safe_real> &&data, integer f) {
+	void set_field(::hydro::field_type &&data, integer f) {
+		if (data.size() != static_cast<std::size_t>(hydro_size())) throw std::invalid_argument("Invalid hydro field length");
 		U[f] = std::move(data);
 	}
 	void set_field(const std::vector<safe_real> &data, integer f) {
-		U[f] = data;
+		if (data.size() != static_cast<std::size_t>(hydro_size())) throw std::invalid_argument("Invalid hydro field length");
+		U[f].assign(data.begin(),data.end());
 	}
 	analytic_t compute_analytic(real);
 	void compute_boundary_interactions(gsolve_type, const geo::direction&, bool is_monopole,
@@ -259,7 +302,7 @@ public:
 		return is_leaf;
 	}
 	real get_source(integer i, integer j, integer k) const {
-		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)] * dx * dx * dx;
+		return U[rho_i][hydro_index(i + ghost_width(), j + ghost_width(), k + ghost_width())] * dx * dx * dx;
 	}
 	//std::vector<real> const& get_outflows() const {
 //		return U_out;
@@ -293,6 +336,8 @@ public:
 	void set_coordinates();
 	std::vector<real> get_flux_check(const geo::face&);
 	void set_flux_check(const std::vector<real>&, const geo::face&);
+	static bool has_same_level_hydro_boundary(const geo::direction&, bool energy_only);
+	void copy_hydro_boundary(const grid& neighbor, const geo::direction&, bool energy_only);
 	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
 	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only);
 	scf_data_t scf_params();
@@ -303,6 +348,8 @@ public:
 	std::vector<real> get_restrict() const;
 	std::vector<real> get_flux_restrict(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub,
 			const geo::dimension&) const;
+	static void configure_hydro_physics();
+	void get_weno_family(int padded_cell, double* field_major_children) const;
 	std::vector<real> get_prolong(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub);
 	void clear_amr();
 	void set_hydro_amr_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
@@ -344,8 +391,7 @@ public:
 	grid(const init_func_type&, real dx, std::array<real, NDIM> xmin);
 	grid(real dx, std::array<real, NDIM>);
 	grid();
-	~grid() {
-	}
+	virtual ~grid() = default;
 	grid(const grid&) = delete;
 	grid(grid&&) = default;
 	grid& operator=(const grid&) = delete;
@@ -366,7 +412,8 @@ public:
 	timestep_t compute_fluxes();
 	real compute_positivity_speed_limit() const;
 	void compute_sources(real t, real);
-	void set_physical_boundaries(const geo::face&, real t);
+    real source_fe_limit() const;
+	void set_physical_boundaries(const geo::face&, real t, unsigned physical_faces = 0);
 	void next_u(integer rk, real t, real dt);
 	template<class Archive>
 	void load(Archive &arc, const unsigned);
@@ -413,12 +460,13 @@ void grid::load(Archive &arc, const unsigned) {
 	arc >> dx;
 	arc >> xmin;
 	allocate();
-	arc >> U;
+	if (opts().hydro_reconstruction == "legacy") arc >> U;
+	else migrate_weno_interiors(arc,U);
 	if (rad_grid_ptr != nullptr) {
 		arc >> *rad_grid_ptr;
 		rad_grid_ptr->set_dx(dx);
 	}
-	for (integer i = 0; i != INX * INX * INX; ++i) {
+	for (integer i = 0, n = (opts().gravity || opts().hydro_reconstruction == "legacy") ? G_N3 : 0; i < n; ++i) {
 #if defined(HPX_HAVE_DATAPAR)
 		arc >> G[i];
 #else
@@ -438,11 +486,12 @@ void grid::save(Archive &arc, const unsigned) const {
 	arc << is_root;
 	arc << dx;
 	arc << xmin;
-	arc << U;
+	if (opts().hydro_reconstruction == "legacy") arc << U;
+	else migrate_weno_interiors(arc,U);
 	if (rad_grid_ptr != nullptr) {
 		arc << *rad_grid_ptr;
 	}
-	for (integer i = 0; i != INX * INX * INX; ++i) {
+	for (integer i = 0, n = (opts().gravity || opts().hydro_reconstruction == "legacy") ? G_N3 : 0; i < n; ++i) {
 #if defined(HPX_HAVE_DATAPAR)
 		arc << G[i];
 #else

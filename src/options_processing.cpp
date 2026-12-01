@@ -65,6 +65,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("help", "produce help message")("xscale", po::value<real>(&(opts().xscale))->default_value(1.0), "grid scale")           //
 	("dt_max", po::value<real>(&(opts().dt_max))->default_value(0.333333), "max allowed pct change for positive fields in a timestep")           //
 	("cfl", po::value<real>(&(opts().cfl))->default_value(0.4), "cfl factor")           //
+	("time_integrator", po::value<time_integrator_type>(&(opts().time_integrator))->default_value(RK3, "RK3"), "Hydro time integrator: rk1, rk2, rk3, or rk4") //
 	("omega", po::value<real>(&(opts().omega))->default_value(0.0), "(initial) angular frequency")                          //
 	("v1309", po::value<bool>(&(opts().v1309))->default_value(false), "V1309 subproblem of DWD")                   //
 	("idle_rates", po::value<bool>(&(opts().idle_rates))->default_value(false), "show idle rates and locality info in SILO")                 //
@@ -123,7 +124,8 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_nr_maxiter", po::value<integer>(&(opts().ipr_nr_maxiter))->default_value(50), "Newton-Raphson max iterations for solving ideal gas plus radiation eos")                              //
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
-	("hydro_reconstruction", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy or ideal-gas CPU weno1, weno2, weno3, weno4")
+	("reconstruct", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy, weno1, weno2, weno3, or weno4 (WENO requires ideal-gas CPU hydro)")
+	("hydro_reconstruction", po::value<std::string>(), "Alias for reconstruct")
 	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, hllc-shock, or legacy")
 	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO donor width: 0 for native, or 1, 2, 4, 8")
 	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
@@ -211,6 +213,12 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
+	if (vm.count("hydro_reconstruction")) {
+		const auto alias = vm["hydro_reconstruction"].as<std::string>();
+		if (!vm["reconstruct"].defaulted() && hydro_reconstruction != alias)
+			throw std::invalid_argument("Conflicting reconstruct and hydro_reconstruction settings");
+		hydro_reconstruction = alias;
+	}
 	if (opts().silo_num_groups == -1) {
 		opts().silo_num_groups = hpx::find_all_localities().size();
 
@@ -230,10 +238,10 @@ bool options::process_options(int argc, char *argv[]) {
 		} else {
 			fclose(fp);
 		}
-		const bool restore_reconstruction = vm["hydro_reconstruction"].defaulted();
+		const bool restore_reconstruction = vm["reconstruct"].defaulted() && !vm.count("hydro_reconstruction");
 		const bool restore_riemann = vm["hydro_riemann"].defaulted() &&
 			(restore_reconstruction || hydro_reconstruction != "legacy");
-		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann);
+		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann, vm["time_integrator"].defaulted());
 	}
 	n_fields = n_species + 10;
 	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
@@ -357,6 +365,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(stop_step);
 		SHOW(stop_time);
 		SHOW(theta);
+		SHOW(time_integrator);
 		SHOW(unigrid);
 		SHOW(v1309);
 		SHOW(idle_rates);
@@ -374,8 +383,10 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(monopole_host_kernel_type);
 		SHOW(hydro_device_kernel_type);
 		SHOW(hydro_host_kernel_type);
-		SHOW(hydro_reconstruction);
-		SHOW(hydro_riemann);
+		std::cout << "reconstruct = " << hydro_reconstruction << '\n';
+		std::cout << "hydro_ghost_width = " << grid::configured_ghost_width() << '\n';
+		std::cout << "hydro_riemann = " << (hydro_riemann == "auto"
+			? (hydro_reconstruction == "legacy" ? "legacy" : "hllc") : hydro_riemann) << '\n';
 		std::cout << "hydro_simd_width = " << hydro_simd_width << '\n';
 		SHOW(hydro_hllc_layout);
 

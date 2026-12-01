@@ -10,10 +10,11 @@
 
 #include "octotiger/unitiger/util.hpp"
 
-template<int NDIM, int INX>
+template<int NDIM, int INX, int BW = OCTOTIGER_BW>
 struct cell_geometry {
 
-	static constexpr int H_BW = OCTOTIGER_BW;
+	static_assert(BW >= 1);
+	static constexpr int H_BW = BW;
 	static constexpr int H_NX = (2 * H_BW + INX);
 
 	static constexpr int H_NX_X = cell_geometry::H_NX;
@@ -278,6 +279,18 @@ public:
 		});
 	}
 
+	// The midpoint kernels only visit the normal faces. Building their three
+	// index lists directly avoids constructing the full PPM geometry tables
+	// for each distinct physical ghost width.
+	static const auto& midpoint_faces() {
+		static const auto faces = [] {
+			std::array<std::vector<int>,NDIM> lists;
+			for (int d=0; d<NDIM; ++d) lists[d] = find_indices(H_BW,H_NX-H_BW,face_pts()[d][0]);
+			return lists;
+		}();
+		return faces;
+	}
+
 	inline const auto& get_indexes(int bw, int d) const {
 		return all_indices[bw - 1][d];
 	}
@@ -366,106 +379,106 @@ public:
 
 };
 
-template<int NDIM, int INX>
-std::array<std::array<std::vector<int>, cell_geometry<NDIM, INX>::NDIR>, cell_geometry<NDIM, INX>::H_BW> cell_geometry<NDIM, INX>::all_indices;
+template<int NDIM, int INX, int BW>
+std::array<std::array<std::vector<int>, cell_geometry<NDIM, INX, BW>::NDIR>, cell_geometry<NDIM, INX, BW>::H_BW> cell_geometry<NDIM, INX, BW>::all_indices;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::ngroups_[3];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::ngroups_[3];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::group_size_[3][4];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::group_size_[3][4];
 
-template<int NDIM, int INX>
-constexpr std::pair<int, int> cell_geometry<NDIM, INX>::groups3d_[3][4][8];
+template<int NDIM, int INX, int BW>
+constexpr std::pair<int, int> cell_geometry<NDIM, INX, BW>::groups3d_[3][4][8];
 
-template<int NDIM, int INX>
-constexpr bool cell_geometry<NDIM, INX>::is_lower_face[3][3][27];
+template<int NDIM, int INX, int BW>
+constexpr bool cell_geometry<NDIM, INX, BW>::is_lower_face[3][3][27];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::levi_civitas[3][3][3][3];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::levi_civitas[3][3][3][3];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::lower_face_members[3][3][9];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::lower_face_members[3][3][9];
 
-template<int NDIM, int INX>
-constexpr safe_real cell_geometry<NDIM, INX>::quad_weights[3][9];
+template<int NDIM, int INX, int BW>
+constexpr safe_real cell_geometry<NDIM, INX, BW>::quad_weights[3][9];
 
-template<int NDIM, int INX>
-constexpr safe_real cell_geometry<NDIM, INX>::vol_weights[3][27];
+template<int NDIM, int INX, int BW>
+constexpr safe_real cell_geometry<NDIM, INX, BW>::vol_weights[3][27];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::face_locs[3][27][3];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::face_locs[3][27][3];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::directions[3][27];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::directions[3][27];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_DN[3];
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_DN[3];
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_BW;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_BW;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_X;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_X;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_Y;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_Y;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_Z;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_Z;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_XM2;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_XM2;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_YM2;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_YM2;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_ZM2;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_ZM2;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_XM4;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_XM4;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_YM4;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_YM4;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_ZM4;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_ZM4;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_XM6;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_XM6;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_YM6;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_YM6;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_NX_ZM6;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_NX_ZM6;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_DNX;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_DNX;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_DNY;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_DNY;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_DNZ;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_DNZ;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_N3;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_N3;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::H_DN0;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::H_DN0;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::NDIR;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::NDIR;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::NANGMOM;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::NANGMOM;
 
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::NFACEDIR;
+template<int NDIM, int INX, int BW>
+constexpr int cell_geometry<NDIM, INX, BW>::NFACEDIR;
 
 #endif /* OCTOTIGER_UNITIGER_CELL_GEOMETRY_HPP_ */
