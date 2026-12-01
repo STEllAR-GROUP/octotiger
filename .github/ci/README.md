@@ -19,7 +19,7 @@ checks. DigitalOcean bills from Droplet creation to destruction, including build
 
 For an explicitly approved H100 verification, a repository admin can set the `gpu-ci`
 environment variable `H100_VERIFICATION_SHA` to the full commit SHA before pushing that
-commit. Only its first run attempt uses one Toronto H100. Remove the variable once the
+commit. Only its first run attempt uses one New York (NYC2) H100. Remove the variable once the
 request has started. The build reads the compute capability from the allocated GPU.
 
 The GitHub environment `gpu-ci` is restricted to `digitalocean_cuda_ci`. Store the scoped

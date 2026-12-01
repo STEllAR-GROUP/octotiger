@@ -15,7 +15,6 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
-REGION = "tor1"
 IMAGE = "gpu-h100x1-base"  # DigitalOcean's base image for all single NVIDIA GPUs.
 
 
@@ -125,19 +124,23 @@ bash .github/ci/test_octotiger.sh cuda
 
 def provision(name, repository, sha):
     if os.environ.get("USE_H100") == "true":
-        size, limit = "gpu-h100x1-80gb", 4.41
+        size, region, limit = "gpu-h100x1-80gb", "nyc2", 4.41
     else:
-        size, limit = "gpu-4000adax1-20gb", 0.76
+        size, region, limit = "gpu-4000adax1-20gb", "tor1", 0.76
     catalog = api("GET", "sizes?gpu_minimum=1&gpu_maximum=1&per_page=200")["sizes"]
     plan = next((entry for entry in catalog if entry["slug"] == size), None)
-    if not plan or REGION not in plan["regions"] or not plan["available"]:
-        raise RuntimeError(f"DigitalOcean currently does not offer {size} in {REGION}")
+    if not plan:
+        raise RuntimeError(f"The DigitalOcean team's single-GPU plan catalog does not list {size}")
+    if region not in plan["regions"] or not plan["available"]:
+        regions = ", ".join(plan["regions"]) or "none"
+        raise RuntimeError(f"DigitalOcean currently does not offer {size} in {region}. "
+                           f"Plan available: {plan['available']}. Listed regions: {regions}.")
     if round(plan["price_hourly"], 4) > limit:
         raise RuntimeError(f"DigitalOcean's price for {size} exceeds the approved ${limit:.2f}/hour")
     image = api("GET", f"images/{IMAGE}")["image"]
-    if REGION not in image["regions"]:
-        raise RuntimeError(f"Image {IMAGE} is currently unavailable in {REGION}")
-    print(f"Requesting one {size} in {REGION} with image {IMAGE} (ID {image['id']})", flush=True)
+    if region not in image["regions"]:
+        raise RuntimeError(f"Image {IMAGE} is currently unavailable in {region}")
+    print(f"Requesting one {size} in {region} with image {IMAGE} (ID {image['id']})", flush=True)
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         for key in ("host", "client"):
@@ -167,7 +170,7 @@ def provision(name, repository, sha):
             uncertain = "droplets"
             try:
                 result = api("POST", "droplets", {
-                    "name": name, "size": size, "image": image["id"], "region": REGION,
+                    "name": name, "size": size, "image": image["id"], "region": region,
                     "ssh_keys": [key_id], "user_data": "#cloud-config\n" + json.dumps(config),
                 })
             except HTTPError as error:
@@ -186,7 +189,7 @@ def provision(name, repository, sha):
                                         "[redacted]", detail)
                         reason = " ".join(detail.split())[:450]
                     raise RuntimeError(
-                        f"DigitalOcean rejected {size} in {REGION} (422). {reason}"
+                        f"DigitalOcean rejected {size} in {region} (422). {reason}"
                     ) from error
                 raise
             droplet_id = result["droplet"]["id"]
