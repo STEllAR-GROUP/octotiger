@@ -185,6 +185,18 @@ namespace fmm {
             tmp_corrections[2] -=
                 m_partner[19] * (D_upper[14] * multipole_interactions::factor_sixth[19]);
         }
+        template <typename T, typename Max>
+        CUDA_GLOBAL_METHOD inline void compute_kernel_p2m_rho(T (&X)[3], T (&Y)[3], T (&m)[16],
+            T (&local)[4], T (&correction)[3], Max&& max) noexcept {
+            multipole_interactions::compute_stf_interaction<true>(X, Y, m, local, max, correction);
+        }
+
+        template <typename T, typename Max>
+        CUDA_GLOBAL_METHOD inline void compute_kernel_p2m_non_rho(T (&X)[3], T (&Y)[3], T (&m)[16],
+            T (&local)[4], Max&& max) noexcept {
+            multipole_interactions::compute_stf_interaction<false>(X, Y, m, local, max);
+        }
+
         template <typename T, typename func>
         CUDA_GLOBAL_METHOD inline void compute_kernel_p2m_non_rho(
             T (&X)[NDIM], T (&Y)[NDIM], T (&m_partner)[20], T (&tmpstore)[4], func&& max) noexcept {

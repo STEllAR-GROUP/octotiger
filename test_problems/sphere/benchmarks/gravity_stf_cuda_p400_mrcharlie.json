@@ -1,0 +1,606 @@
+{
+  "host": "MrCharlie",
+  "hardware": {
+    "device": "Dell NVIDIA Quadro P400 (GP107GL) at 0000:73:00.0",
+    "vram_mib": 2048,
+    "driver": "580.178.04",
+    "architecture": "sm_61",
+    "cpu": "Intel Xeon Gold 5118",
+    "active_kernel_at_test": "6.8.0-146-generic"
+  },
+  "build": {
+    "release": "Native CUDA 12.0.140, sm_61, CUDA-enabled HPX 1.11.0, C++20, GCC 13.3 for C++ and GCC 12.4 for NVCC host code. Kokkos disabled. CPU AVX2 via x86-64-v3, floating-point contraction off.",
+    "scope": "Existing isolated gravity/hydro fixture for missing checkout dependencies. Radiation disabled. Native production FMM dispatch, transfer, and arithmetic use the actual CUDA runtime and HPX stream executors.",
+    "binary": "/home/dmarce1/octotiger-build/build/octotiger/cuda-sm61/install/bin/octotiger",
+    "binary_sha256": "3054b2b60d3bf607b37ee53ef5fcd05ba849d5012c1f2cd2cee2aa763c3a4e2b",
+    "octolib_sha256": "09316952ed63785a1939639d12c043d88821c1c5550acb73eb7a60f84030885e",
+    "toolchain_notes": "For NVCC 12.0 the fixture selected HPX\u2019s fallback for constexpr virtual destructors, omitted unused GCC AMX intrinsics, and included the grid constants directly in the hydro boundary device translation unit. The checkout build corrections separate host-only dispatch from native CUDA compilation, use Boost allocator feature detection, and qualify the gravity GPU square helper."
+  },
+  "timing": {
+    "arguments": [
+      "--problem=solid_sphere",
+      "--solid_sphere_xcenter=0.197",
+      "--solid_sphere_ycenter=-0.123",
+      "--solid_sphere_zcenter=0.261",
+      "--hydro=off",
+      "--gravity=on",
+      "--radiation=off",
+      "--disable_output=true",
+      "--disable_analytic=true",
+      "--disable_diagnostics=true",
+      "--correct_am_grav=true",
+      "--theta=0.5",
+      "--hpx:use-process-mask",
+      "--multipole_host_kernel_type=DEVICE_ONLY",
+      "--monopole_host_kernel_type=DEVICE_ONLY",
+      "--multipole_device_kernel_type=CUDA",
+      "--monopole_device_kernel_type=CUDA",
+      "--root_node_on_device=true",
+      "--number_gpus=1",
+      "--executors_per_gpu=2",
+      "--hpx:threads=12",
+      "--stop_step=6"
+    ],
+    "launch": "taskset -c 0-11, OMP_NUM_THREADS=1, one locality, 12 HPX workers, 2 GPU streams, both gravity kernels DEVICE_ONLY/CUDA. Four process launches per layout and level, alternating layout order in successive pairs.",
+    "measurements": "Median of four launch medians. First two of six timed FMM iterations per process discarded. Host memory is the median of process peak RSS from wait4. Device memory is the median of per-process NVML maxima sampled every 50 ms. Samples include the CUDA context and recycled allocations.",
+    "cpu_reference": "gravity_stf_direct_mrcharlie.json, separate Kokkos AVX CPU build and same hardware, worker count, mesh and opening angle.",
+    "grid": {
+      "3": {
+        "nodes": 329,
+        "leaves": 288,
+        "leaf_cells": 147456
+      },
+      "4": {
+        "nodes": 1673,
+        "leaves": 1464,
+        "leaf_cells": 749568
+      }
+    },
+    "summary": {
+      "3": {
+        "raw": {
+          "median_solve_ms": 477.25,
+          "median_peak_host_rss_mib": 940.92578125,
+          "median_sampled_peak_device_mib": 455.0,
+          "sampled_device_peak_range_mib": [
+            424.0,
+            472.0
+          ]
+        },
+        "stf": {
+          "median_solve_ms": 354.0,
+          "median_peak_host_rss_mib": 932.24609375,
+          "median_sampled_peak_device_mib": 444.0,
+          "sampled_device_peak_range_mib": [
+            392.0,
+            500.0
+          ]
+        },
+        "stf_vs_raw": {
+          "elapsed_reduction_percent": 25.825039287585128,
+          "peak_host_rss_saving_mib": 8.6796875,
+          "sampled_peak_device_saving_mib": 11.0
+        },
+        "stf_speedup_vs_preceding_12_core_kokkos_cpu": 1.8771186440677967
+      },
+      "4": {
+        "raw": {
+          "median_solve_ms": 2409.5,
+          "median_peak_host_rss_mib": 3780.447265625,
+          "median_sampled_peak_device_mib": 893.0,
+          "sampled_device_peak_range_mib": [
+            838.0,
+            1076.0
+          ]
+        },
+        "stf": {
+          "median_solve_ms": 1784.5,
+          "median_peak_host_rss_mib": 3764.46875,
+          "median_sampled_peak_device_mib": 908.0,
+          "sampled_device_peak_range_mib": [
+            836.0,
+            992.0
+          ]
+        },
+        "stf_vs_raw": {
+          "elapsed_reduction_percent": 25.93899149201079,
+          "peak_host_rss_saving_mib": 15.978515625,
+          "sampled_peak_device_saving_mib": -15.0
+        },
+        "stf_speedup_vs_preceding_12_core_kokkos_cpu": 1.9232277949005323
+      }
+    },
+    "runs": [
+      {
+        "level": 3,
+        "round": 1,
+        "layout": "raw",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          477,
+          484,
+          486,
+          481,
+          481,
+          484
+        ],
+        "median_ms": 482.5,
+        "peak_host_rss_kib": 961904,
+        "sampled_device_peak_mib": 470.0
+      },
+      {
+        "level": 3,
+        "round": 1,
+        "layout": "stf",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          352,
+          358,
+          351,
+          352,
+          358,
+          355
+        ],
+        "median_ms": 353.5,
+        "peak_host_rss_kib": 955232,
+        "sampled_device_peak_mib": 414.0
+      },
+      {
+        "level": 3,
+        "round": 2,
+        "layout": "stf",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          352,
+          353,
+          351,
+          356,
+          355,
+          354
+        ],
+        "median_ms": 354.5,
+        "peak_host_rss_kib": 949016,
+        "sampled_device_peak_mib": 392.0
+      },
+      {
+        "level": 3,
+        "round": 2,
+        "layout": "raw",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          483,
+          478,
+          477,
+          477,
+          476,
+          479
+        ],
+        "median_ms": 477.0,
+        "peak_host_rss_kib": 967712,
+        "sampled_device_peak_mib": 440.0
+      },
+      {
+        "level": 4,
+        "round": 1,
+        "layout": "raw",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          2437,
+          2424,
+          2420,
+          2410,
+          2425,
+          2410
+        ],
+        "median_ms": 2415.0,
+        "peak_host_rss_kib": 3870952,
+        "sampled_device_peak_mib": 902.0
+      },
+      {
+        "level": 4,
+        "round": 1,
+        "layout": "stf",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          1786,
+          1777,
+          1786,
+          1780,
+          1791,
+          1782
+        ],
+        "median_ms": 1784.0,
+        "peak_host_rss_kib": 3859380,
+        "sampled_device_peak_mib": 992.0
+      },
+      {
+        "level": 4,
+        "round": 2,
+        "layout": "stf",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          1775,
+          1781,
+          1777,
+          1788,
+          1780,
+          1781
+        ],
+        "median_ms": 1780.5,
+        "peak_host_rss_kib": 3842032,
+        "sampled_device_peak_mib": 836.0
+      },
+      {
+        "level": 4,
+        "round": 2,
+        "layout": "raw",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          2407,
+          2420,
+          2412,
+          2410,
+          2397,
+          2409
+        ],
+        "median_ms": 2409.5,
+        "peak_host_rss_kib": 3890020,
+        "sampled_device_peak_mib": 1076.0
+      },
+      {
+        "level": 4,
+        "round": 3,
+        "layout": "raw",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          2408,
+          2411,
+          2413,
+          2395,
+          2404,
+          2413
+        ],
+        "median_ms": 2408.5,
+        "peak_host_rss_kib": 3871328,
+        "sampled_device_peak_mib": 884.0
+      },
+      {
+        "level": 4,
+        "round": 3,
+        "layout": "stf",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          1797,
+          1774,
+          1787,
+          1783,
+          1794,
+          1775
+        ],
+        "median_ms": 1785.0,
+        "peak_host_rss_kib": 3859492,
+        "sampled_device_peak_mib": 944.0
+      },
+      {
+        "level": 4,
+        "round": 4,
+        "layout": "stf",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          1783,
+          1784,
+          1796,
+          1784,
+          1779,
+          1786
+        ],
+        "median_ms": 1785.0,
+        "peak_host_rss_kib": 3850252,
+        "sampled_device_peak_mib": 872.0
+      },
+      {
+        "level": 4,
+        "round": 4,
+        "layout": "raw",
+        "nodes": 1673,
+        "leaves": 1464,
+        "iteration_ms": [
+          2415,
+          2395,
+          2403,
+          2404,
+          2415,
+          2421
+        ],
+        "median_ms": 2409.5,
+        "peak_host_rss_kib": 3871028,
+        "sampled_device_peak_mib": 838.0
+      },
+      {
+        "level": 3,
+        "round": 3,
+        "layout": "raw",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          478,
+          474,
+          477,
+          476,
+          471,
+          476
+        ],
+        "median_ms": 476.0,
+        "peak_host_rss_kib": 964132,
+        "sampled_device_peak_mib": 472.0
+      },
+      {
+        "level": 3,
+        "round": 3,
+        "layout": "stf",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          350,
+          353,
+          363,
+          354,
+          353,
+          347
+        ],
+        "median_ms": 353.5,
+        "peak_host_rss_kib": 954008,
+        "sampled_device_peak_mib": 500.0
+      },
+      {
+        "level": 3,
+        "round": 4,
+        "layout": "stf",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          349,
+          357,
+          354,
+          355,
+          352,
+          355
+        ],
+        "median_ms": 354.5,
+        "peak_host_rss_kib": 957612,
+        "sampled_device_peak_mib": 474.0
+      },
+      {
+        "level": 3,
+        "round": 4,
+        "layout": "raw",
+        "nodes": 329,
+        "leaves": 288,
+        "iteration_ms": [
+          486,
+          477,
+          478,
+          477,
+          477,
+          482
+        ],
+        "median_ms": 477.5,
+        "peak_host_rss_kib": 962884,
+        "sampled_device_peak_mib": 424.0
+      }
+    ]
+  },
+  "validation": {
+    "setup": "Level-3 off-axis sphere, 147456 cells, one locality with two HPX workers and one CUDA stream. Profiled each layout twice, once for each angular momentum correction setting. Compared all 442368 acceleration and 147456 potential components to the corresponding Kokkos CPU result.",
+    "sample_command": [
+      "/home/dmarce1/octotiger-build/build/octotiger/cuda-sm61/install/bin/octotiger",
+      "--problem=solid_sphere",
+      "--solid_sphere_xcenter=0.197",
+      "--solid_sphere_ycenter=-0.123",
+      "--solid_sphere_zcenter=0.261",
+      "--gravity=on",
+      "--hydro=off",
+      "--radiation=off",
+      "--disable_diagnostics=true",
+      "--disable_analytic=true",
+      "--max_level=3",
+      "--theta=0.5",
+      "--stop_step=1",
+      "--hpx:threads=2",
+      "--multipole_host_kernel_type=DEVICE_ONLY",
+      "--monopole_host_kernel_type=DEVICE_ONLY",
+      "--multipole_device_kernel_type=CUDA",
+      "--monopole_device_kernel_type=CUDA",
+      "--number_gpus=1",
+      "--executors_per_gpu=1",
+      "--gravity_stf=true",
+      "--correct_am_grav=true"
+    ],
+    "kernel_calls_and_field_errors": {
+      "stf0_correction0": {
+        "kernel_calls": {
+          "cuda_multipole_interactions_kernel_root_rho": 6,
+          "cuda_multipole_interactions_kernel_rho": 168,
+          "cuda_p2m_interaction_rho": 800,
+          "cuda_p2p_interactions_kernel": 1224
+        },
+        "field_comparison": {
+          "gravity": {
+            "n": 442368,
+            "relative_l2": 8.657674587520664e-16,
+            "relative_linf": 1.8687720378186215e-15
+          },
+          "potential": {
+            "n": 147456,
+            "relative_l2": 9.934239333608284e-16,
+            "relative_linf": 3.519549884619921e-15
+          }
+        }
+      },
+      "stf1_correction0": {
+        "kernel_calls": {
+          "cuda_multipole_interactions_kernel_root_rho": 6,
+          "cuda_multipole_interactions_kernel_rho": 168,
+          "cuda_p2m_interaction_rho": 800,
+          "cuda_p2p_interactions_kernel": 1224
+        },
+        "field_comparison": {
+          "gravity": {
+            "n": 442368,
+            "relative_l2": 6.752953949926323e-16,
+            "relative_linf": 1.4950176302548971e-15
+          },
+          "potential": {
+            "n": 147456,
+            "relative_l2": 7.944635841492802e-16,
+            "relative_linf": 1.9797468100987055e-15
+          }
+        }
+      },
+      "stf0_correction1": {
+        "kernel_calls": {
+          "cuda_multipole_interactions_kernel_root_rho": 6,
+          "cuda_multipole_interactions_kernel_rho": 168,
+          "cuda_p2m_interaction_rho": 800,
+          "cuda_p2p_interactions_kernel": 1224
+        },
+        "field_comparison": {
+          "gravity": {
+            "n": 442368,
+            "relative_l2": 8.777270529432072e-16,
+            "relative_linf": 1.867951351546727e-15
+          },
+          "potential": {
+            "n": 147456,
+            "relative_l2": 9.934239333608284e-16,
+            "relative_linf": 3.519549884619921e-15
+          }
+        }
+      },
+      "stf1_correction1": {
+        "kernel_calls": {
+          "cuda_multipole_interactions_kernel_root_rho": 6,
+          "cuda_multipole_interactions_kernel_rho": 168,
+          "cuda_p2m_interaction_rho": 800,
+          "cuda_p2p_interactions_kernel": 1224
+        },
+        "field_comparison": {
+          "gravity": {
+            "n": 442368,
+            "relative_l2": 6.750858314015097e-16,
+            "relative_linf": 1.4951990202122534e-15
+          },
+          "potential": {
+            "n": 147456,
+            "relative_l2": 7.944635841492802e-16,
+            "relative_linf": 1.9797468100987055e-15
+          }
+        }
+      }
+    },
+    "torque_definition": "|sum(r cross m*g)| divided by sum(|r cross m*g|) over all leaf cells.",
+    "torque_and_force": {
+      "cpu": {
+        "raw_uncorrected": {
+          "normalized_force": 1.54402e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "STF_uncorrected": {
+          "normalized_force": 1.14985e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "raw_corrected": {
+          "normalized_force": 1.54393e-16,
+          "normalized_torque": 1.36444e-16
+        },
+        "STF_corrected": {
+          "normalized_force": 1.1508e-16,
+          "normalized_torque": 1.44869e-16
+        },
+        "raw_vs_stf_uncorrected": {
+          "mass_weighted_relative_acceleration_rms": 6.11883e-16,
+          "relative_peak_acceleration": 2.22021e-15
+        },
+        "raw_vs_stf_corrected": {
+          "mass_weighted_relative_acceleration_rms": 0.00134993,
+          "relative_peak_acceleration": 0.00327607
+        }
+      },
+      "cuda": {
+        "raw_uncorrected": {
+          "normalized_force": 6.18102e-17,
+          "normalized_torque": 9.32065e-07
+        },
+        "STF_uncorrected": {
+          "normalized_force": 2.14074e-17,
+          "normalized_torque": 9.32065e-07
+        },
+        "raw_corrected": {
+          "normalized_force": 6.3149e-17,
+          "normalized_torque": 8.50248e-17
+        },
+        "STF_corrected": {
+          "normalized_force": 2.29009e-17,
+          "normalized_torque": 2.96288e-17
+        },
+        "raw_vs_stf_uncorrected": {
+          "mass_weighted_relative_acceleration_rms": 1.69629e-16,
+          "relative_peak_acceleration": 5.84866e-16
+        },
+        "raw_vs_stf_corrected": {
+          "mass_weighted_relative_acceleration_rms": 0.00134993,
+          "relative_peak_acceleration": 0.00327607
+        }
+      }
+    },
+    "root_spot_check": {
+      "rho_local": {
+        "partial_outputs": 81920,
+        "relative_l2": 8.985609214075633e-16
+      },
+      "rho_angular_correction": {
+        "partial_outputs": 12288,
+        "relative_l2": 8.995152906104432e-16
+      },
+      "non_rho_local": {
+        "partial_outputs": 81920,
+        "relative_l2": 1.0002986882044452e-15
+      }
+    },
+    "coupled_sod": {
+      "setup": "Matched native solver, 32768 cells, host LEGACY hydro with gravity on, CPU VC vs GPU DEVICE_ONLY/CUDA, direct STF. Checked all 17 saved fields after two updates.",
+      "fields_relative_l2": {
+        "egas": 1.883395894e-15,
+        "gx": 8.368596596e-16,
+        "gy": 7.334072935e-16,
+        "gz": 7.3214678e-16,
+        "lx": 2.185474011e-14,
+        "ly": 4.523464175e-15,
+        "lz": 4.533406014e-15,
+        "pot": 6.88442113e-16,
+        "rho_1": 1.765748238e-16,
+        "rho_2": 0.0,
+        "rho_3": 0.0,
+        "rho_4": 0.0,
+        "rho_5": 0.0,
+        "sx": 4.56167492e-15,
+        "sy": 6.113700222e-15,
+        "sz": 6.285342967e-15,
+        "tau": 1.168075133e-15
+      },
+      "finite_values_checked": 557056,
+      "cuda_root_and_nonroot_drhodt_profiled": true
+    }
+  }
+}

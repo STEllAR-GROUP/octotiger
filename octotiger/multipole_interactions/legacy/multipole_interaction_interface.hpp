@@ -8,6 +8,7 @@
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
 #include "octotiger/common_kernel/multiindex.hpp"
+#include "octotiger/common_kernel/multipole_input.hpp"
 #include "octotiger/fmm_field.hpp"
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/geometry.hpp"
@@ -34,7 +35,7 @@ namespace fmm {
             multipole_interaction_interface();
             /// Calculates FMM interactions and stores the results in L and L_c.
             void compute_multipole_interactions(std::vector<real>& monopoles,
-                const fmm_field<20>& M_ptr,
+                const multipole_field& M_ptr,
                 const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
                 std::array<bool, geo::direction::count()>& is_direction_empty,
@@ -65,7 +66,7 @@ namespace fmm {
         // Assemble the padded non-root stencil a row at a time. Local blocks and
         // full neighbors have contiguous source rows. Remote neighbors may send
         // only cells on the interaction list, in that list's order.
-        inline void update_input(const fmm_field<20>& multipoles, const fmm_field<3>& centers,
+        inline void update_input(const multipole_field& multipoles, const fmm_field<3>& centers,
             const std::vector<neighbor_gravity_type>& neighbors, real dx,
             const std::array<real, NDIM>& xbase, real* halo_monopoles,
             real* halo_multipoles, real* halo_centers, grid& owner) {
@@ -73,8 +74,9 @@ namespace fmm {
             auto timer = apex::start("multipole stencil halo");
 #endif
             constexpr size_t stride = ENTRIES + SOA_PADDING;
-            auto fill_region = [&](const geo::direction& dir, const fmm_field<20>* moments,
+            auto fill_region = [&](const geo::direction& dir, const multipole_field* moments,
                                    const fmm_field<3>* positions, const std::vector<real>* masses) {
+                assert(!moments || moments->components() == multipoles.components());
                 const bool full_moments = moments && moments->size() == INNER_CELLS &&
                     positions->size() == INNER_CELLS;
                 const bool full_masses = masses && masses->size() == INNER_CELLS;
@@ -88,12 +90,11 @@ namespace fmm {
                         const multiindex<> row(x + offset.x, y + offset.y, start.z + offset.z);
                         const size_t dst = to_flat_index_padded(row);
                         const size_t src = to_inner_flat_index_not_padded(multiindex<>(x, y, start.z));
-                        for (size_t c = 0; c < 20; ++c) {
-                            auto* out = halo_multipoles + c * stride + dst;
-                            if (full_moments)
-                                std::copy_n(moments->component(c) + src, width, out);
-                            else
-                                std::fill_n(out, width, 0.0);
+                        if (full_moments) {
+                            copy_multipole_rows(*moments, src, width, halo_multipoles + dst, stride);
+                        } else {
+                            for (size_t c = 0; c < multipoles.components(); ++c)
+                                std::fill_n(halo_multipoles + c * stride + dst, width, 0.0);
                         }
                         if (full_masses)
                             std::copy_n(masses->data() + src, width, halo_monopoles + dst);
@@ -126,8 +127,7 @@ namespace fmm {
                         if (masses) {
                             halo_monopoles[dst] = (*masses)[src];
                         } else {
-                            for (size_t c = 0; c < 20; ++c)
-                                halo_multipoles[c * stride + dst] = (*moments)(c, src);
+                            copy_multipole_rows(*moments, src, 1, halo_multipoles + dst, stride);
                             for (size_t c = 0; c < NDIM; ++c)
                                 halo_centers[c * stride + dst] = (*positions)(c, src);
                         }

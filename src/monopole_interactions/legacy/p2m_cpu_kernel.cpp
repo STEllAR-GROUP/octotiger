@@ -342,15 +342,11 @@ namespace fmm {
             }
         }
 
-        template <size_t buffer_size>
+        template <std::size_t SourceComponents>
         void neighbor_interaction_rho(const multiindex<>& neighbor_size,
             const multiindex<>& start_index, const multiindex<>& end_index,
-            const struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                local_expansions_SoA,
-            const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_SoA,
+            const multipole_field& local_expansions_SoA,
+            const fmm_field<3>& center_of_masses_SoA,
             const fmm_field<3>& centers,
             p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
@@ -431,50 +427,12 @@ namespace fmm {
                         // Load required data from interaction partner and broadcast into simd
                         // arrays
                         m2m_vector Y[NDIM];
-                        Y[0] = center_of_masses_SoA.template at<0>(interaction_partner_flat_index);
-                        Y[1] = center_of_masses_SoA.template at<1>(interaction_partner_flat_index);
-                        Y[2] = center_of_masses_SoA.template at<2>(interaction_partner_flat_index);
-                        m2m_vector m_partner[20];
-                        Vc::where(mask, m_partner[0]) =
-                            local_expansions_SoA.template at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) =
-                            local_expansions_SoA.template at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) =
-                            local_expansions_SoA.template at<2>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) =
-                            local_expansions_SoA.template at<3>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) =
-                            local_expansions_SoA.template at<4>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) =
-                            local_expansions_SoA.template at<5>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) =
-                            local_expansions_SoA.template at<6>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) =
-                            local_expansions_SoA.template at<7>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) =
-                            local_expansions_SoA.template at<8>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) =
-                            local_expansions_SoA.template at<9>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) =
-                            local_expansions_SoA.template at<10>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) =
-                            local_expansions_SoA.template at<11>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) =
-                            local_expansions_SoA.template at<12>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) =
-                            local_expansions_SoA.template at<13>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) =
-                            local_expansions_SoA.template at<14>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) =
-                            local_expansions_SoA.template at<15>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) =
-                            local_expansions_SoA.template at<16>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) =
-                            local_expansions_SoA.template at<17>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) =
-                            local_expansions_SoA.template at<18>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) =
-                            local_expansions_SoA.template at<19>(interaction_partner_flat_index);
+                        Y[0] = center_of_masses_SoA(0, interaction_partner_flat_index);
+                        Y[1] = center_of_masses_SoA(1, interaction_partner_flat_index);
+                        Y[2] = center_of_masses_SoA(2, interaction_partner_flat_index);
+                        m2m_vector m_partner[SourceComponents];
+                        for (std::size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA(c, interaction_partner_flat_index);
 
                         // run templated interaction method instanced with Vc type
                         compute_kernel_p2m_rho(X, Y, m_partner, tmpstore, tmp_corrections,
@@ -517,15 +475,11 @@ namespace fmm {
                 angular_corrections_SoA.template pointer<2>(cell_flat_index_unpadded));
         }
 
-        template <size_t buffer_size>
+        template <std::size_t SourceComponents>
         void neighbor_interaction_non_rho(const multiindex<>& neighbor_size,
             const multiindex<>& start_index, const multiindex<>& end_index,
-            const struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                local_expansions_SoA,
-            const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_SoA,
+            const multipole_field& local_expansions_SoA,
+            const fmm_field<3>& center_of_masses_SoA,
             const fmm_field<3>& centers,
             p2m_result_buffer_t& potential_expansions_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
@@ -603,50 +557,12 @@ namespace fmm {
                         // Load required data from interaction partner and broadcast into simd
                         // arrays
                         m2m_vector Y[NDIM];
-                        Y[0] = center_of_masses_SoA.template at<0>(interaction_partner_flat_index);
-                        Y[1] = center_of_masses_SoA.template at<1>(interaction_partner_flat_index);
-                        Y[2] = center_of_masses_SoA.template at<2>(interaction_partner_flat_index);
-                        m2m_vector m_partner[20];
-                        Vc::where(mask, m_partner[0]) =
-                            local_expansions_SoA.template at<0>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[1]) =
-                            local_expansions_SoA.template at<1>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[2]) =
-                            local_expansions_SoA.template at<2>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[3]) =
-                            local_expansions_SoA.template at<3>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[4]) =
-                            local_expansions_SoA.template at<4>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[5]) =
-                            local_expansions_SoA.template at<5>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[6]) =
-                            local_expansions_SoA.template at<6>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[7]) =
-                            local_expansions_SoA.template at<7>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[8]) =
-                            local_expansions_SoA.template at<8>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[9]) =
-                            local_expansions_SoA.template at<9>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[10]) =
-                            local_expansions_SoA.template at<10>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[11]) =
-                            local_expansions_SoA.template at<11>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[12]) =
-                            local_expansions_SoA.template at<12>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[13]) =
-                            local_expansions_SoA.template at<13>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[14]) =
-                            local_expansions_SoA.template at<14>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[15]) =
-                            local_expansions_SoA.template at<15>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[16]) =
-                            local_expansions_SoA.template at<16>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[17]) =
-                            local_expansions_SoA.template at<17>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[18]) =
-                            local_expansions_SoA.template at<18>(interaction_partner_flat_index);
-                        Vc::where(mask, m_partner[19]) =
-                            local_expansions_SoA.template at<19>(interaction_partner_flat_index);
+                        Y[0] = center_of_masses_SoA(0, interaction_partner_flat_index);
+                        Y[1] = center_of_masses_SoA(1, interaction_partner_flat_index);
+                        Y[2] = center_of_masses_SoA(2, interaction_partner_flat_index);
+                        m2m_vector m_partner[SourceComponents];
+                        for (std::size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA(c, interaction_partner_flat_index);
 
                         // run templated interaction method instanced with Vc type
                         compute_kernel_p2m_non_rho(X, Y, m_partner, tmpstore,
@@ -675,15 +591,10 @@ namespace fmm {
                 potential_expansions_SoA.template pointer<3>(cell_flat_index_unpadded));
         }
 
-        template <size_t buffer_size>
         void p2m_kernel::apply_stencil_neighbor(const multiindex<>& neighbor_size,
             const multiindex<>& neighbor_start_index, const multiindex<>& neighbor_end_index,
-            const struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                local_expansions_SoA,
-            const struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&
-                center_of_masses_SoA,
+            const multipole_field& local_expansions_SoA,
+            const fmm_field<3>& center_of_masses_SoA,
             const fmm_field<3>& centers,
             p2m_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const std::vector<bool>& stencil_masks,
@@ -709,6 +620,10 @@ namespace fmm {
             int endz = INX;
             if (dir[2] == -1)
               endz = (STENCIL_MAX + 1);
+            const auto rho = local_expansions_SoA.components() == 16
+                ? &neighbor_interaction_rho<16> : &neighbor_interaction_rho<20>;
+            const auto non_rho = local_expansions_SoA.components() == 16
+                ? &neighbor_interaction_non_rho<16> : &neighbor_interaction_non_rho<20>;
             // Iterate over required cells and call kernel
             for (size_t i0 = startx; i0 < endx; i0++) {
                 for (size_t i1 = starty; i1 < endy; i1++) {
@@ -729,14 +644,14 @@ namespace fmm {
                         cell_index_coarse.transform_coarse();
 
                         if (type == RHO) {
-                            neighbor_interaction_rho<buffer_size>(neighbor_size,
+                            rho(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
                                 center_of_masses_SoA, centers,
                                 potential_expansions_SoA, angular_corrections_SoA, cell_index,
                                 cell_flat_index, cell_index_coarse, cell_index_unpadded,
                                 cell_flat_index_unpadded, stencil_masks, dir, theta);
                         } else {
-                            neighbor_interaction_non_rho<buffer_size>(neighbor_size,
+                            non_rho(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
                                 center_of_masses_SoA, centers,
                                 potential_expansions_SoA, cell_index, cell_flat_index,
@@ -747,34 +662,6 @@ namespace fmm {
                 }
             }
         }
-        // Required template instances (as template declaration is in the header)
-        template void p2m_kernel::apply_stencil_neighbor<((INX == STENCIL_MAX)? INX+1 : INX) * ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX>(
-            const multiindex<>&, const multiindex<>&, const multiindex<>&,
-            const struct_of_array_data<expansion, real, 20, ((INX == STENCIL_MAX)? INX+1 : INX) * ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, ((INX == STENCIL_MAX)? INX+1 : INX) * ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const fmm_field<3>&,
-            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
-            gsolve_type, const geo::direction&);
-        template void p2m_kernel::apply_stencil_neighbor<((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX * STENCIL_MAX>(
-            const multiindex<>&, const multiindex<>&, const multiindex<>&,
-            const struct_of_array_data<expansion, real, 20, ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, ((INX == STENCIL_MAX)? INX+1 : INX) * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const fmm_field<3>&,
-            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
-            gsolve_type, const geo::direction&);
-        template void p2m_kernel::apply_stencil_neighbor<STENCIL_MAX * STENCIL_MAX * STENCIL_MAX>(
-            const multiindex<>&, const multiindex<>&, const multiindex<>&,
-            const struct_of_array_data<expansion, real, 20, STENCIL_MAX * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const struct_of_array_data<space_vector, real, 3, STENCIL_MAX * STENCIL_MAX * STENCIL_MAX, SOA_PADDING,
-                std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>&,
-            const fmm_field<3>&,
-            p2m_result_buffer_t&, cpu_angular_result_t&, const std::vector<bool>&,
-            gsolve_type, const geo::direction&);
     }    // namespace monopole_interactions
 }    // namespace fmm
 }    // namespace octotiger

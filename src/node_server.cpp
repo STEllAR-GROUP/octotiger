@@ -599,7 +599,8 @@ integer octant_offset(const geo::octant& ci) {
 template <integer SrcWidth, integer DstWidth, std::size_t Components>
 void copy_octant(const fmm_field<Components>& src, integer src_offset,
 		fmm_field<Components>& dst, integer dst_offset) {
-	for (std::size_t c = 0; c < Components; ++c) {
+	assert(src.components() == dst.components());
+	for (std::size_t c = 0; c < src.components(); ++c) {
 		const real* from = src.component(c) + src_offset;
 		real* to = dst.component(c) + dst_offset;
 		for (integer x = 0; x < INX / 2; ++x) {
@@ -635,7 +636,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 
 	if (is_refined) {
-		m_out.first.resize(INX * INX * INX);
+		m_out.first.resize(INX * INX * INX, opts().gravity_stf ? 16 : 20);
 		if (type == RHO) {
 			m_out.second.resize(INX * INX * INX);
 		}

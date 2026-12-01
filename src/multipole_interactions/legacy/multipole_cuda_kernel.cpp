@@ -36,6 +36,7 @@ namespace fmm {
         __device__ const size_t component_length = ENTRIES + SOA_PADDING;
         __device__ const size_t component_length_unpadded = INNER_CELLS + SOA_PADDING;
 
+        template <size_t SourceComponents>
 #if defined(OCTOTIGER_HAVE_HIP)
         __global__ void cuda_multipole_interactions_kernel_rho(
 #else
@@ -63,9 +64,9 @@ namespace fmm {
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
             // Load multipoles for this cell
-            double m_cell[20];
+            double m_cell[SourceComponents];
 #pragma unroll
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < SourceComponents; i++)
                 m_cell[i] = multipoles[i * component_length + cell_flat_index];
             double X[NDIM];
             X[0] = center_of_masses[cell_flat_index];
@@ -83,7 +84,7 @@ namespace fmm {
                 tmp_corrections[i] = 0.0;
             // Required for mask
             const double theta_rec_squared = sqr(1.0 / theta);
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
 
             // calculate interactions between this cell and each stencil element
@@ -120,7 +121,7 @@ namespace fmm {
                 mask = mask * mask_phase_one;    // do not load multipoles outside the inner stencil
                 m_partner[0] += multipoles[partner_flat_index] * mask;
 #pragma unroll
-                for (size_t i = 1; i < 20; ++i)
+                for (size_t i = 1; i < SourceComponents; ++i)
                     m_partner[i] = multipoles[i * component_length + partner_flat_index] * mask;
 
                 // Do the actual calculations
@@ -161,20 +162,23 @@ namespace fmm {
                 tmp_corrections;
         }
 #if defined(OCTOTIGER_HAVE_HIP)
+        template <size_t SourceComponents>
         void hip_multipole_interactions_kernel_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* monopoles, const double* center_of_masses,
             const double* multipoles, double* potential_expansions, double* angular_corrections,
             const double theta, const bool computing_second_half, hipStream_t const& stream) {
-            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_rho, grid_spec, threads_per_block,
+            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_rho<SourceComponents>, grid_spec, threads_per_block,
                 0, stream, monopoles, center_of_masses, multipoles, potential_expansions,
                 angular_corrections, theta, computing_second_half);
         }
         void hip_multipole_interactions_kernel_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, const double* monopoles,
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, const double* monopoles,
             const double* center_of_masses, const double* multipoles, double* potential_expansions,
             double* angular_corrections, const double theta, const bool computing_second_half) {
-            hpx::apply(executor.interface, hip_multipole_interactions_kernel_rho_ggl_wrapper, grid_spec,
+            auto launch = compact ? &hip_multipole_interactions_kernel_rho_ggl_wrapper<16>
+                                  : &hip_multipole_interactions_kernel_rho_ggl_wrapper<20>;
+            hpx::apply(executor.interface, launch, grid_spec,
                 threads_per_block, monopoles, center_of_masses, multipoles, potential_expansions,
                 angular_corrections, theta, computing_second_half);
         }
@@ -196,10 +200,10 @@ namespace fmm {
 #else
         void launch_multipole_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void* args[]) {
-            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_rho)>;
-            hpx::apply(executor.interface, launch_function,
-                cuda_multipole_interactions_kernel_rho, grid_spec, threads_per_block, args, 0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_multipole_interactions_kernel_rho<16> : cuda_multipole_interactions_kernel_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
         void launch_sum_multipole_angular_corrections_results_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -211,6 +215,7 @@ namespace fmm {
         }
 #endif
 
+        template <size_t SourceComponents>
 #if defined(OCTOTIGER_HAVE_HIP)
         __global__ void cuda_multipole_interactions_kernel_root_rho(
 #else
@@ -225,9 +230,9 @@ namespace fmm {
                 octotiger::fmm::to_inner_flat_index_not_padded(cell_index_unpadded);
 
             // Load multipoles for this cell
-            double m_cell[20];
+            double m_cell[SourceComponents];
 #pragma unroll
-            for (int i = 0; i < 20; i++)
+            for (int i = 0; i < SourceComponents; i++)
                 m_cell[i] = multipoles[i * INNER_CELLS + cell_flat_index_unpadded];
             double X[NDIM];
             X[0] = center_of_masses[cell_flat_index_unpadded];
@@ -244,7 +249,7 @@ namespace fmm {
             for (size_t i = 0; i < 3; ++i)
                 tmp_corrections[i] = 0.0;
 
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
 
             const int block_id = blockIdx.y;
@@ -274,7 +279,7 @@ namespace fmm {
                     Y[1] = center_of_masses[1 * INNER_CELLS + partner_flat_index];
                     Y[2] = center_of_masses[2 * INNER_CELLS + partner_flat_index];
 #pragma unroll
-                    for (size_t i = 0; i < 20; ++i)
+                    for (size_t i = 0; i < SourceComponents; ++i)
                         m_partner[i] = multipoles[i * INNER_CELLS + partner_flat_index];
 
                     // Do the actual calculations
@@ -299,31 +304,35 @@ namespace fmm {
                 cell_flat_index_unpadded] = tmp_corrections[2];
         }
 #if defined(OCTOTIGER_HAVE_HIP)
+        template <size_t SourceComponents>
         void hip_multipole_interactions_kernel_root_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* center_of_masses, const double* multipoles,
             double* potential_expansions, double* angular_corrections, hipStream_t const& stream) {
-            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_root_rho, grid_spec,
+            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_root_rho<SourceComponents>, grid_spec,
                 threads_per_block, 0, stream, center_of_masses, multipoles, potential_expansions,
                 angular_corrections);
         }
         void hip_multipole_interactions_kernel_root_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, const double* center_of_masses,
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, const double* center_of_masses,
             const double* multipoles, double* potential_expansions, double* angular_corrections) {
-            hpx::apply(executor.interface, hip_multipole_interactions_kernel_root_rho_ggl_wrapper, grid_spec,
+            auto launch = compact ? &hip_multipole_interactions_kernel_root_rho_ggl_wrapper<16>
+                                  : &hip_multipole_interactions_kernel_root_rho_ggl_wrapper<20>;
+            hpx::apply(executor.interface, launch, grid_spec,
                 threads_per_block, center_of_masses, multipoles, potential_expansions,
                 angular_corrections);
         }
 #else
         void launch_multipole_root_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void* args[]) {
-            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_root_rho)>;
-            hpx::apply(executor.interface, launch_function,
-                cuda_multipole_interactions_kernel_root_rho, grid_spec, threads_per_block, args, 0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_multipole_interactions_kernel_root_rho<16> : cuda_multipole_interactions_kernel_root_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_root_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
 #endif
 
+        template <size_t SourceComponents>
 #if defined(OCTOTIGER_HAVE_HIP)
         __global__ void cuda_multipole_interactions_kernel_non_rho(
 #else
@@ -361,7 +370,7 @@ namespace fmm {
                 tmpstore[i] = 0.0;
             // Required for mask
             const double theta_rec_squared = sqr(1.0 / theta);
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
 
             // calculate interactions between this cell and each stencil element
@@ -398,7 +407,7 @@ namespace fmm {
                 mask = mask * mask_phase_one;    // do not load multipoles outside the inner stencil
                 m_partner[0] += multipoles[partner_flat_index] * mask;
 #pragma unroll
-                for (size_t i = 1; i < 20; ++i)
+                for (size_t i = 1; i < SourceComponents; ++i)
                     m_partner[i] = multipoles[i * component_length + partner_flat_index] * mask;
 
                 // Do the actual calculations
@@ -432,20 +441,23 @@ namespace fmm {
                 tmpstore;
         }
 #if defined(OCTOTIGER_HAVE_HIP)
+        template <size_t SourceComponents>
         void hip_multipole_interactions_kernel_non_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* monopoles, const double* center_of_masses,
             const double* multipoles, double* potential_expansions, const double theta,
             const bool computing_second_half, hipStream_t const& stream) {
-            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_non_rho, grid_spec,
+            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_non_rho<SourceComponents>, grid_spec,
                 threads_per_block, 0, stream, monopoles, center_of_masses, multipoles,
                 potential_expansions, theta, computing_second_half);
         }
         void hip_multipole_interactions_kernel_non_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, const double* monopoles,
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, const double* monopoles,
             const double* center_of_masses, const double* multipoles, double* potential_expansions,
             const double theta, const bool computing_second_half) {
-            hpx::apply(executor.interface, hip_multipole_interactions_kernel_non_rho_ggl_wrapper, grid_spec,
+            auto launch = compact ? &hip_multipole_interactions_kernel_non_rho_ggl_wrapper<16>
+                                  : &hip_multipole_interactions_kernel_non_rho_ggl_wrapper<20>;
+            hpx::apply(executor.interface, launch, grid_spec,
                 threads_per_block, monopoles, center_of_masses, multipoles, potential_expansions,
                 theta, computing_second_half);
         }
@@ -467,10 +479,10 @@ namespace fmm {
 #else
         void launch_multipole_non_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void* args[]) {
-            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_non_rho)>;
-            hpx::apply(executor.interface, launch_function,
-                cuda_multipole_interactions_kernel_non_rho, grid_spec, threads_per_block, args, 0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_multipole_interactions_kernel_non_rho<16> : cuda_multipole_interactions_kernel_non_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_non_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
         void launch_sum_multipole_potential_expansions_results_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -483,6 +495,7 @@ namespace fmm {
         }
 #endif
 
+        template <size_t SourceComponents>
 #if defined(OCTOTIGER_HAVE_HIP)
         __global__ void
 #else
@@ -507,7 +520,7 @@ namespace fmm {
             for (size_t i = 0; i < 20; ++i)
                 tmpstore[i] = 0.0;
             // Required for mask
-            double m_partner[20];
+            double m_partner[SourceComponents];
             double Y[NDIM];
 
             const int block_id = blockIdx.y;
@@ -538,7 +551,7 @@ namespace fmm {
                     Y[2] = center_of_masses[2 * INNER_CELLS + partner_flat_index];
 
 #pragma unroll
-                    for (size_t i = 0; i < 20; ++i)
+                    for (size_t i = 0; i < SourceComponents; ++i)
                         m_partner[i] = multipoles[i * INNER_CELLS + partner_flat_index] * mask;
 
                     // Do the actual calculations
@@ -556,28 +569,29 @@ namespace fmm {
                     i * component_length_unpadded + cell_flat_index_unpadded] = tmpstore[i];
         }
 #if defined(OCTOTIGER_HAVE_HIP)
+        template <size_t SourceComponents>
         void hip_multipole_interactions_kernel_root_non_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* center_of_masses, const double* multipoles,
             double* potential_expansions, hipStream_t const& stream) {
-            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_root_non_rho, grid_spec,
+            hipLaunchKernelGGL(cuda_multipole_interactions_kernel_root_non_rho<SourceComponents>, grid_spec,
                 threads_per_block, 0, stream, center_of_masses, multipoles, potential_expansions);
         }
         void hip_multipole_interactions_kernel_root_non_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, const double* center_of_masses,
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, const double* center_of_masses,
             const double* multipoles, double* potential_expansions) {
-            hpx::apply(executor.interface, hip_multipole_interactions_kernel_root_non_rho_ggl_wrapper, grid_spec,
+            auto launch = compact ? &hip_multipole_interactions_kernel_root_non_rho_ggl_wrapper<16>
+                                  : &hip_multipole_interactions_kernel_root_non_rho_ggl_wrapper<20>;
+            hpx::apply(executor.interface, launch, grid_spec,
                 threads_per_block, center_of_masses, multipoles, potential_expansions);
         }
 #else
         void launch_multipole_root_non_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void* args[]) {
-            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_root_non_rho)>;
-            hpx::apply(executor.interface, 
-                launch_function,
-                cuda_multipole_interactions_kernel_root_non_rho, grid_spec, threads_per_block, args,
-                0);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]) {
+            auto kernel = compact ? cuda_multipole_interactions_kernel_root_non_rho<16> : cuda_multipole_interactions_kernel_root_non_rho<20>;
+            auto launch_function = cudaLaunchKernel<decltype(cuda_multipole_interactions_kernel_root_non_rho<20>)>;
+            hpx::apply(executor.interface, launch_function, kernel, grid_spec, threads_per_block, args, 0);
         }
 #endif
 

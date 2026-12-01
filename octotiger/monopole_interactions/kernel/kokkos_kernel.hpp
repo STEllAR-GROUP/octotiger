@@ -5,6 +5,7 @@
 //
 
 #include "octotiger/common_kernel/fmm_results.hpp"
+#include "octotiger/common_kernel/multipole_input.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/monopole_interactions/kernel/monopole_kernel_templates.hpp"
@@ -515,8 +516,8 @@ namespace fmm {
         }
         // --------------------------------------- P2M Kernel implementations
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t,
+            typename kokkos_backend_t, typename kokkos_buffer_t, typename kokkos_mask_t>
         void p2m_kernel_impl_non_rho(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& expansions_neighbors_soa,
             const kokkos_buffer_t& center_of_mass_neighbor_soa,
@@ -585,7 +586,7 @@ namespace fmm {
                     }
 
                     // Arrays to store input for current interaction partner
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -688,7 +689,7 @@ namespace fmm {
                                 Y[2] = simd_t(
                                     center_of_mass_neighbor_soa[2 * component_length_neighbor +
                                         interaction_partner_flat_index]);
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = simd_t(
                                         expansions_neighbors_soa[i * component_length_neighbor +
                                             interaction_partner_flat_index]);
@@ -713,8 +714,8 @@ namespace fmm {
                 });
         }
 
-        template <typename simd_t, typename simd_mask_t, typename kokkos_backend_t,
-            typename kokkos_buffer_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t,
+            typename kokkos_backend_t, typename kokkos_buffer_t, typename kokkos_mask_t>
         void p2m_kernel_impl_rho(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& expansions_neighbors_soa,
             const kokkos_buffer_t& center_of_mass_neighbor_soa,
@@ -812,7 +813,7 @@ namespace fmm {
                         SIMD_NAMESPACE::element_aligned_tag{});
 
                     // Arrays to store input for current interaction partner
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -915,7 +916,7 @@ namespace fmm {
                                 Y[2] = simd_t(
                                     center_of_mass_neighbor_soa[2 * component_length_neighbor +
                                         interaction_partner_flat_index]);
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = simd_t(
                                         expansions_neighbors_soa[i * component_length_neighbor +
                                             interaction_partner_flat_index]);
@@ -1137,7 +1138,8 @@ namespace fmm {
                     if (dir[2] == -1)
                         cells_end.z = (STENCIL_MAX + 1);
 
-                    device_local_expansions_neighbors.emplace_back(gpu_id, (size + SOA_PADDING) * 20);
+                    device_local_expansions_neighbors.emplace_back(
+                        gpu_id, local_expansions[counter_kernel].extent(0));
                     Kokkos::deep_copy(exec.instance(),
                         device_local_expansions_neighbors[counter_kernel],
                         local_expansions[counter_kernel]);
@@ -1146,23 +1148,26 @@ namespace fmm {
                         device_center_of_masses_neighbors[counter_kernel],
                         center_of_masses[counter_kernel]);
 
-                    if (type == RHO) {
-                        p2m_kernel_impl_rho<device_simd_t, device_simd_mask_t>(exec,
-                            device_local_expansions_neighbors[counter_kernel],
-                            device_center_of_masses_neighbors[counter_kernel],
-                            device_center_of_masses_inner_cells, device_results, device_corrections,
-                            neighbor_size, start_index, end_index, dir_index, theta, cells_start,
-                            cells_end, device_masks, reset_ang_corrs);
-                        // only reset angular correction result buffer for the first run
-                        reset_ang_corrs = false;
-                    } else {
-                        p2m_kernel_impl_non_rho<device_simd_t, device_simd_mask_t>(exec,
-                            device_local_expansions_neighbors[counter_kernel],
-                            device_center_of_masses_neighbors[counter_kernel],
-                            device_center_of_masses_inner_cells, device_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
-                            device_masks);
-                    }
+                    with_multipole_layout(neighbor.data.M->components(), [&](auto components) {
+                        constexpr size_t source_components = decltype(components)::value;
+                        if (type == RHO) {
+                            p2m_kernel_impl_rho<source_components, device_simd_t, device_simd_mask_t>(exec,
+                                device_local_expansions_neighbors[counter_kernel],
+                                device_center_of_masses_neighbors[counter_kernel],
+                                device_center_of_masses_inner_cells, device_results, device_corrections,
+                                neighbor_size, start_index, end_index, dir_index, theta, cells_start,
+                                cells_end, device_masks, reset_ang_corrs);
+                            // only reset angular correction result buffer for the first run
+                            reset_ang_corrs = false;
+                        } else {
+                            p2m_kernel_impl_non_rho<source_components, device_simd_t, device_simd_mask_t>(exec,
+                                device_local_expansions_neighbors[counter_kernel],
+                                device_center_of_masses_neighbors[counter_kernel],
+                                device_center_of_masses_inner_cells, device_results, neighbor_size,
+                                start_index, end_index, dir_index, theta, cells_start, cells_end,
+                                device_masks);
+                        }
+                    });
                     counter_kernel++;
                 }
             }
@@ -1249,34 +1254,37 @@ namespace fmm {
                     if (dir[2] == -1)
                         cells_end.z = (STENCIL_MAX + 1);
 
-                    if (type == RHO) {
+                    with_multipole_layout(neighbor.data.M->components(), [&](auto components) {
+                        constexpr size_t source_components = decltype(components)::value;
+                        if (type == RHO) {
 #ifdef HPX_HAVE_APEX
-                        auto kernel_timer_p2m = apex::start("kernel p2m-rho kokkos");
+                            auto kernel_timer_p2m = apex::start("kernel p2m-rho kokkos");
 #endif
-                        p2m_kernel_impl_rho<host_simd_t, host_simd_mask_t>(exec,
-                            local_expansions[counter_kernel], center_of_masses[counter_kernel],
-                            center_of_masses_inner_cells, results, ang_corr_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
-                            host_masks, reset_ang_corrs);
-                        // only reset angular correction result buffer for the first run
-                        reset_ang_corrs = false;
-                        sync_kokkos_host_kernel(exec);
+                            p2m_kernel_impl_rho<source_components, host_simd_t, host_simd_mask_t>(exec,
+                                local_expansions[counter_kernel], center_of_masses[counter_kernel],
+                                center_of_masses_inner_cells, results, ang_corr_results, neighbor_size,
+                                start_index, end_index, dir_index, theta, cells_start, cells_end,
+                                host_masks, reset_ang_corrs);
+                            // only reset angular correction result buffer for the first run
+                            reset_ang_corrs = false;
+                            sync_kokkos_host_kernel(exec);
 #ifdef HPX_HAVE_APEX
-                        apex::stop(kernel_timer_p2m);
+                            apex::stop(kernel_timer_p2m);
 #endif
-                    } else {
+                        } else {
 #ifdef HPX_HAVE_APEX
-                        auto kernel_timer_p2m = apex::start("kernel p2m-non-rho kokkos");
+                            auto kernel_timer_p2m = apex::start("kernel p2m-non-rho kokkos");
 #endif
-                        p2m_kernel_impl_non_rho<host_simd_t, host_simd_mask_t>(exec,
-                            local_expansions[counter_kernel], center_of_masses[counter_kernel],
-                            center_of_masses_inner_cells, results, neighbor_size, start_index,
-                            end_index, dir_index, theta, cells_start, cells_end, host_masks);
-                        sync_kokkos_host_kernel(exec);
+                            p2m_kernel_impl_non_rho<source_components, host_simd_t, host_simd_mask_t>(exec,
+                                local_expansions[counter_kernel], center_of_masses[counter_kernel],
+                                center_of_masses_inner_cells, results, neighbor_size, start_index,
+                                end_index, dir_index, theta, cells_start, cells_end, host_masks);
+                            sync_kokkos_host_kernel(exec);
 #ifdef HPX_HAVE_APEX
-                        apex::stop(kernel_timer_p2m);
+                            apex::stop(kernel_timer_p2m);
 #endif
-                    }
+                        }
+                    });
                     counter_kernel++;
                 }
             }
@@ -1322,7 +1330,7 @@ namespace fmm {
                             else
                                 size *= STENCIL_MAX;
                         }
-                        host_local_expansions.emplace_back((size + SOA_PADDING) * 20);
+                        host_local_expansions.emplace_back((size + SOA_PADDING) * neighbor.data.M->components());
                         host_center_of_masses.emplace_back((size + SOA_PADDING) * 3);
                         monopole_interactions::update_neighbor_input(dir, neighbor,
                             host_local_expansions[number_kernels],

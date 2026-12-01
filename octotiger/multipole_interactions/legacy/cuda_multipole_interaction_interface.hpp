@@ -25,7 +25,7 @@ namespace fmm {
             cuda_multipole_interaction_interface();
             /// Computes the interactions and updates the grid expansion and correction planes.
             void compute_multipole_interactions(std::vector<real>& monopoles,
-                const fmm_field<20>& M_ptr,
+                const multipole_field& M_ptr,
                 const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
                 std::array<bool, geo::direction::count()>& is_direction_empty,

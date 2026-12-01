@@ -55,10 +55,15 @@ namespace fmm {
         }
 
         void p2m_interaction_interface::compute_p2m_interactions(std::vector<real>& monopoles,
-            fmm_field<20>& M_ptr,
+            multipole_field& M_ptr,
             std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
             std::array<bool, geo::direction::count()>& is_direction_empty) {
+            if (opts().gravity_stf) {
+                octotiger::fmm::monopole_interactions::compute_p2m_interactions_neighbors_only(
+                    monopoles, com_ptr, neighbors, type, is_direction_empty, grid_ptr);
+                return;
+            }
             cpu_expansion_buffer_t local_expansions_staging_area;
             cpu_space_vector_buffer_t center_of_masses_staging_area;
 
@@ -107,99 +112,23 @@ namespace fmm {
             for (const geo::direction& dir : geo::direction::full_set()) {
                 neighbor_gravity_type& neighbor = neighbors[dir];
                 if (!neighbor.is_monopole && neighbor.data.M) {
-                    // SoA datastructure only supports constexpr size
-                    int size = 1;
-                    for (int i = 0; i < 3; i++) {
-                        if (dir[i] == 0)
-                            size *= INX;
-                        else
-                            size *= STENCIL_MAX;
-                    }
-                    assert(size == INX * INX * STENCIL_MAX ||
-                        size == INX * STENCIL_MAX * STENCIL_MAX ||
-                        size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX);
-                    multiindex<> start_index = get_padding_start_indices(dir);
-                    multiindex<> end_index = get_padding_end_indices(dir);
-                    multiindex<> neighbor_size = get_padding_real_size(dir);
-                    if (size == INX * INX * STENCIL_MAX) {
-                        constexpr size_t buffer_size = INX * INX * STENCIL_MAX;
-                        struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            local_expansions_staging_area;
-                        struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            center_of_masses_staging_area;
-
-                        update_neighbor_input(dir, neighbor,
-                            local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
-                            buffer_size + SOA_PADDING);
-
+                    const auto start = get_padding_start_indices(dir);
+                    const auto end = get_padding_end_indices(dir);
+                    const auto shape = get_padding_real_size(dir);
+                    const size_t cells = shape.x * shape.y * shape.z;
+                    multipole_field moments;
+                    moments.resize(cells, neighbor.data.M->components());
+                    fmm_field<3> positions(cells);
+                    stage_p2m_neighbor(dir, neighbor, *grid_ptr, moments.data(), positions.data(),
+                        cells, shape.z, shape.y * shape.z);
 #ifdef HPX_HAVE_APEX
-                        auto p2m_timer = apex::start(kernel_name);
+                    auto p2m_timer = apex::start(kernel_name);
 #endif
-                        kernel.apply_stencil_neighbor<INX * INX * STENCIL_MAX>(neighbor_size,
-                            start_index, end_index, local_expansions_staging_area,
-                            center_of_masses_staging_area,
-                            centers, potential_expansions_SoA,
-                            angular_corrections_SoA, p2m_stencil_masks(), type, dir);
+                    kernel.apply_stencil_neighbor(shape, start, end, moments, positions, centers,
+                        potential_expansions_SoA, angular_corrections_SoA, p2m_stencil_masks(), type, dir);
 #ifdef HPX_HAVE_APEX
-                        apex::stop(p2m_timer);
+                    apex::stop(p2m_timer);
 #endif
-                    } else if (size == INX * STENCIL_MAX * STENCIL_MAX) {
-                        constexpr size_t buffer_size = INX * STENCIL_MAX * STENCIL_MAX;
-                        struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            local_expansions_staging_area;
-                        struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            center_of_masses_staging_area;
-
-                        update_neighbor_input(dir, neighbor,
-                            local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
-                            buffer_size + SOA_PADDING);
-
-#ifdef HPX_HAVE_APEX
-                        auto p2m_timer = apex::start(kernel_name);
-#endif
-                        kernel.apply_stencil_neighbor<INX * STENCIL_MAX * STENCIL_MAX>(
-                            neighbor_size, start_index, end_index, local_expansions_staging_area,
-                            center_of_masses_staging_area,
-                            centers, potential_expansions_SoA,
-                            angular_corrections_SoA, p2m_stencil_masks(), type, dir);
-#ifdef HPX_HAVE_APEX
-                        apex::stop(p2m_timer);
-#endif
-                    } else if (size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX) {
-                        constexpr size_t buffer_size = STENCIL_MAX * STENCIL_MAX * STENCIL_MAX;
-                        struct_of_array_data<expansion, real, 20, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            local_expansions_staging_area;
-                        struct_of_array_data<space_vector, real, 3, buffer_size, SOA_PADDING,
-                            std::vector<real,
-                                recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
-                            center_of_masses_staging_area;
-
-                        update_neighbor_input(dir, neighbor,
-                            local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
-                            buffer_size + SOA_PADDING);
-
-#ifdef HPX_HAVE_APEX
-                        auto p2m_timer = apex::start(kernel_name);
-#endif
-                        kernel.apply_stencil_neighbor<STENCIL_MAX * STENCIL_MAX * STENCIL_MAX>(
-                            neighbor_size, start_index, end_index, local_expansions_staging_area,
-                            center_of_masses_staging_area,
-                            centers, potential_expansions_SoA,
-                            angular_corrections_SoA, p2m_stencil_masks(), type, dir);
-#ifdef HPX_HAVE_APEX
-                        apex::stop(p2m_timer);
-#endif
-                    }
                 }
             }
             store_fmm_results<true, 4>(grid_ptr->get_L(), potential_expansions_SoA.get_pod(),

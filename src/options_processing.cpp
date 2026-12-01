@@ -124,6 +124,7 @@ bool options::process_options(int argc, char *argv[]) {
 		("periodic", po::value<bool>(&(opts().periodic))->default_value(false), "periodic hydro boundary conditions") //
 		("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")				  //
 		("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Angular momentum correction switch for hydro") //
+		("gravity_stf", po::value<bool>(&(opts().gravity_stf))->default_value(false), "Store five quadrupole and seven octupole components in symmetric trace-free form")
 		("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")																	  //
 		("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")			  //
 		("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")			  //
@@ -295,6 +296,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(config_file);
 		SHOW(core_refine);
 		SHOW(correct_am_grav);
+		SHOW(gravity_stf);
 		SHOW(correct_am_hydro);
 		SHOW(data_dir);
 		SHOW(disable_analytic);

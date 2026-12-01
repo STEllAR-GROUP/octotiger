@@ -15,12 +15,17 @@
 #include "octotiger/real.hpp"
 #include "octotiger/simd_legacy.hpp"
 #include "octotiger/space_vector.hpp"
+#include "octotiger/stf_multipole.hpp"
+#include "octotiger/multipole_interactions/kernel/compute_kernel_templates.hpp"
 #include "octotiger/taylor.hpp"
 
 #include <hpx/include/parallel_for_loop.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -249,7 +254,7 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 					mtot += mass;
 					for (integer m = 0; m != NDIM; ++m) {
 						if (!is_leaf) {
-							quad_moment[n][m] += M(multipole::index(n, m), iii1);
+							quad_moment[n][m] += multipole_component(M, multipole::index(n, m), iii1);
 						}
 						quad_moment[n][m] += mass * com0(n, iii1) * com0(m, iii1);
 					}
@@ -261,6 +266,18 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 		this_com[j] /= mtot;
 	}
 
+	if (!is_leaf && M.components() == stf::component_count) {
+		// Removing an isotropic trace preserves the principal axis. Shift the
+		// matrix back to positive definite for the magnitude-based iteration.
+		real bound = 0.0;
+		for (integer i = 0; i != NDIM; ++i) {
+			real row_sum = 0.0;
+			for (integer j = 0; j != NDIM; ++j) row_sum += std::abs(quad_moment[i][j]);
+			bound = std::max(bound, row_sum);
+		}
+		const real shift = bound == 0.0 ? 1.0 : 2.0 * bound;
+		for (integer i = 0; i != NDIM; ++i) quad_moment[i][i] += shift;
+	}
 	find_eigenvectors(quad_moment, eigen, lambda);
 	integer index;
 	if (lambda[0] > lambda[1] && lambda[0] > lambda[2]) {
@@ -321,6 +338,128 @@ void grid::solve_gravity(gsolve_type type) {
 //     4, 5, 6, 7, 8, 9
 // };
 
+namespace {
+struct stf_interaction_cell {
+	simd_vector position[NDIM];
+	simd_vector moment[stf::component_count];
+};
+
+// Repeat the last real pair in unused SIMD lanes so every lane has valid
+// positions and a nonzero target mass when computing the correction.
+template<class GetIndex>
+std::array<integer, simd_len> interaction_indices(integer count, GetIndex index) {
+	std::array<integer, simd_len> cells;
+	for (integer lane = 0; lane < simd_len; ++lane)
+		cells[lane] = index(std::min(lane, count - 1));
+	return cells;
+}
+
+void gather_stf_cell(stf_interaction_cell& cell, const std::array<integer, simd_len>& indices,
+		const fmm_field<3>& centers, const multipole_field* moments, bool source) {
+	for (integer d = 0; d < NDIM; ++d)
+		for (integer lane = 0; lane < simd_len; ++lane)
+			cell.position[d][lane] = centers(d, indices[lane]);
+	if (!moments) return;
+	for (integer lane = 0; lane < simd_len; ++lane)
+		cell.moment[0][lane] = (*moments)(0, indices[lane]);
+	// A target-only cell contributes just its mass and seven octupole entries.
+	for (std::size_t c = source ? 1 : 9; c < stf::component_count; ++c)
+		for (integer lane = 0; lane < simd_len; ++lane)
+			cell.moment[c][lane] = (*moments)(c, indices[lane]);
+}
+
+template<int Components>
+struct stf_interaction_result {
+	simd_vector local[Components]{};
+	simd_vector correction[NDIM]{};
+
+	void evaluate(const stf_interaction_cell& target, const stf_interaction_cell& source, gsolve_type type) {
+		using octotiger::fmm::multipole_interactions::compute_stf_interaction;
+		const auto denominator = [](const simd_vector& r2, const simd_vector& floor) {
+			auto value = Vc::max(r2, floor);
+			// Match the reference basis, which excludes coincident centers.
+			Vc::where(r2 == simd_vector(ZERO), value) = std::numeric_limits<real_type>::infinity();
+			return value;
+		};
+		if (type == RHO) {
+			compute_stf_interaction<true>(target.position, source.position, source.moment,
+				local, denominator, correction, target.moment);
+		} else {
+			compute_stf_interaction<false>(target.position, source.position, source.moment,
+				local, denominator);
+		}
+	}
+
+	void add_to(fmm_field<20>& L, fmm_field<3>& L_c, const std::array<integer, simd_len>& indices,
+			integer count, gsolve_type type) const {
+		for (int c = 0; c < Components; ++c)
+			for (integer lane = 0; lane < count; ++lane)
+				L(c, indices[lane]) += local[c][lane];
+		if (type == RHO)
+			for (integer d = 0; d < NDIM; ++d)
+				for (integer lane = 0; lane < count; ++lane)
+					L_c(d, indices[lane]) += correction[d][lane];
+	}
+};
+}
+
+void grid::compute_stf_interactions(gsolve_type type, const std::vector<interaction_type>& list) {
+	hpx::experimental::for_loop_strided(for_loop_policy, 0, list.size(), simd_len, [&](std::size_t offset) {
+		const auto count = std::min<integer>(simd_len, list.size() - offset);
+		const auto a = interaction_indices(count, [&](integer i) { return list[offset + i].first; });
+		const auto b = interaction_indices(count, [&](integer i) { return list[offset + i].second; });
+		stf_interaction_cell first, second;
+		gather_stf_cell(first, a, *com_ptr[0], M_ptr.get(), true);
+		gather_stf_cell(second, b, *com_ptr[0], M_ptr.get(), true);
+		stf_interaction_result<20> ab, ba;
+		ab.evaluate(first, second, type);
+		ba.evaluate(second, first, type);
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+		std::lock_guard<hpx::spinlock> lock(*L_mtx);
+#endif
+		ab.add_to(L, L_c, a, count, type);
+		ba.add_to(L, L_c, b, count, type);
+	});
+}
+
+void grid::compute_stf_boundary_interactions(gsolve_type type, const geo::direction& dir,
+		bool monopole, const gravity_boundary_type& data) {
+	const auto& list = is_leaf || monopole ? ilist_d_bnd[dir] : ilist_n_bnd[dir];
+	const integer origin = hindex(H_BW, H_BW, H_BW);
+	hpx::experimental::for_loop(for_loop_policy, 0, list.size(), [&](std::size_t si) {
+		const auto& entry = list[si];
+		const auto cell = data.local_semaphore ? entry.second : si;
+		stf_interaction_cell source;
+		if (monopole) {
+			source.moment[0] = (*data.m)[cell];
+			std::fill_n(source.moment + 1, stf::component_count - 1, simd_vector(ZERO));
+			for (integer d = 0; d < NDIM; ++d)
+				source.position[d] = entry.x[d] * dx + X[d][origin];
+		} else {
+			for (std::size_t c = 0; c < stf::component_count; ++c)
+				source.moment[c] = (*data.M)(c, cell);
+			for (integer d = 0; d < NDIM; ++d)
+				source.position[d] = (*data.x)(d, cell);
+		}
+		auto accumulate = [&](auto width) {
+			for (std::size_t offset = 0; offset < entry.first.size(); offset += simd_len) {
+				const auto count = std::min<integer>(simd_len, entry.first.size() - offset);
+				const auto cells = interaction_indices(count, [&](integer i) { return entry.first[offset + i]; });
+				stf_interaction_cell target;
+				gather_stf_cell(target, cells, *com_ptr[0], width == 20 && type == RHO ? M_ptr.get() : nullptr, false);
+				stf_interaction_result<decltype(width)::value> result;
+				result.evaluate(target, source, type);
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+				std::lock_guard<hpx::spinlock> lock(*L_mtx);
+#endif
+				result.add_to(L, L_c, cells, count, type);
+			}
+		};
+		if (is_leaf) accumulate(std::integral_constant<int, 4>{});
+		else accumulate(std::integral_constant<int, 20>{});
+	});
+}
+
 void grid::compute_interactions(gsolve_type type) {
 	PROFILE();
 
@@ -341,6 +480,10 @@ void grid::compute_interactions(gsolve_type type) {
 		// Non-leaf means that multipole-multipole interaction (David)
 		// Fetch the interaction list for the current cell (David)
 		const auto &this_ilist = is_root ? ilist_r : ilist_n;
+		if (M_ptr->components() == stf::component_count) {
+			compute_stf_interactions(type, this_ilist);
+			return;
+		}
 		const integer list_size = this_ilist.size();
 
 		// Space vector is a vector pack (David)
@@ -401,8 +544,8 @@ void grid::compute_interactions(gsolve_type type) {
 					// the coefficients are calculated in (17) and (18)
 					// TODO: Dominic
 					for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
-						n0[j][i] = M(j, iii1) - M(j, iii0) * tmp1;
-						n1[j][i] = M(j, iii0) - M(j, iii1) * tmp2;
+						n0[j][i] = m0[j][i] - m1[j][i] * tmp1;
+						n1[j][i] = m1[j][i] - m0[j][i] * tmp2;
 					}
 				}
 			}
@@ -607,6 +750,11 @@ void grid::compute_interactions(gsolve_type type) {
 
 void grid::compute_boundary_interactions(gsolve_type type, const geo::direction &dir, bool is_monopole, const gravity_boundary_type &mpoles) {
 	PROFILE();
+	if ((!is_monopole && mpoles.M->components() == stf::component_count) ||
+			(!is_leaf && M_ptr->components() == stf::component_count)) {
+		compute_stf_boundary_interactions(type, dir, is_monopole, mpoles);
+		return;
+	}
 	if (!is_leaf) {
 		if (!is_monopole) {
 			compute_boundary_interactions_multipole_multipole(type, ilist_n_bnd[dir], mpoles);
@@ -1380,7 +1528,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 
 	// The incoming octants have already been assembled in grid-cell order.
 	if (!M_ptr || M_ptr.use_count() != 1) {
-		M_ptr = std::make_shared<fmm_field<20>>(std::move(child_poles.first));
+		M_ptr = std::make_shared<multipole_field>(std::move(child_poles.first));
 	} else {
 		*M_ptr = std::move(child_poles.first);
 	}
@@ -1437,7 +1585,8 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 
 	constexpr integer parent_width = INX / 2;
 	constexpr integer parent_cells = G_N3 / NCHILD;
-	result.first.resize(parent_cells);
+	const bool compact = opts().gravity_stf;
+	result.first.resize(parent_cells, compact ? stf::component_count : 20);
 	if (type == RHO) {
 		result.second.resize(parent_cells);
 		if (!com_ptr[1]) {
@@ -1452,37 +1601,56 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 			for (integer k = 0; k != parent_width; ++k) {
 				const integer parent = (i * parent_width + j) * parent_width + k;
 				const integer first_child = gindex(2 * i, 2 * j, 2 * k);
-				taylor<4, simd_vector> child_moments;
-				if (is_leaf) {
-					for (integer child = 0; child != NCHILD; ++child) {
-						child_moments[0][child] = mon[first_child + fmm_child_offset(child)];
-					}
-					for (integer c = 1; c != child_moments.size(); ++c) {
-						child_moments[c] = ZERO;
-					}
-				} else {
-					for (integer c = 0; c != child_moments.size(); ++c) {
+				simd_vector child_mass;
+				for (integer child = 0; child != NCHILD; ++child) {
+					const auto cell = first_child + fmm_child_offset(child);
+					child_mass[child] = is_leaf ? mon[cell] : moments(0, cell);
+				}
+				auto load_higher_moments = [&](auto& coefficients) {
+					for (std::size_t c = 1; c != coefficients.size(); ++c) {
 						for (integer child = 0; child != NCHILD; ++child) {
-							child_moments[c][child] = moments(c, first_child + fmm_child_offset(child));
+							coefficients[c][child] = moments(c, first_child + fmm_child_offset(child));
 						}
 					}
-				}
+				};
+				auto save_moments = [&](const auto& coefficients) {
+					for (std::size_t c = 0; c != coefficients.size(); ++c) {
+						result.first(c, parent) = sum_lanes(coefficients[c]);
+					}
+				};
 				std::array<simd_vector, NDIM> displacement;
-				const real mass = type == RHO ? sum_lanes(child_moments[0]) : ZERO;
+				const real mass = type == RHO ? sum_lanes(child_mass) : ZERO;
 				for (integer d = 0; d != NDIM; ++d) {
 					for (integer child = 0; child != NCHILD; ++child) {
 						displacement[d][child] = centers(d, first_child + fmm_child_offset(child));
 					}
 					if (type == RHO) {
-						parent_centers(d, parent) = sum_lanes(displacement[d] * child_moments[0]) / mass;
+						parent_centers(d, parent) = sum_lanes(displacement[d] * child_mass) / mass;
 						result.second(d, parent) = parent_centers(d, parent);
 					}
 					displacement[d] -= parent_centers(d, parent);
 				}
 
-				const auto translated = child_moments >> displacement;
-				for (integer c = 0; c != child_moments.size(); ++c) {
-					result.first(c, parent) = sum_lanes(translated[c]);
+				if (compact) {
+					std::array<simd_vector, stf::component_count> child_moments;
+					child_moments[0] = child_mass;
+					if (is_leaf) {
+						stf::translate_point(child_moments, displacement);
+					} else {
+						load_higher_moments(child_moments);
+						stf::translate_moments(child_moments, displacement);
+					}
+					save_moments(child_moments);
+				} else {
+					taylor<4, simd_vector> child_moments;
+					child_moments[0] = child_mass;
+					if (is_leaf) {
+						for (integer c = 1; c != child_moments.size(); ++c) child_moments[c] = ZERO;
+					} else {
+						load_higher_moments(child_moments);
+					}
+					child_moments >>= displacement;
+					save_moments(child_moments);
 				}
 			}
 		}
@@ -1510,9 +1678,9 @@ gravity_boundary_type grid::get_gravity_boundary(const geo::direction &dir, bool
 				data.m->push_back((*mon_ptr)[entry.second]);
 			}
 		} else {
-			data.M->resize(list.size());
+			data.M->resize(list.size(), M_ptr->components());
 			data.x->resize(list.size());
-			for (integer c = 0; c != multipole::size(); ++c) {
+			for (std::size_t c = 0; c < M_ptr->components(); ++c) {
 				for (std::size_t i = 0; i != list.size(); ++i) {
 					(*data.M)(c, i) = (*M_ptr)(c, list[i].second);
 				}
@@ -1547,12 +1715,12 @@ neighbor_gravity_type grid::fill_received_array(neighbor_gravity_type raw_input)
 			counter++;
 		}
 	} else {
-		filled_array.data.M->resize(blocksize);
+		filled_array.data.M->resize(blocksize, raw_input.data.M->components());
 		filled_array.data.x->resize(blocksize);
 		// A consumer of the expanded block may visit cells absent from the packet.
 		filled_array.data.M->fill(0.0);
 		filled_array.data.x->fill(0.0);
-		for (integer c = 0; c != multipole::size(); ++c) {
+		for (std::size_t c = 0; c < raw_input.data.M->components(); ++c) {
 			for (std::size_t i = 0; i != list.size(); ++i) {
 				(*filled_array.data.M)(c, list[i].second) = (*raw_input.data.M)(c, i);
 			}

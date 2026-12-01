@@ -11,6 +11,17 @@ target_include_directories(fmm_field_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(fmm_field_test PRIVATE HPX::hpx Boost::boost)
 add_test(NAME fmm.field_archive COMMAND fmm_field_test)
 
+add_executable(fmm_stf_kernel_test fmm_stf_kernel_test.cpp)
+target_link_libraries(fmm_stf_kernel_test PRIVATE octolib)
+add_test(NAME fmm.stf_kernel COMMAND fmm_stf_kernel_test)
+
+add_executable(gravity_stf_test gravity_stf_test.cpp)
+target_link_libraries(gravity_stf_test PRIVATE Silo::silo)
+add_test(NAME fmm.stf_force_and_torque COMMAND ${CMAKE_COMMAND}
+  -DSOLVER=$<TARGET_FILE:octotiger> -DCHECKER=$<TARGET_FILE:gravity_stf_test>
+  -DGRID_DIM=${OCTOTIGER_WITH_GRIDDIM} -P ${CMAKE_CURRENT_SOURCE_DIR}/gravity_stf_test.cmake)
+set_tests_properties(fmm.stf_force_and_torque PROPERTIES PROCESSORS 2)
+
 # Check whether testdata submodule is initialized by checking if the sphere file is in there
 if (EXISTS ${PROJECT_SOURCE_DIR}/octotiger-testdata/sphere.silo AND IS_DIRECTORY ${PROJECT_SOURCE_DIR}/octotiger-testdata/)
     if (OCTOTIGER_WITH_BLAST_TEST)

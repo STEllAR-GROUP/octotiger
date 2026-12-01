@@ -80,7 +80,7 @@ namespace fmm {
         }
 
         void multipole_interaction_interface::compute_multipole_interactions(
-            std::vector<real>& monopoles, const fmm_field<20>& M_ptr,
+            std::vector<real>& monopoles, const multipole_field& M_ptr,
             const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
@@ -98,7 +98,8 @@ namespace fmm {
                 multipole_cpu_kernel kernel;
                 if (!use_root_stencil) {
                     fmm_field<1> local_monopoles(ENTRIES);
-                    fmm_field<20> local_expansions_SoA(ENTRIES + SOA_PADDING);
+                    multipole_field local_expansions_SoA;
+                    local_expansions_SoA.resize(ENTRIES + SOA_PADDING, M_ptr.components());
                     fmm_field<3> center_of_masses_SoA(ENTRIES + SOA_PADDING);
                     update_input(M_ptr, *com_ptr[0], neighbors, dx, xbase, local_monopoles.data(),
                         local_expansions_SoA.data(), center_of_masses_SoA.data(), *grid_ptr);
@@ -108,7 +109,7 @@ namespace fmm {
                         kernel_name = "kernel multipole-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
-                    kernel.apply_stencil_non_blocked(local_expansions_SoA.data(), center_of_masses_SoA.data(),
+                    kernel.apply_stencil_non_blocked(local_expansions_SoA, center_of_masses_SoA.data(),
                         potential_expansions_SoA, angular_corrections_SoA, local_monopoles.data(),
                         stencil_masks(), inner_stencil_masks(), type);
 #ifdef HPX_HAVE_APEX
@@ -121,8 +122,8 @@ namespace fmm {
                         kernel_name = "kernel multipole-root-non-rho vc";
                     auto multipole_timer = apex::start(kernel_name);
 #endif
-                    kernel.apply_stencil_root_non_blocked(M_ptr, *com_ptr[0], potential_expansions_SoA, angular_corrections_SoA,
-                        inner_stencil_masks(), type);
+                    kernel.apply_stencil_root_non_blocked(M_ptr,
+                        *com_ptr[0], potential_expansions_SoA, angular_corrections_SoA, inner_stencil_masks(), type);
 #ifdef HPX_HAVE_APEX
                     apex::stop(multipole_timer);
 #endif

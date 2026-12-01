@@ -122,12 +122,17 @@ namespace fmm {
             }
         }
         void multipole_cpu_kernel::apply_stencil_non_blocked(
-            const real* local_expansions_SoA,
+            const multipole_field& source,
             const real* center_of_masses_SoA,
             fmm_field<20>& potential_expansions_SoA,
             fmm_field<3>& angular_corrections_SoA, const real* mons,
             const std::vector<bool>& stencil, const std::vector<bool>& inner_stencil,
             gsolve_type type) {
+            const auto interact = type == RHO
+                ? (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_interaction_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_interaction_rho<20>)
+                : (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_interaction_non_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_interaction_non_rho<20>);
             for (size_t i0 = 0; i0 < INNER_CELLS_PER_DIRECTION; i0++) {
                 for (size_t i1 = 0; i1 < INNER_CELLS_PER_DIRECTION; i1++) {
                     // for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2++) {
@@ -151,29 +156,26 @@ namespace fmm {
                         // -> maps to the same for some SIMD lanes
                         cell_index_coarse.transform_coarse();
 
-                        if (type == RHO) {
-                            this->non_blocked_interaction_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, mons, cell_index, cell_flat_index,
-                                cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
-                                stencil, inner_stencil, 0);
-                        } else {
-                            this->non_blocked_interaction_non_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA, mons, cell_index, cell_flat_index,
-                                cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
-                                stencil, inner_stencil, 0);
-                        }
+                        (this->*interact)(source.data(),
+                            center_of_masses_SoA, potential_expansions_SoA,
+                            angular_corrections_SoA, mons, cell_index, cell_flat_index,
+                            cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
+                            stencil, inner_stencil, 0);
                     }
                 }
             }
         }
         void multipole_cpu_kernel::apply_stencil_root_non_blocked(
-            const fmm_field<20>& local_expansions_SoA,
+            const multipole_field& source,
             const fmm_field<3>& center_of_masses_SoA,
             fmm_field<20>& potential_expansions_SoA,
             fmm_field<3>& angular_corrections_SoA, const std::vector<bool>& inner_stencil,
             gsolve_type type) {
+            const auto interact = type == RHO
+                ? (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_root_interaction_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_root_interaction_rho<20>)
+                : (source.components() == 16 ? &multipole_cpu_kernel::non_blocked_root_interaction_non_rho<16>
+                                             : &multipole_cpu_kernel::non_blocked_root_interaction_non_rho<20>);
             for (size_t i0 = 0; i0 < INNER_CELLS_PER_DIRECTION; i0++) {
                 for (size_t i1 = 0; i1 < INNER_CELLS_PER_DIRECTION; i1++) {
                     for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2 += m2m_vector::size()) {
@@ -181,17 +183,10 @@ namespace fmm {
                         const int64_t cell_flat_index_unpadded =
                             to_inner_flat_index_not_padded(cell_index_unpadded);
 
-                        if (type == RHO) {
-                            this->non_blocked_root_interaction_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA,
-                                cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
-                        } else {
-                            this->non_blocked_root_interaction_non_rho(local_expansions_SoA,
-                                center_of_masses_SoA, potential_expansions_SoA,
-                                angular_corrections_SoA,
-                                cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
-                        }
+                        (this->*interact)(source.data(),
+                            center_of_masses_SoA, potential_expansions_SoA,
+                            angular_corrections_SoA,
+                            cell_index_unpadded, cell_flat_index_unpadded, inner_stencil);
                     }
                 }
             }
@@ -580,6 +575,7 @@ namespace fmm {
             }
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_interaction_rho(
             const real* local_expansions_SoA,
             const real* center_of_masses_SoA,
@@ -598,8 +594,8 @@ namespace fmm {
             m2m_vector tmpstore[20];
             m2m_vector tmp_corrections[3];
 
-            m2m_vector m_cell[20];
-            for (size_t c = 0; c < 20; ++c)
+            m2m_vector m_cell[SourceComponents];
+            for (size_t c = 0; c < SourceComponents; ++c)
                 m_cell[c] = pack.load(local_expansions_SoA + c * stride + cell_flat_index);
 
             m2m_vector Y[3];
@@ -652,7 +648,7 @@ namespace fmm {
                         }
                         changed_data = true;
 
-                        m2m_vector m_partner[20];
+                        m2m_vector m_partner[SourceComponents];
                         for (size_t c = 0; c < NDIM; ++c)
                             Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
@@ -664,7 +660,7 @@ namespace fmm {
                             mask_phase_one;    // do not load multipoles outside the inner stencil
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
                             pack.load(local_expansions_SoA + interaction_partner_flat_index);
-                        for (size_t c = 1; c < 20; ++c)
+                        for (size_t c = 1; c < SourceComponents; ++c)
                             Vc::where(mask, m_partner[c]) = pack.load(local_expansions_SoA + c * stride + interaction_partner_flat_index);
 
                         compute_kernel_rho(X, Y, m_partner, tmpstore, tmp_corrections, m_cell,
@@ -685,6 +681,7 @@ namespace fmm {
                     tmp_corrections[c]);
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_interaction_non_rho(
             const real* local_expansions_SoA,
             const real* center_of_masses_SoA,
@@ -754,7 +751,7 @@ namespace fmm {
                         }
                         changed_data = true;
 
-                        m2m_vector m_partner[20];
+                        m2m_vector m_partner[SourceComponents];
                         for (size_t c = 0; c < NDIM; ++c)
                             Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
@@ -766,7 +763,7 @@ namespace fmm {
                             mask_phase_one;    // do not load multipoles outside the inner stencil
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
                             pack.load(local_expansions_SoA + interaction_partner_flat_index);
-                        for (size_t c = 1; c < 20; ++c)
+                        for (size_t c = 1; c < SourceComponents; ++c)
                             Vc::where(mask, m_partner[c]) = pack.load(local_expansions_SoA + c * stride + interaction_partner_flat_index);
 
                         compute_kernel_non_rho(X, Y, m_partner, tmpstore,
@@ -785,8 +782,9 @@ namespace fmm {
         }
 
         // root kernels
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_root_interaction_rho(
-            const fmm_field<20>& local_expansions_SoA,
+            const real* local_expansions_SoA,
             const fmm_field<3>& center_of_masses_SoA,
             fmm_field<20>& potential_expansions_SoA,
             fmm_field<3>& angular_corrections_SoA, const multiindex<>& cell_index_unpadded,
@@ -798,9 +796,9 @@ namespace fmm {
             m2m_vector tmpstore[20];
             m2m_vector tmp_corrections[3];
 
-            m2m_vector m_cell[20];
-            for (size_t c = 0; c < 20; ++c)
-                m_cell[c] = pack.load(local_expansions_SoA.component(c) + cell_flat_index_unpadded);
+            m2m_vector m_cell[SourceComponents];
+            for (size_t c = 0; c < SourceComponents; ++c)
+                m_cell[c] = pack.load(local_expansions_SoA + c * INNER_CELLS + cell_flat_index_unpadded);
 
             for (int x = 0; x < INX; x++) {
                 const int stencil_x = x - cell_index_unpadded.x;
@@ -832,12 +830,12 @@ namespace fmm {
                         const size_t interaction_partner_flat_index =
                             to_inner_flat_index_not_padded(interaction_partner_index);
 
-                        m2m_vector m_partner[20];
+                        m2m_vector m_partner[SourceComponents];
                         m2m_vector Y[3];
                         for (size_t c = 0; c < NDIM; ++c)
                             Vc::where(mask, Y[c]) = center_of_masses_SoA(c, interaction_partner_flat_index);
-                        for (size_t c = 0; c < 20; ++c)
-                            Vc::where(mask, m_partner[c]) = local_expansions_SoA(c, interaction_partner_flat_index);
+                        for (size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA[c * INNER_CELLS + interaction_partner_flat_index];
 
                         compute_kernel_rho(X, Y, m_partner, tmpstore, tmp_corrections, m_cell,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {
@@ -855,8 +853,9 @@ namespace fmm {
                     tmp_corrections[c]);
         }
 
+        template <std::size_t SourceComponents>
         void multipole_cpu_kernel::non_blocked_root_interaction_non_rho(
-            const fmm_field<20>& local_expansions_SoA,
+            const real* local_expansions_SoA,
             const fmm_field<3>& center_of_masses_SoA,
             fmm_field<20>& potential_expansions_SoA,
             fmm_field<3>& angular_corrections_SoA, const multiindex<>& cell_index_unpadded,
@@ -896,12 +895,12 @@ namespace fmm {
                         const multiindex<> interaction_partner_index(x, y, z);
                         const size_t interaction_partner_flat_index =
                             to_inner_flat_index_not_padded(interaction_partner_index);
-                        m2m_vector m_partner[20];
+                        m2m_vector m_partner[SourceComponents];
                         m2m_vector Y[3];
                         for (size_t c = 0; c < NDIM; ++c)
                             Vc::where(mask, Y[c]) = center_of_masses_SoA(c, interaction_partner_flat_index);
-                        for (size_t c = 0; c < 20; ++c)
-                            Vc::where(mask, m_partner[c]) = local_expansions_SoA(c, interaction_partner_flat_index);
+                        for (size_t c = 0; c < SourceComponents; ++c)
+                            Vc::where(mask, m_partner[c]) = local_expansions_SoA[c * INNER_CELLS + interaction_partner_flat_index];
 
                         compute_kernel_non_rho(X, Y, m_partner, tmpstore,
                             [](const m2m_vector& one, const m2m_vector& two) -> m2m_vector {

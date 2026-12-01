@@ -20,6 +20,7 @@
 #include <limits>
 #include <vector>
 
+#include <boost/core/noinit_adaptor.hpp>
 #include <buffer_manager.hpp>
 #if defined(OCTOTIGER_HAVE_CUDA)
 #include <cuda_buffer_util.hpp>
@@ -34,13 +35,13 @@
 template <typename T>
 using device_buffer_t = recycler::cuda_device_buffer<T>;
 template <typename T>
-using host_buffer_t = std::vector<T, recycler::recycle_allocator_cuda_host<T>>;
+using host_buffer_t = std::vector<T, boost::noinit_adaptor<recycler::recycle_allocator_cuda_host<T>>>;
 using executor_t = hpx::cuda::experimental::cuda_executor;
 #elif defined(OCTOTIGER_HAVE_HIP)
 template <typename T>
 using device_buffer_t = recycler::hip_device_buffer<T>;
 template <typename T>
-using host_buffer_t = std::vector<T, recycler::recycle_allocator_hip_host<T>>;
+using host_buffer_t = std::vector<T, boost::noinit_adaptor<recycler::recycle_allocator_hip_host<T>>>;
 using executor_t = hpx::cuda::experimental::cuda_executor;
 
 #define cudaLaunchKernel hipLaunchKernel
@@ -55,8 +56,7 @@ namespace octotiger {
 namespace fmm {
     namespace monopole_interactions {
 #ifndef OCTOTIGER_HAVE_HIP
-        template <size_t buffer_size>
-        inline void run_p2m_kernel(gsolve_type type, double theta, double* device_center_of_masses,
+        inline void run_p2m_kernel(gsolve_type type, bool compact, double theta, double* device_center_of_masses,
             double* device_local_expansions, double* device_center_of_masses_inner_cells,
             double* device_erg, double* device_erg_corrs,
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -71,7 +71,7 @@ namespace fmm {
                     &neighbor_size, &start_index, &end_index, &dir_index, &theta, &cells_start};
                 // executor.post(cudaLaunchKernel<decltype(cuda_p2m_interaction_rho)>,
                 //     cuda_p2m_interaction_rho, grid_spec, threads_per_block, args, 0);
-                launch_p2m_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, args);
+                launch_p2m_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, compact, args);
             } else {
                 dim3 const grid_spec(cells_end.x - cells_start.x, 1, 1);
                 dim3 const threads_per_block(
@@ -81,7 +81,7 @@ namespace fmm {
                     &start_index, &end_index, &dir_index, &theta, &cells_start};
                 // executor.post(cudaLaunchKernel<decltype(cuda_p2m_interaction_non_rho)>,
                 //     cuda_p2m_interaction_non_rho, grid_spec, threads_per_block, args, 0);
-                launch_p2m_non_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, args);
+                launch_p2m_non_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, compact, args);
             }
         }
 #endif
@@ -133,7 +133,8 @@ namespace fmm {
                 cuda_monopole_buffer_t local_monopoles(ENTRIES);
                 device_buffer_t<double> device_local_monopoles(ENTRIES, device_id);
                 device_buffer_t<double> tmp_ergs(NUMBER_P2P_BLOCKS * NUMBER_POT_EXPANSIONS_SMALL, device_id);
-                device_buffer_t<double> erg(NUMBER_POT_EXPANSIONS_SMALL, device_id);
+                const size_t correction_values = contains_multipole_neighbor && type == RHO ? NUMBER_ANG_CORRECTIONS : 0;
+                device_buffer_t<double> erg(NUMBER_POT_EXPANSIONS_SMALL + correction_values, device_id);
 
                 // Move data into staging buffers
                 update_input(monopoles, neighbors, type, local_monopoles, 
@@ -164,31 +165,10 @@ namespace fmm {
 
 #ifndef OCTOTIGER_HAVE_HIP
                 if (contains_multipole_neighbor) {
-                    // Depending on the size of the neighbor there are 3 possible p2m kernels
-                    // We need to check how many of which to launch and get appropriate input
-                    // buffers. As the struct of arrays datastructure has the size encoded in the type
-                    // these input buffers need to be constructured for all three types
-                    
-                    // TODO Rewrite with less kernel duplication (this requires struct_of_array datatype to
-                    // NOT encode its size in the datatype -> larger job than it should be)
-
-                    // Kernel type with INX * INX * STENCIL_MAX elements
-                    size_t number_kernel_type1 = 0;
-                    constexpr size_t buffer_size_kernel_type1 = INX * INX * STENCIL_MAX;
-                    // Kernel type with INX * STENCIL_MAX * STENCIL_MAX elements
-                    size_t number_kernel_type2 = 0;
-                    constexpr size_t buffer_size_kernel_type2 = INX * STENCIL_MAX * STENCIL_MAX;
-                    // Kernel type with STENCIL_MAX * STENCIL_MAX * STENCIL_MAX elements
-                    size_t number_kernel_type3 = 0;
-                    constexpr size_t buffer_size_kernel_type3 =
-                        STENCIL_MAX * STENCIL_MAX * STENCIL_MAX;
-                    
-                    // Get and reset (as it is recycled) buffer for the angular correction results
-                    // Same for all p2m kernel types
-                    device_buffer_t<double> device_erg_corrs(NUMBER_ANG_CORRECTIONS, device_id);
+                    double* device_erg_corrs = erg.device_side_buffer + NUMBER_POT_EXPANSIONS_SMALL;
                     if (type == RHO)
                       hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                          cudaMemsetAsync, device_erg_corrs.device_side_buffer, 0,
+                          cudaMemsetAsync, device_erg_corrs, 0,
                           (INNER_CELLS + SOA_PADDING) * 3 * sizeof(double));
                     device_buffer_t<double> center_of_masses_inner_cells((INNER_CELLS + SOA_PADDING) * 3, device_id);
                     hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
@@ -196,263 +176,55 @@ namespace fmm {
                         (INNER_CELLS + SOA_PADDING) * sizeof(real), com_ptr[0]->data(),
                         INNER_CELLS * sizeof(real), INNER_CELLS * sizeof(real), 3, cudaMemcpyHostToDevice);
 
-                    // Check how many p2m kernels of each type we need to launch
-                    for (const geo::direction& dir : geo::direction::full_set()) {
-                        neighbor_gravity_type& neighbor = neighbors[dir];
-                        if (!neighbor.is_monopole && neighbor.data.M) {
-                            int size = 1;
-                            for (int i = 0; i < 3; i++) {
-                                if (dir[i] == 0)
-                                    size *= INX;
-                                else
-                                    size *= STENCIL_MAX;
-                            }
-                            if (size == buffer_size_kernel_type1) {
-                                number_kernel_type1++;
-                            } else if (size == buffer_size_kernel_type2) {
-                                number_kernel_type2++;
-                            } else if (size == buffer_size_kernel_type3) {
-                                number_kernel_type3++;
-                            }
-                        }
+                    // Pack source planes and centers together for a single host-to-device transfer.
+                    size_t values = 0;
+                    for (const auto& dir : geo::direction::full_set()) {
+                        const auto& neighbor = neighbors[dir];
+                        if (neighbor.is_monopole || !neighbor.data.M) continue;
+                        const auto shape = get_padding_real_size(dir);
+                        values += shape.x * shape.y * shape.z * (neighbor.data.M->components() + NDIM);
                     }
-                    // Input kernel buffers for p2m kernels - 2 host-side and 2 device-side buffers
-                    // for each of the three kernel types
-                    std::vector<struct_of_array_data<expansion, real, 20, buffer_size_kernel_type1,
-                        SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        local_expansions_staging_area_type1(number_kernel_type1);
-                    std::vector<struct_of_array_data<space_vector, real, 3,
-                        buffer_size_kernel_type1, SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        center_of_masses_staging_area_type1(number_kernel_type1);
-                    device_buffer_t<double> local_expansions_type1(
-                        (buffer_size_kernel_type1 + SOA_PADDING) * 20 * number_kernel_type1 + 32,
-                        device_id);
-                    device_buffer_t<double> center_of_masses_type1(
-                        (buffer_size_kernel_type1 + SOA_PADDING) * 3 * number_kernel_type1 + 32,
-                        device_id);
-                    // Input buffers for type 2
-                    std::vector<struct_of_array_data<expansion, real, 20, buffer_size_kernel_type2,
-                        SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        local_expansions_staging_area_type2(number_kernel_type2);
-                    std::vector<struct_of_array_data<space_vector, real, 3,
-                        buffer_size_kernel_type2, SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        center_of_masses_staging_area_type2(number_kernel_type2);
-                    device_buffer_t<double> local_expansions_type2(
-                        (buffer_size_kernel_type2 + SOA_PADDING) * 20 * number_kernel_type2 + 32,
-                        device_id);
-                    device_buffer_t<double> center_of_masses_type2(
-                        (buffer_size_kernel_type2 + SOA_PADDING) * 3 * number_kernel_type2 + 32,
-                        device_id);
-                    // Input buffers for type 3
-                    std::vector<struct_of_array_data<expansion, real, 20, buffer_size_kernel_type3,
-                        SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        local_expansions_staging_area_type3(number_kernel_type3);
-                    std::vector<struct_of_array_data<space_vector, real, 3,
-                        buffer_size_kernel_type3, SOA_PADDING,
-                        std::vector<real, recycler::recycle_allocator_cuda_host<real>>>>
-                        center_of_masses_staging_area_type3(number_kernel_type3);
-                    device_buffer_t<double> local_expansions_type3(
-                        (buffer_size_kernel_type3 + SOA_PADDING) * 20 * number_kernel_type3 + 32,
-                        device_id);
-                    device_buffer_t<double> center_of_masses_type3(
-                        (buffer_size_kernel_type3 + SOA_PADDING) * 3 * number_kernel_type3 + 32,
-                        device_id);
-
-                    // Loop that collects input data for the p2m kernels
-                    size_t counter_kernel_type1 = 0;
-                    size_t counter_kernel_type2 = 0;
-                    size_t counter_kernel_type3 = 0;
-                    for (const geo::direction& dir : geo::direction::full_set()) {
-                        neighbor_gravity_type& neighbor = neighbors[dir];
-                        // Multipole neighbor that actually contains any data?
-                        if (!neighbor.is_monopole && neighbor.data.M) {
-                            int size = 1;
-                            for (int i = 0; i < 3; i++) {
-                                if (dir[i] == 0)
-                                    size *= INX;
-                                else
-                                    size *= STENCIL_MAX;
-                            }
-                            // Assemble this neighbor slab for its P2M kernel.
-                            if (size == INX * INX * STENCIL_MAX) {
-                                update_neighbor_input(dir, neighbor,
-                                    local_expansions_staging_area_type1[counter_kernel_type1],
-                                    center_of_masses_staging_area_type1[counter_kernel_type1],
-                                    grid_ptr, buffer_size_kernel_type1 + SOA_PADDING);
-                                counter_kernel_type1++;
-                            } else if (size == INX * STENCIL_MAX * STENCIL_MAX) {
-                                update_neighbor_input(dir, neighbor,
-                                    local_expansions_staging_area_type2[counter_kernel_type2],
-                                    center_of_masses_staging_area_type2[counter_kernel_type2],
-                                    grid_ptr, buffer_size_kernel_type2 + SOA_PADDING);
-                                counter_kernel_type2++;
-                            } else if (size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX) {
-                                update_neighbor_input(dir, neighbor,
-                                    local_expansions_staging_area_type3[counter_kernel_type3],
-                                    center_of_masses_staging_area_type3[counter_kernel_type3],
-                                    grid_ptr, buffer_size_kernel_type3 + SOA_PADDING);
-                                counter_kernel_type3++;
-                            }
-                        }
+                    host_buffer_t<double> host_slabs(values);
+#ifndef NDEBUG
+                    std::fill(host_slabs.begin(), host_slabs.end(), std::numeric_limits<double>::signaling_NaN());
+#endif
+                    device_buffer_t<double> device_slabs(values, device_id);
+                    size_t offset = 0;
+                    for (const auto& dir : geo::direction::full_set()) {
+                        const auto& neighbor = neighbors[dir];
+                        if (neighbor.is_monopole || !neighbor.data.M) continue;
+                        const auto shape = get_padding_real_size(dir);
+                        const size_t cells = shape.x * shape.y * shape.z;
+                        const size_t planes = neighbor.data.M->components();
+                        double* moments = host_slabs.data() + offset;
+                        stage_p2m_neighbor(dir, neighbor, *grid_ptr, moments, moments + planes * cells,
+                            cells, shape.z, shape.y * shape.z);
+                        offset += (planes + NDIM) * cells;
                     }
+                    hpx::apply(static_cast<executor_t>(executor), cudaMemcpyAsync,
+                        device_slabs.device_side_buffer, host_slabs.data(), values * sizeof(double),
+                        cudaMemcpyHostToDevice);
 
-                    // Reset type counters for actually running the kernels 
-                    counter_kernel_type1 = 0;
-                    counter_kernel_type2 = 0;
-                    counter_kernel_type3 = 0;
-                    // Loop that launches p2m cuda kernels for appropriate neighbors
-                    for (const geo::direction& dir : geo::direction::full_set()) {
-                        neighbor_gravity_type& neighbor = neighbors[dir];
-                        if (!neighbor.is_monopole && neighbor.data.M) {
-                            int size = 1;
-                            for (int i = 0; i < 3; i++) {
-                                if (dir[i] == 0)
-                                    size *= INX;
-                                else
-                                    size *= STENCIL_MAX;
-                            }
-                            assert(size == INX * INX * STENCIL_MAX ||
-                                size == INX * STENCIL_MAX * STENCIL_MAX ||
-                                size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX);
-                            // Indices to address the interaction and stencil data
-                            multiindex<> start_index = get_padding_start_indices(dir);
-                            multiindex<> end_index = get_padding_end_indices(dir);
-                            multiindex<> neighbor_size = get_padding_real_size(dir);
-                            multiindex<> dir_index;
-                            dir_index.x = dir[0];
-                            dir_index.y = dir[1];
-                            dir_index.z = dir[2];
-                            // Save Computation time by only considering cells that actually can change
-                            // These are their start and stop indices which are used for the later kernel launch
-                            multiindex<> cells_start(0, 0, 0);
-                            multiindex<> cells_end(INX, INX, INX);
-                            if (dir[0] == 1)
-                                cells_start.x = INX - (STENCIL_MAX + 1);
-                            if (dir[0] == -1)
-                                cells_end.x = (STENCIL_MAX + 1);
-                            if (dir[1] == 1)
-                                cells_start.y = INX - (STENCIL_MAX + 1);
-                            if (dir[1] == -1)
-                                cells_end.y = (STENCIL_MAX + 1);
-                            if (dir[2] == 1)
-                                cells_start.z = INX - (STENCIL_MAX + 1);
-                            if (dir[2] == -1)
-                                cells_end.z = (STENCIL_MAX + 1);
-
-                            // Move data and launch p2m kernel - no synchronization yet
-                            // Each branch handles a different p2m kernels type and hence
-                            // uses a different input buffer and a different launch size 
-                            // Otherwise the launches are identical
-                            if (size == INX * INX * STENCIL_MAX) {
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    (local_expansions_type1.device_side_buffer) +
-                                        counter_kernel_type1 *
-                                            (buffer_size_kernel_type1 + SOA_PADDING) * 20,
-                                    local_expansions_staging_area_type1[counter_kernel_type1]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type1 + SOA_PADDING) * 20 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    center_of_masses_type1.device_side_buffer +
-                                        counter_kernel_type1 *
-                                            (buffer_size_kernel_type1 + SOA_PADDING) * 3,
-                                    center_of_masses_staging_area_type1[counter_kernel_type1]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type1 + SOA_PADDING) * 3 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
-                                    center_of_masses_type1.device_side_buffer +
-                                        counter_kernel_type1 *
-                                            (buffer_size_kernel_type1 + SOA_PADDING) * 3,
-                                    (local_expansions_type1.device_side_buffer) +
-                                        counter_kernel_type1 *
-                                            (buffer_size_kernel_type1 + SOA_PADDING) * 20,
-                                    center_of_masses_inner_cells.device_side_buffer,
-                                    erg.device_side_buffer, device_erg_corrs.device_side_buffer,
-                                    executor, start_index, end_index, neighbor_size, dir_index,
-                                    cells_start, cells_end);
-
-                                counter_kernel_type1++;
-                            } else if (size == INX * STENCIL_MAX * STENCIL_MAX) {
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    (local_expansions_type2.device_side_buffer) +
-                                        counter_kernel_type2 *
-                                            (buffer_size_kernel_type2 + SOA_PADDING) * 20,
-                                    local_expansions_staging_area_type2[counter_kernel_type2]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type2 + SOA_PADDING) * 20 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    center_of_masses_type2.device_side_buffer +
-                                        counter_kernel_type2 *
-                                            (buffer_size_kernel_type2 + SOA_PADDING) * 3,
-                                    center_of_masses_staging_area_type2[counter_kernel_type2]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type2 + SOA_PADDING) * 3 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
-                                    center_of_masses_type2.device_side_buffer +
-                                        counter_kernel_type2 *
-                                            (buffer_size_kernel_type2 + SOA_PADDING) * 3,
-                                    (local_expansions_type2.device_side_buffer) +
-                                        counter_kernel_type2 *
-                                            (buffer_size_kernel_type2 + SOA_PADDING) * 20,
-                                    center_of_masses_inner_cells.device_side_buffer,
-                                    erg.device_side_buffer, device_erg_corrs.device_side_buffer,
-                                    executor, start_index, end_index, neighbor_size, dir_index,
-                                    cells_start, cells_end);
-                                counter_kernel_type2++;
-                            } else if (size == STENCIL_MAX * STENCIL_MAX * STENCIL_MAX) {
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    (local_expansions_type3.device_side_buffer) +
-                                        counter_kernel_type3 *
-                                            (buffer_size_kernel_type3 + SOA_PADDING) * 20,
-                                    local_expansions_staging_area_type3[counter_kernel_type3]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type3 + SOA_PADDING) * 20 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-                                hpx::apply(
-                                    static_cast<hpx::cuda::experimental::cuda_executor>(executor),
-                                    cudaMemcpyAsync,
-                                    center_of_masses_type3.device_side_buffer +
-                                        counter_kernel_type3 *
-                                            (buffer_size_kernel_type3 + SOA_PADDING) * 3,
-                                    center_of_masses_staging_area_type3[counter_kernel_type3]
-                                        .get_pod(),
-                                    (buffer_size_kernel_type3 + SOA_PADDING) * 3 * sizeof(double),
-                                    cudaMemcpyHostToDevice);
-
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
-                                    center_of_masses_type3.device_side_buffer +
-                                        counter_kernel_type3 *
-                                            (buffer_size_kernel_type3 + SOA_PADDING) * 3,
-                                    (local_expansions_type3.device_side_buffer) +
-                                        counter_kernel_type3 *
-                                            (buffer_size_kernel_type3 + SOA_PADDING) * 20,
-                                    center_of_masses_inner_cells.device_side_buffer,
-                                    erg.device_side_buffer, device_erg_corrs.device_side_buffer,
-                                    executor, start_index, end_index, neighbor_size, dir_index,
-                                    cells_start, cells_end);
-                                counter_kernel_type3++;
-                            }
-                        }
+                    offset = 0;
+                    for (const auto& dir : geo::direction::full_set()) {
+                        const auto& neighbor = neighbors[dir];
+                        if (neighbor.is_monopole || !neighbor.data.M) continue;
+                        auto shape = get_padding_real_size(dir);
+                        auto start = get_padding_start_indices(dir);
+                        auto end = get_padding_end_indices(dir);
+                        multiindex<> direction(dir[0], dir[1], dir[2]);
+                        const auto first = [](int side) { return side == 1 ? INX - (STENCIL_MAX + 1) : 0; };
+                        const auto last = [](int side) { return side == -1 ? STENCIL_MAX + 1 : INX; };
+                        multiindex<> cells_start(first(dir[0]), first(dir[1]), first(dir[2]));
+                        multiindex<> cells_end(last(dir[0]), last(dir[1]), last(dir[2]));
+                        const size_t cells = shape.x * shape.y * shape.z;
+                        const size_t planes = neighbor.data.M->components();
+                        double* moments = device_slabs.device_side_buffer + offset;
+                        run_p2m_kernel(type, planes == 16, theta, moments + planes * cells, moments,
+                            center_of_masses_inner_cells.device_side_buffer, erg.device_side_buffer,
+                            device_erg_corrs, executor, start, end, shape, direction,
+                            cells_start, cells_end);
+                        offset += (planes + NDIM) * cells;
                     }
 
                     // Handle results of both p2p and p2m kernels
@@ -460,7 +232,7 @@ namespace fmm {
                     if (type == RHO) {
                         hpx::apply(static_cast<hpx::cuda::experimental::cuda_executor>(executor),
                             cudaMemcpy2DAsync, grid_ptr->get_L_c().data(), INNER_CELLS * sizeof(real),
-                            device_erg_corrs.device_side_buffer, (INNER_CELLS + SOA_PADDING) * sizeof(real),
+                            device_erg_corrs, (INNER_CELLS + SOA_PADDING) * sizeof(real),
                             INNER_CELLS * sizeof(real), 3,
                             cudaMemcpyDeviceToHost);
                     }

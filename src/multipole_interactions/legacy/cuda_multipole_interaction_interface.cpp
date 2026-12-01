@@ -66,7 +66,7 @@ namespace fmm {
           , theta(opts().theta) {}
 
         void cuda_multipole_interaction_interface::compute_multipole_interactions(
-            std::vector<real>& monopoles, const fmm_field<20>& M_ptr,
+            std::vector<real>& monopoles, const multipole_field& M_ptr,
             const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,
@@ -93,7 +93,9 @@ namespace fmm {
 
                 stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy> executor{device_id};
 
-                const size_t multipole_values = use_root_stencil ? 20 * INNER_CELLS : NUMBER_LOCAL_EXPANSION_VALUES;
+                const bool compact = M_ptr.components() == 16;
+                const size_t multipole_values = M_ptr.components() *
+                    (use_root_stencil ? INNER_CELLS : ENTRIES + SOA_PADDING);
                 const size_t center_values = use_root_stencil ? 3 * INNER_CELLS : NUMBER_MASS_VALUES;
                 auto halo_monopoles = make_pinned_buffer(use_root_stencil ? 0 : ENTRIES);
                 auto halo_multipoles = make_pinned_buffer(use_root_stencil ? 0 : multipole_values);
@@ -143,7 +145,7 @@ namespace fmm {
                             &(device_tmp_erg_exp.device_side_buffer),
                             &(device_tmp_erg_corrs.device_side_buffer)};
                         launch_multipole_root_rho_cuda_kernel_post(
-                            executor, grid_spec, threads_per_block, args);
+                            executor, grid_spec, threads_per_block, compact, args);
 
                         void* args_sum_expansions[] = {&block_numbers,
                             &(device_tmp_erg_exp.device_side_buffer),
@@ -157,7 +159,7 @@ namespace fmm {
                             executor, grid_spec_sum_corrections, threads_per_block, args_sum_corrections);
 #elif defined(OCTOTIGER_HAVE_HIP)
                         hip_multipole_interactions_kernel_root_rho_post(executor, grid_spec,
-                            threads_per_block, device_centers.device_side_buffer,
+                            threads_per_block, compact, device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
                             device_tmp_erg_exp.device_side_buffer, device_tmp_erg_corrs.device_side_buffer);
                         hip_sum_multipole_potential_expansions_results_post(executor, grid_spec_sum_expansions,
@@ -179,7 +181,7 @@ namespace fmm {
                             &(device_local_expansions.device_side_buffer),
                             &(device_tmp_erg_exp.device_side_buffer)};
                         launch_multipole_root_non_rho_cuda_kernel_post(
-                            executor, grid_spec, threads_per_block, args);
+                            executor, grid_spec, threads_per_block, compact, args);
 
                         void* args_sum[] = {&block_numbers,
                             &(device_tmp_erg_exp.device_side_buffer),
@@ -188,7 +190,7 @@ namespace fmm {
                             executor, grid_spec_sum_expansions, threads_per_block, args_sum);
 #elif defined(OCTOTIGER_HAVE_HIP)
                         hip_multipole_interactions_kernel_root_non_rho_post(executor, grid_spec,
-                            threads_per_block, device_centers.device_side_buffer,
+                            threads_per_block, compact, device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
                             device_tmp_erg_exp.device_side_buffer);
                         hip_sum_multipole_potential_expansions_results_post(executor, grid_spec_sum_expansions,
@@ -213,7 +215,7 @@ namespace fmm {
                             &(device_tmp_erg_exp.device_side_buffer),
                             &(device_tmp_erg_corrs.device_side_buffer), &theta, &second_phase};
                         launch_multipole_rho_cuda_kernel_post(
-                            executor, grid_spec, threads_per_block, args);
+                            executor, grid_spec, threads_per_block, compact, args);
 
                         void* args_sum_expansions[] = {&block_numbers,
                             &(device_tmp_erg_exp.device_side_buffer),
@@ -227,7 +229,7 @@ namespace fmm {
                             executor, grid_spec_sum_corrections, threads_per_block, args_sum_corrections);
 #elif defined(OCTOTIGER_HAVE_HIP)
                         hip_multipole_interactions_kernel_rho_post(executor, grid_spec,
-                            threads_per_block, device_local_monopoles.device_side_buffer,
+                            threads_per_block, compact, device_local_monopoles.device_side_buffer,
                             device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
                             device_tmp_erg_exp.device_side_buffer, device_tmp_erg_corrs.device_side_buffer,
@@ -253,7 +255,7 @@ namespace fmm {
                             &(device_local_expansions.device_side_buffer),
                             &(device_tmp_erg_exp.device_side_buffer), &theta, &second_phase};
                         launch_multipole_non_rho_cuda_kernel_post(
-                            executor, grid_spec, threads_per_block, args);
+                            executor, grid_spec, threads_per_block, compact, args);
 
                         void* args_sum[] = {&block_numbers,
                             &(device_tmp_erg_exp.device_side_buffer),
@@ -262,7 +264,7 @@ namespace fmm {
                             executor, grid_spec_sum_expansions, threads_per_block, args_sum);
 #elif defined(OCTOTIGER_HAVE_HIP)
                         hip_multipole_interactions_kernel_non_rho_post(executor, grid_spec,
-                            threads_per_block, device_local_monopoles.device_side_buffer,
+                            threads_per_block, compact, device_local_monopoles.device_side_buffer,
                             device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
                             device_tmp_erg_exp.device_side_buffer, theta, second_phase);

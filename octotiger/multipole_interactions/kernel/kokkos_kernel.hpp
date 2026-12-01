@@ -5,6 +5,7 @@
 //
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/fmm_results.hpp"
+#include "octotiger/common_kernel/multipole_input.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/multipole_interactions/kernel/compute_kernel_templates.hpp"
 #include "octotiger/multipole_interactions/util/calculate_stencil.hpp"
@@ -135,8 +136,8 @@ namespace fmm {
                 });
         }
 
-        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
-            typename input_t, typename output_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t, bool add_to_grid,
+            typename kokkos_backend_t, typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const input_t& monopoles, const input_t& centers_of_mass,
             const input_t& multipoles, output_t& potential_expansions,
@@ -176,8 +177,8 @@ namespace fmm {
                     }
 
                     // Load multipoles for this cell
-                    simd_t m_cell[20];
-                    for (int i = 0; i < 20; i++) {
+                    simd_t m_cell[source_components];
+                    for (size_t i = 0; i < source_components; i++) {
                         m_cell[i].copy_from(
                             multipoles.data() + i * component_length + cell_flat_index,
                             SIMD_NAMESPACE::element_aligned_tag{});
@@ -197,7 +198,7 @@ namespace fmm {
                         tmpstore[i] = simd_t(0.0);
                     for (size_t i = 0; i < 3; ++i)
                         tmp_corrections[i] = simd_t(0.0);
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -282,7 +283,7 @@ namespace fmm {
                                     simd_t(multipoles.data() + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{}),
                                     simd_t(0.0));
-                                for (size_t i = 1; i < 20; ++i) {
+                                for (size_t i = 1; i < source_components; ++i) {
                                     m_partner[i].copy_from(multipoles.data() +
                                             i * component_length + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{});
@@ -326,8 +327,8 @@ namespace fmm {
         }
         // --------------------------------------- Kernel root rho implementations
 
-        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
-            typename input_t, typename output_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t, bool add_to_grid,
+            typename kokkos_backend_t, typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_root_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const input_t& centers_of_mass, const input_t& multipoles,
             output_t& potential_expansions, output_t& angular_corrections,
@@ -352,8 +353,8 @@ namespace fmm {
                         to_inner_flat_index_not_padded(cell_index_unpadded);
 
                     // Load multipoles for this cell
-                    simd_t m_cell[20];
-                    for (int i = 0; i < 20; i++) {
+                    simd_t m_cell[source_components];
+                    for (size_t i = 0; i < source_components; i++) {
                         m_cell[i].copy_from(
                             multipoles.data() + i * component_length + cell_flat_index_unpadded,
                             SIMD_NAMESPACE::element_aligned_tag{});
@@ -374,7 +375,7 @@ namespace fmm {
                     for (size_t i = 0; i < 3; ++i)
                         tmp_corrections[i] = simd_t(0.0);
 
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
                     for (int x_offset = 0; x_offset <= INX - number_blocks; x_offset++) {
                         const int x = block_id + x_offset;
@@ -434,7 +435,7 @@ namespace fmm {
                                     simd_t(
                                         centers_of_mass[partner_flat_index + 2 * component_length]),
                                     simd_t(0.0));
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = SIMD_NAMESPACE::choose(mask,
                                         simd_t(
                                             multipoles[partner_flat_index + i * component_length]),
@@ -476,8 +477,8 @@ namespace fmm {
         }
         // --------------------------------------- Kernel non rho implementations
 
-        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
-            typename input_t, typename output_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t, bool add_to_grid,
+            typename kokkos_backend_t, typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_non_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const input_t& monopoles, const input_t& centers_of_mass,
             const input_t& multipoles, output_t& potential_expansions,
@@ -526,7 +527,7 @@ namespace fmm {
                     simd_t tmpstore[20];
                     for (size_t i = 0; i < 20; ++i)
                         tmpstore[i] = simd_t(0.0);
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // Required for mask
@@ -611,7 +612,7 @@ namespace fmm {
                                     simd_t(multipoles.data() + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{}),
                                     simd_t(0.0));
-                                for (size_t i = 1; i < 20; ++i) {
+                                for (size_t i = 1; i < source_components; ++i) {
                                     m_partner[i].copy_from(multipoles.data() +
                                             i * component_length + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{});
@@ -643,8 +644,8 @@ namespace fmm {
 
         // --------------------------------------- Kernel non rho root implementations
 
-        template <typename simd_t, typename simd_mask_t, bool add_to_grid, typename kokkos_backend_t,
-            typename input_t, typename output_t, typename kokkos_mask_t>
+        template <size_t source_components, typename simd_t, typename simd_mask_t, bool add_to_grid,
+            typename kokkos_backend_t, typename input_t, typename output_t, typename kokkos_mask_t>
         void multipole_kernel_root_non_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const input_t& centers_of_mass, const input_t& multipoles,
             output_t& potential_expansions, const kokkos_mask_t& indicators,
@@ -680,7 +681,7 @@ namespace fmm {
                     for (size_t i = 0; i < 20; ++i)
                         tmpstore[i] = simd_t(0.0);
 
-                    simd_t m_partner[20];
+                    simd_t m_partner[source_components];
                     simd_t Y[NDIM];
 
                     // calculate interactions between this cell and each stencil element
@@ -743,7 +744,7 @@ namespace fmm {
                                     simd_t(
                                         centers_of_mass[partner_flat_index + 2 * component_length]),
                                     simd_t(0.0));
-                                for (size_t i = 0; i < 20; ++i) {
+                                for (size_t i = 0; i < source_components; ++i) {
                                     m_partner[i] = SIMD_NAMESPACE::choose(mask,
                                         simd_t(
                                             multipoles[partner_flat_index + i * component_length]),
@@ -774,7 +775,7 @@ namespace fmm {
 
         // --------------------------------------- Launch Interface implementations
 
-        template <typename executor_t, typename input_t,
+        template <size_t source_components, typename executor_t, typename input_t,
             std::enable_if_t<is_kokkos_device_executor<executor_t>::value, int> = 0>
         void launch_interface(executor_t& exec, const input_t& monopoles,
             const input_t& centers_of_mass, const input_t& multipoles,
@@ -832,12 +833,12 @@ namespace fmm {
             if (type == RHO) {
                 // Launch kernel with angular corrections
                 if (!use_root_stencil) {
-                    multipole_kernel_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
+                    multipole_kernel_rho_impl<source_components, device_simd_t, device_simd_mask_t, false>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
                         tmp_device_corrections, theta, device_masks, device_indicators,
                         number_blocks_dim, {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
-                    multipole_kernel_root_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
+                    multipole_kernel_root_rho_impl<source_components, device_simd_t, device_simd_mask_t, false>(exec,
                         device_centers, device_multipoles, tmp_device_expansions,
                         tmp_device_corrections, device_indicators, number_blocks,
                         {1, 1, INX, INX / device_simd_t::size()});
@@ -852,12 +853,12 @@ namespace fmm {
             } else {
                 // Launch kernel without angular corrections
                 if (!use_root_stencil) {
-                    multipole_kernel_non_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
+                    multipole_kernel_non_rho_impl<source_components, device_simd_t, device_simd_mask_t, false>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
                         theta, device_masks, device_indicators, number_blocks_dim,
                         {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
-                    multipole_kernel_root_non_rho_impl<device_simd_t, device_simd_mask_t, false>(exec,
+                    multipole_kernel_root_non_rho_impl<source_components, device_simd_t, device_simd_mask_t, false>(exec,
                         device_centers, device_multipoles, tmp_device_expansions, device_indicators,
                         number_blocks, {1, 1, INX, INX / device_simd_t::size()});
                 }
@@ -872,7 +873,7 @@ namespace fmm {
             fut.get();
         }
 
-        template <typename executor_t, typename input_t, typename output_t,
+        template <size_t source_components, typename executor_t, typename input_t, typename output_t,
             std::enable_if_t<is_kokkos_host_executor<executor_t>::value, int> = 0>
         void launch_interface(executor_t& exec, const input_t& monopoles,
             const input_t& centers_of_mass, const input_t& multipoles,
@@ -897,7 +898,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-rho kokkos");
 #endif
-                    multipole_kernel_rho_impl<host_simd_t, host_simd_mask_t, true>(exec, monopoles,
+                    multipole_kernel_rho_impl<source_components, host_simd_t, host_simd_mask_t, true>(exec, monopoles,
                         centers_of_mass, multipoles, potential_expansions, angular_corrections,
                         theta, host_masks, host_indicators, 1,
                         {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X, INX / NUMBER_MULTIPOLE_TASKS_Y,
@@ -910,7 +911,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-root-rho kokkos");
 #endif
-                    multipole_kernel_root_rho_impl<host_simd_t, host_simd_mask_t, true>(exec,
+                    multipole_kernel_root_rho_impl<source_components, host_simd_t, host_simd_mask_t, true>(exec,
                         centers_of_mass, multipoles, potential_expansions, angular_corrections,
                         host_indicators, 1, {1, INX / NUMBER_MULTIPOLE_TASKS_X,
                         INX / NUMBER_MULTIPOLE_TASKS_Y, INX / host_simd_t::size()});
@@ -925,7 +926,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-non-rho kokkos");
 #endif
-                    multipole_kernel_non_rho_impl<host_simd_t, host_simd_mask_t, true>(exec, monopoles,
+                    multipole_kernel_non_rho_impl<source_components, host_simd_t, host_simd_mask_t, true>(exec, monopoles,
                         centers_of_mass, multipoles, potential_expansions, theta, host_masks,
                         host_indicators, 1, {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X,
                         INX / NUMBER_MULTIPOLE_TASKS_Y, INX / host_simd_t::size()});
@@ -937,7 +938,7 @@ namespace fmm {
 #ifdef HPX_HAVE_APEX
                     auto kernel_timer = apex::start("kernel multipole-root-non-rho kokkos");
 #endif
-                    multipole_kernel_root_non_rho_impl<host_simd_t, host_simd_mask_t, true>(exec,
+                    multipole_kernel_root_non_rho_impl<source_components, host_simd_t, host_simd_mask_t, true>(exec,
                         centers_of_mass, multipoles, potential_expansions, host_indicators, 1,
                         {1, INX / NUMBER_MULTIPOLE_TASKS_X, INX / NUMBER_MULTIPOLE_TASKS_Y,
                         INX / host_simd_t::size()});
@@ -953,39 +954,43 @@ namespace fmm {
 
         template <typename executor_t>
         void multipole_kernel(executor_t& exec, std::vector<real>& monopoles,
-            const fmm_field<20>& M_ptr,
+            const multipole_field& M_ptr,
             const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx, real theta,
             std::array<bool, geo::direction::count()>& is_direction_empty,
             std::array<real, NDIM> xbase, std::shared_ptr<grid> grid, const bool use_root_stencil,
             const size_t device_id) {
             auto run = [&](const auto& masses, const auto& positions, const auto& moments) {
+                auto launch = [&](auto& expansions, auto& corrections) {
+                    with_multipole_layout(M_ptr.components(), [&](auto components) {
+                        launch_interface<decltype(components)::value>(exec, masses, positions, moments,
+                            expansions, corrections, theta, type, use_root_stencil, device_id);
+                    });
+                };
                 if constexpr (is_kokkos_host_executor<executor_t>::value) {
                     // Each host work item owns its target cells.
                     auto& L = grid->get_L();
                     auto& L_c = grid->get_L_c();
                     kokkos_um_array<double> expansions(L.data(), 20 * L.size());
                     kokkos_um_array<double> corrections(L_c.data(), 3 * L_c.size());
-                    launch_interface(exec, masses, positions, moments, expansions, corrections,
-                        theta, type, use_root_stencil, device_id);
+                    launch(expansions, corrections);
                 } else {
                     host_buffer<double> expansions(NUMBER_POT_EXPANSIONS);
                     host_buffer<double> corrections(type == RHO ? NUMBER_ANG_CORRECTIONS : 1);
-                    launch_interface(exec, masses, positions, moments, expansions, corrections,
-                        theta, type, use_root_stencil, device_id);
+                    launch(expansions, corrections);
                     store_fmm_results<true, 20>(grid->get_L(), expansions.data(), INNER_CELLS + SOA_PADDING);
                     if (type == RHO)
                         store_fmm_results<false, 3>(grid->get_L_c(), corrections.data(), INNER_CELLS + SOA_PADDING);
                 }
             };
             if (use_root_stencil) {
-                kokkos_um_array<const double> moments(M_ptr.data(), 20 * INNER_CELLS);
+                kokkos_um_array<const double> moments(M_ptr.data(), M_ptr.components() * INNER_CELLS);
                 kokkos_um_array<const double> positions(com_ptr[0]->data(), 3 * INNER_CELLS);
                 kokkos_um_array<const double> unused_monopoles;
                 run(unused_monopoles, positions, moments);
             } else {
                 host_buffer<double> masses(NUMBER_LOCAL_MONOPOLE_VALUES);
-                host_buffer<double> moments(NUMBER_LOCAL_EXPANSION_VALUES);
+                host_buffer<double> moments(M_ptr.components() * (ENTRIES + SOA_PADDING));
                 host_buffer<double> positions(NUMBER_MASS_VALUES);
                 update_input(M_ptr, *com_ptr[0], neighbors, dx, xbase, masses.data(), moments.data(),
                     positions.data(), *grid);

@@ -59,6 +59,7 @@ namespace fmm {
                 const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
                 const two_phase_stencil& stencil, const size_t outer_stencil_index);
 
+            template <std::size_t SourceComponents>
             void non_blocked_interaction_rho(const real* local_expansions_SoA,
                 const real* center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
@@ -69,6 +70,7 @@ namespace fmm {
                 const std::vector<bool>& stencil, const std::vector<bool>& inner_mask,
                 const size_t outer_stencil_index);
 
+            template <std::size_t SourceComponents>
             void non_blocked_interaction_non_rho(const real* local_expansions_SoA,
                 const real* center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
@@ -79,16 +81,18 @@ namespace fmm {
                 const std::vector<bool>& stencil, const std::vector<bool>& inner_mask,
                 const size_t outer_stencil_index);
             
+            template <std::size_t SourceComponents>
             void non_blocked_root_interaction_rho(
-                const fmm_field<20>& local_expansions_SoA,
+                const real* local_expansions_SoA,
                 const fmm_field<3>& center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
                 fmm_field<3>& angular_corrections_SoA,
                 const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
                 const std::vector<bool>& inner_mask);
 
+            template <std::size_t SourceComponents>
             void non_blocked_root_interaction_non_rho(
-                const fmm_field<20>& local_expansions_SoA,
+                const real* local_expansions_SoA,
                 const fmm_field<3>& center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
                 fmm_field<3>& angular_corrections_SoA,
@@ -111,7 +115,7 @@ namespace fmm {
                 cpu_angular_result_t& angular_corrections_SoA, const cpu_monopole_buffer_t& mons,
                 const two_phase_stencil& stencil, gsolve_type type);
 
-            void apply_stencil_non_blocked(const real* local_expansions_SoA,
+            void apply_stencil_non_blocked(const multipole_field& source,
                 const real* center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
                 fmm_field<3>& angular_corrections_SoA, const real* mons,
@@ -119,7 +123,7 @@ namespace fmm {
                 gsolve_type type);
 
             void apply_stencil_root_non_blocked(
-                const fmm_field<20>& local_expansions_SoA,
+                const multipole_field& source,
                 const fmm_field<3>& center_of_masses_SoA,
                 fmm_field<20>& potential_expansions_SoA,
                 fmm_field<3>& angular_corrections_SoA,

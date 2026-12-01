@@ -20,14 +20,14 @@
 #include <utility>
 #include <vector>
 
-using multipole_pass_type = std::pair<fmm_field<20>, fmm_field<3>>;
+using multipole_pass_type = std::pair<multipole_field, fmm_field<3>>;
 using expansion_pass_type = std::pair<fmm_field<20>, fmm_field<3>>;
 
 using semaphore = hpx::counting_semaphore_var<hpx::spinlock>;
 
 struct gravity_boundary_type
 {
-    std::shared_ptr<fmm_field<20>> M;
+    std::shared_ptr<multipole_field> M;
     std::shared_ptr<std::vector<real>> m;
     std::shared_ptr<fmm_field<3>> x;
     semaphore* local_semaphore = nullptr;
@@ -36,7 +36,7 @@ struct gravity_boundary_type
         if (monopole) {
             m = std::make_shared<std::vector<real>>();
         } else {
-            M = std::make_shared<fmm_field<20>>();
+            M = std::make_shared<multipole_field>();
             x = std::make_shared<fmm_field<3>>();
         }
     }

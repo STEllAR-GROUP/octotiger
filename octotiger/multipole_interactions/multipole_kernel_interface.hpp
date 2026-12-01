@@ -15,7 +15,7 @@ namespace octotiger {
 namespace fmm {
     namespace multipole_interactions {
 
-        void multipole_kernel_interface(std::vector<real>& monopoles, const fmm_field<20>& M_ptr,
+        void multipole_kernel_interface(std::vector<real>& monopoles, const multipole_field& M_ptr,
             const std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
             std::array<bool, geo::direction::count()>& is_direction_empty,

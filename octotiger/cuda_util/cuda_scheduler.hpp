@@ -21,8 +21,6 @@ namespace octotiger { namespace fmm {
     // Define sizes of CUDA buffers
     constexpr std::size_t local_monopoles_size =
         NUMBER_LOCAL_MONOPOLE_VALUES * sizeof(real);
-    constexpr std::size_t local_expansions_size =
-        NUMBER_LOCAL_EXPANSION_VALUES * sizeof(real);
     constexpr std::size_t center_of_masses_size =
         NUMBER_MASS_VALUES * sizeof(real);
     constexpr std::size_t potential_expansions_size =

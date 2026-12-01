@@ -8,6 +8,7 @@
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
 #include "octotiger/common_kernel/multiindex.hpp"
+#include "octotiger/common_kernel/multipole_input.hpp"
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/geometry.hpp"
 #include "octotiger/grid.hpp"
@@ -39,12 +40,12 @@ namespace fmm {
             p2m_interaction_interface();
             /// Accumulates monopole-multipole interactions into the grid expansions.
             void compute_p2m_interactions(std::vector<real>& monopoles,
-                fmm_field<20>& M_ptr,
+                multipole_field& M_ptr,
                 std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
                 std::array<bool, geo::direction::count()>& is_direction_empty);
             void compute_p2m_interactions_neighbors_only(const std::vector<real>& monopoles,
-                fmm_field<20>& M_ptr,
+                multipole_field& M_ptr,
                 std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
                 std::array<bool, geo::direction::count()>& is_direction_empty,
@@ -92,24 +93,24 @@ namespace fmm {
             assert(!neighbor.is_monopole && neighbor.data.M && neighbor.data.x);
             const bool full = neighbor.data.M->size() == INNER_CELLS &&
                 neighbor.data.x->size() == INNER_CELLS;
-            auto stage_planes = [&](real* dest, const auto& source, size_t components) {
-                for (size_t c = 0; c < components; ++c) {
-                    for (int x = 0; x < shape.x; ++x) {
-                        for (int y = 0; y < shape.y; ++y) {
-                            auto* row = dest + c * stride + x * layer_pitch + y * row_pitch;
-                            if (full) {
-                                const size_t first = to_inner_flat_index_not_padded(
-                                    multiindex<>(start.x + x, start.y + y, start.z));
-                                std::copy_n(source.component(c) + first, shape.z, row);
-                            } else {
-                                std::fill_n(row, shape.z, 0.0);
-                            }
-                        }
+            for (int x = 0; x < shape.x; ++x) {
+                for (int y = 0; y < shape.y; ++y) {
+                    const size_t dest = x * layer_pitch + y * row_pitch;
+                    if (full) {
+                        const size_t first = to_inner_flat_index_not_padded(
+                            multiindex<>(start.x + x, start.y + y, start.z));
+                        copy_multipole_rows(*neighbor.data.M, first, shape.z, multipoles + dest, stride);
+                        for (size_t c = 0; c < 3; ++c)
+                            std::copy_n(neighbor.data.x->component(c) + first, shape.z,
+                                centers + c * stride + dest);
+                    } else {
+                        for (size_t c = 0; c < neighbor.data.M->components(); ++c)
+                            std::fill_n(multipoles + c * stride + dest, shape.z, 0.0);
+                        for (size_t c = 0; c < 3; ++c)
+                            std::fill_n(centers + c * stride + dest, shape.z, 0.0);
                     }
                 }
-            };
-            stage_planes(multipoles, *neighbor.data.M, 20);
-            stage_planes(centers, *neighbor.data.x, 3);
+            }
             if (full)
                 return;
 
@@ -119,8 +120,7 @@ namespace fmm {
                 const auto pos = flat_index_to_multiindex_not_padded(list[cell].second);
                 const size_t index = (pos.x - start.x) * layer_pitch +
                     (pos.y - start.y) * row_pitch + (pos.z - start.z);
-                for (size_t c = 0; c < 20; ++c)
-                    multipoles[c * stride + index] = (*neighbor.data.M)(c, cell);
+                copy_multipole_rows(*neighbor.data.M, cell, 1, multipoles + index, stride);
                 for (size_t c = 0; c < 3; ++c)
                     centers[c * stride + index] = (*neighbor.data.x)(c, cell);
             }

@@ -183,7 +183,7 @@ private:
 #else
 	std::vector<std::array<real, 4>> G;
 #endif
-	std::shared_ptr<fmm_field<20>> M_ptr;
+	std::shared_ptr<multipole_field> M_ptr;
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	fmm_field<20> L;
 	fmm_field<NDIM> L_c;
@@ -201,6 +201,8 @@ private:
 	std::vector<real> U_out0;
 	std::vector<std::shared_ptr<fmm_field<NDIM>>> com_ptr;
 	static bool xpoint_eq(const xpoint &a, const xpoint &b);
+	void compute_stf_interactions(gsolve_type, const std::vector<interaction_type>&);
+	void compute_stf_boundary_interactions(gsolve_type, const geo::direction&, bool, const gravity_boundary_type&);
 	void compute_boundary_interactions_multipole_multipole(gsolve_type type, const std::vector<boundary_interaction_type> &,
 														   const gravity_boundary_type &);
 	void compute_boundary_interactions_monopole_monopole(gsolve_type type, const std::vector<boundary_interaction_type> &,
@@ -220,7 +222,7 @@ public:
 	static std::vector<std::string> get_field_names();
 	static std::vector<std::string> get_hydro_field_names();
 
-	fmm_field<20> &get_M() {
+	multipole_field &get_M() {
 		return *M_ptr;
 	}
 
