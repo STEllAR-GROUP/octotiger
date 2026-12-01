@@ -16,15 +16,16 @@ namespace unitiger_reconstruction {
 simd_options resolve_simd(scheme reconstruction, int width, hllc_layout layout) {
     if (reconstruction != scheme::weno3 && reconstruction != scheme::weno4)
         return {1, hllc_layout::face4};
-#if defined(__AVX512F__)
-    constexpr int preferred_width = 8;
-#elif defined(__AVX2__)
-    const int preferred_width = reconstruction == scheme::weno4 ? 4 : 8;
+#if __has_include(<experimental/simd>)
+    constexpr int native_width = std::experimental::native_simd<double>::size();
 #else
-    constexpr int preferred_width = 4;
+    constexpr int native_width = 1;
 #endif
-    return {width == 0 ? preferred_width : width,
-            layout == hllc_layout::automatic ? hllc_layout::face4 : layout};
+    // The largest scheduled group consists of two four-point faces.
+    constexpr int donors = std::min(native_width, 8);
+    static_assert(donors == 1 || donors == 2 || donors == 4 || donors == 8);
+    constexpr auto packing = native_width >= 8 ? hllc_layout::faces : hllc_layout::face4;
+    return {width == 0 ? donors : width, layout == hllc_layout::automatic ? packing : layout};
 }
 
 void reconstruct_face4(scheme reconstruction, const hydro::state_type& u,
@@ -66,6 +67,11 @@ void reconstruct_cells(scheme reconstruction, const hydro::state_type& u,
 }
 
 } // namespace
+
+void reconstruct_two_cells(scheme reconstruction, const hydro::state_type& u,
+        int first, const std::array<int,3>& strides, double dx, double* traces) {
+    reconstruct_cells<2>(reconstruction, u, first, strides, dx, traces);
+}
 
 void reconstruct_four_cells(scheme reconstruction, const hydro::state_type& u,
         int first, const std::array<int,3>& strides, double dx, double* traces) {

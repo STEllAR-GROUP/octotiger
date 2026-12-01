@@ -268,19 +268,24 @@ void check_packed_donors() {
         for (auto method : {scheme::weno3,scheme::weno4}) {
             std::array<double,8*trace_size> wide;
             std::array<double,4*trace_size> half;
+            std::array<double,2*trace_size> pair;
             std::array<double,trace_size> scalar;
 #ifndef NDEBUG
             wide.fill(std::numeric_limits<double>::signaling_NaN());
             half.fill(std::numeric_limits<double>::signaling_NaN());
+            pair.fill(std::numeric_limits<double>::signaling_NaN());
             scalar.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
             unitiger_reconstruction::reconstruct_eight_cells(method,u,first,strides,0.1,wide.data());
             for (int lane=0; lane<8; ++lane) {
+                if (lane%2==0)
+                    unitiger_reconstruction::reconstruct_two_cells(method,u,first+lane,strides,0.1,pair.data());
                 if (lane%4==0)
                     unitiger_reconstruction::reconstruct_four_cells(method,u,first+lane,strides,0.1,half.data());
                 unitiger_reconstruction::reconstruct_face4(method,u,first+lane,strides,0.1,scalar.data());
                 for (int i=0; i<trace_size; ++i) {
                     const double tolerance=2e-14*std::max(1.0,std::abs(scalar[i]));
+                    near("two donor face states",pair[(lane%2)*trace_size+i],scalar[i],tolerance);
                     near("four donor face states",half[(lane%4)*trace_size+i],scalar[i],tolerance);
                     near("eight donor face states",wide[lane*trace_size+i],scalar[i],tolerance);
                 }

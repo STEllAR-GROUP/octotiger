@@ -115,7 +115,7 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
 def check_simd_selection(binary, directory, browser):
     def execute(work, options):
         log = run(binary, work, "sod", *options, stop_time=None)
-        selection = re.search(r"^CWENO SIMD width ([148]), HLLC layout (face4|faces|sides)$", log, re.MULTILINE)
+        selection = re.search(r"^CWENO SIMD width ([1248]), HLLC layout (face4|faces)$", log, re.MULTILINE)
         steps = re.findall(r"^\d+ ([0-9.e+-]+) ([0-9.e+-]+)$", log, re.MULTILINE)
         if not selection or not steps or float(steps[-1][0]) != 1:
             raise RuntimeError(f"Sod did not report a solver selection and reach t=1: {log[-1000:]}")
@@ -131,16 +131,15 @@ def check_simd_selection(binary, directory, browser):
         reference = directory / f"weno{order}"
         reference.mkdir()
         selected, steps, snapshot = execute(reference, scheme)
-        if selected not in {("8", "face4"), ("4", "face4")}:
+        if selected not in {("8", "faces"), ("4", "face4"), ("2", "face4"), ("1", "face4")}:
             raise RuntimeError(f"Unexpected automatic WENO{order} selection {selected}")
         for w, l in dict.fromkeys([("auto", "auto"), selected, ("1", "auto"),
                                   ("4", "face4"), ("8", "face4"), ("auto", "faces"),
-                                  ("auto", "sides"), ("8", "faces"), ("8", "sides")]):
+                                  ("2", "face4"), ("8", "faces"), ("1", "faces")]):
             with tempfile.TemporaryDirectory(dir=directory) as temp:
                 work = Path(temp)
                 actual, other_steps, other_snapshot = execute(work, [
                     *scheme, f"--simd-width={w}", f"--hllc-layout={l}"])
-                # The best width may depend on a forced layout, and vice versa.
                 requested = all(option == "auto" or option == value
                                 for option, value in zip((w, l), actual))
                 if (not requested or ((w, l) == ("auto", "auto") and actual != selected)
@@ -196,15 +195,16 @@ def main(binary, problem, browser=None):
         run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
         run(binary, directory, "sod", "--time_integrator=other", error="Unknown time integrator")
         run(binary, directory, "sod", "--simd-width=3", error="4 or 8")
-        run(binary, directory, "sod", "--hllc-layout=other", error="faces or sides")
+        run(binary, directory, "sod", "--hllc-layout=other", error="face4 or faces")
         for suite in ("convergence", "--convergence"):
             run(binary, directory, suite, error="sets its own final time")
         run(binary, directory, "contact-wave", "--convergence", error="single problem")
         run(binary, directory, "sod", "--simd-width=4", "--hllc-layout=faces", "-C")
         check_evolution(directory, problem)
         run(binary, directory, "--problem", "sod", "--simd-width=8", "--hllc-layout=faces", "--compare")
-        for width in (4, 8):
-            run(binary, directory, "sod", f"--simd-width={width}", "--hllc-layout=sides", "--compare")
+        for width in (2, 4, 8):
+            run(binary, directory, "sod", f"--simd-width={width}", "--hllc-layout=face4", "--compare")
+        run(binary, directory, "sod", "--hllc-layout=sides", error="face4 or faces")
         run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3",
             "--time_integrator=rk3", "--compare")
         run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")

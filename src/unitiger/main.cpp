@@ -149,8 +149,8 @@ int main(int argc, char* argv[]) {
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
             ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
             ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
-            ("hllc-layout", po::value(&layout_name)->default_value("auto"), "3D HLLC SIMD layout: auto/face4 (four points on one face), faces (pair adjacent faces with eight donors), or sides (left/right pairs)")
-            ("simd-width", po::value(&width_name)->default_value("auto"), "3D CWENO donor cells per batch (auto, 1, 4 or 8)")
+            ("hllc-layout", po::value(&layout_name)->default_value("auto"), "3D HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
+            ("simd-width", po::value(&width_name)->default_value("auto"), "3D CWENO donor cells per batch (auto, 1, 2, 4 or 8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
@@ -172,8 +172,8 @@ int main(int argc, char* argv[]) {
         }
         po::notify(args);
         const auto reconstruction = unitiger_reconstruction::parse_scheme(reconstruction_name);
-        if (width_name != "auto" && width_name != "1" && width_name != "4" && width_name != "8")
-            throw std::invalid_argument("SIMD width must be auto, 1, 4 or 8");
+        if (width_name != "auto" && width_name != "1" && width_name != "2" && width_name != "4" && width_name != "8")
+            throw std::invalid_argument("SIMD width must be auto, 1, 2, 4 or 8");
         const int width = width_name == "auto" ? 0 : std::stoi(width_name);
         const auto simd = unitiger_reconstruction::resolve_simd(reconstruction, width,
             unitiger_reconstruction::parse_layout(layout_name));

@@ -20,7 +20,7 @@ inline Pack load_cells(const double* pointer) {
 
 template<int Width>
 struct batch_context {
-    static_assert(Width == 4 || Width == 8);
+    static_assert(Width == 2 || Width == 4 || Width == 8);
     using cell_pack = sx::fixed_size_simd<double,Width>;
     using Phys = physics<3>;
 #ifdef OCTOTIGER_MAX_NUMBER_FIELDS

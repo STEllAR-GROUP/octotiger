@@ -125,8 +125,8 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
 	("hydro_reconstruction", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy or ideal-gas CPU weno1, weno2, weno3, weno4")
 	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, or legacy")
-	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO batch width: 0 for auto, or 1, 4, 8")
-	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC SIMD layout: auto/face4 (one face), faces, or sides")
+	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO donor width: 0 for native, or 1, 2, 4, 8")
+	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
 	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
@@ -238,8 +238,8 @@ bool options::process_options(int argc, char *argv[]) {
 	n_fields = n_species + 10;
 	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
 	unitiger_reconstruction::parse_layout(hydro_hllc_layout);
-	if (hydro_simd_width != 0 && hydro_simd_width != 1 && hydro_simd_width != 4 && hydro_simd_width != 8)
-		throw std::invalid_argument("hydro_simd_width must be 0 (auto), 1, 4 or 8");
+	if (hydro_simd_width != 0 && hydro_simd_width != 1 && hydro_simd_width != 2 && hydro_simd_width != 4 && hydro_simd_width != 8)
+		throw std::invalid_argument("hydro_simd_width must be 0 (auto), 1, 2, 4 or 8");
 	if (hydro_riemann != "auto" && hydro_riemann != "hllc" && hydro_riemann != "legacy")
 		throw std::invalid_argument("hydro_riemann must be auto, hllc or legacy");
 	if (reconstruction != unitiger_reconstruction::scheme::legacy) {

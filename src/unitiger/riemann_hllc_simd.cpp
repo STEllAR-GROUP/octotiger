@@ -57,25 +57,26 @@ void recover(unsigned failed, const std::array<const double*,faces>& left,
 
 namespace sx = std::experimental;
 using face_pack = sx::fixed_size_simd<double,4>;
-template<std::size_t faces>
-using point_pack = sx::fixed_size_simd<double,4*faces>;
-
-// Neighboring faces need not have adjacent backing buffers. Join only the
-// current field's two four-point sequences and split the result on store.
-template<std::size_t faces>
-inline point_pack<faces> load_field(const std::array<const double*,faces>& u, int f) {
-    const face_pack a(u[0]+4*f, sx::element_aligned);
-    if constexpr (faces == 1) return a;
-    else {
+// A face always owns four adjacent quadrature values for each field.
+// Native packs wider than a face gather two sequences; narrow packs load
+// contiguous segments of one face.
+template<class Pack, std::size_t faces>
+inline Pack load_field(const std::array<const double*,faces>& u, int f, std::size_t first) {
+    if constexpr (Pack::size() <= 4) {
+        return Pack(u[first/4]+4*f+first%4, sx::element_aligned);
+    } else {
+        static_assert(Pack::size() == 8 && faces == 2);
+        const face_pack a(u[0]+4*f, sx::element_aligned);
         const face_pack b(u[1]+4*f, sx::element_aligned);
-        return sx::static_simd_cast<point_pack<faces>>(sx::concat(a,b));
+        return sx::static_simd_cast<Pack>(sx::concat(a,b));
     }
 }
 
-template<std::size_t faces>
-inline void store_field(const std::array<double*,faces>& flux, int f, const point_pack<faces>& v) {
-    if constexpr (faces == 1) v.copy_to(flux[0]+4*f, sx::element_aligned);
-    else {
+template<class Pack, std::size_t faces>
+inline void store_field(const std::array<double*,faces>& flux, int f, std::size_t first, const Pack& v) {
+    if constexpr (Pack::size() <= 4) {
+        v.copy_to(flux[first/4]+4*f+first%4, sx::element_aligned);
+    } else {
         const auto halves = sx::split<face_pack>(v);
         for (std::size_t i = 0; i < faces; ++i) halves[i].copy_to(flux[i]+4*f, sx::element_aligned);
     }
@@ -93,29 +94,28 @@ struct side {
     typename Pack::mask_type valid;
 };
 
-template<std::size_t faces>
-side<point_pack<faces>> primitive(const std::array<const double*,faces>& u, int dim,
-        const point_pack<faces>& face_speed) {
-    using pack = point_pack<faces>;
+template<class pack, std::size_t faces>
+side<pack> primitive(const std::array<const double*,faces>& u, int dim,
+        const pack& face_speed, std::size_t first) {
     using mask = typename pack::mask_type;
-    const pack rho = load_field(u,Phys::rho_i);
+    const pack rho = load_field<pack>(u,Phys::rho_i,first);
     const pack inv = 1.0 / rho;
-    const pack m = load_field(u,Phys::sx_i+dim);
+    const pack m = load_field<pack>(u,Phys::sx_i+dim,first);
     const pack normal = m*inv;
     pack transverse(0.0);
     for (int d = 0; d < 3; ++d) {
         if (d == dim) continue;
-        const pack mt = load_field(u,Phys::sx_i+d);
+        const pack mt = load_field<pack>(u,Phys::sx_i+d,first);
         transverse += (0.5*mt)*(mt*inv);
     }
     const pack kinetic = (0.5*m)*normal + transverse;
-    const pack energy = load_field(u,Phys::egas_i);
+    const pack energy = load_field<pack>(u,Phys::egas_i,first);
     pack internal = energy - kinetic;
     const mask entropy = internal <= Phys::de_switch_1*energy;
     if (sx::any_of(entropy)) {
         // Only the dual-energy lanes need the fractional power.
-        for (std::size_t q = 0; q < 4*faces; ++q)
-            if (entropy[q]) internal[q] = std::pow(u[q/4][4*Phys::tau_i+q%4], Phys::fgamma_);
+        for (std::size_t q = 0; q < pack::size(); ++q)
+            if (entropy[q]) internal[q] = std::pow(u[(first+q)/4][4*Phys::tau_i+(first+q)%4], Phys::fgamma_);
     }
     const pack pressure = (Phys::fgamma_-1.0)*internal;
     const pack sound = sx::sqrt(Phys::fgamma_*(pressure*inv));
@@ -148,64 +148,21 @@ inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const 
         & (internal > 0.0) & sx::isfinite(internal)};
 }
 
-// Select a four-point face from either half of an eight-lane state.
-template<int half>
-inline face_pack side_half(const point_pack<2>& values) {
-    return sx::split<face_pack>(values)[half];
-}
-template<int half>
-inline face_pack::mask_type side_half(const point_pack<2>::mask_type& values) {
-    return sx::split<face_pack::mask_type>(values)[half];
-}
-template<int half>
-inline side<face_pack> side_half(const side<point_pack<2>>& v) {
-    return {side_half<half>(v.rho), side_half<half>(v.energy), side_half<half>(v.velocity),
-        side_half<half>(v.pressure), side_half<half>(v.sound), side_half<half>(v.transverse),
-        side_half<half>(v.valid)};
-}
-inline point_pack<2> join_sides(const face_pack& left, const face_pack& right) {
-    return sx::static_simd_cast<point_pack<2>>(sx::concat(left,right));
-}
-#endif
-
-template<std::size_t faces, bool side_lanes=false>
-void hllc_faces(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
+template<class pack, std::size_t faces>
+unsigned hllc_chunk(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
         int nf, int dim, const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
-        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts, energy_flux energy_form) {
-    static_assert(faces == 1 || faces == 2);
-    constexpr unsigned all_lanes = (1u << (4*faces)) - 1;
-    if (dim < 0 || dim >= 3) throw std::out_of_range("Unitiger Riemann axis is out of range");
-#if __has_include(<experimental/simd>)
-    using pack = point_pack<faces>;
+        const std::array<double*,faces>& flux, lanes<faces>& speed, std::size_t first, energy_flux energy_form) {
     using mask = typename pack::mask_type;
-    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0) {
-        recover(all_lanes, left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
-        return;
-    }
-    const pack w(face_speed.data(), sx::element_aligned);
-    // Four independent left traces occupy lanes 0-3, the four matching
-    // right traces lanes 4-7. Each pair shares one physical face velocity.
-    const auto primitives = [&] {
-        if constexpr (side_lanes) {
-            static_assert(faces == 1);
-            return primitive<2>({left[0],right[0]}, dim, join_sides(w,w));
-        } else return std::array{primitive(left,dim,w), primitive(right,dim,w)};
-    }();
-    const auto l = [&] {
-        if constexpr (side_lanes) return side_half<0>(primitives);
-        else return primitives[0];
-    }();
-    const auto r = [&] {
-        if constexpr (side_lanes) return side_half<1>(primitives);
-        else return primitives[1];
-    }();
+    const pack w(face_speed.data()+first, sx::element_aligned);
+    const auto l = primitive(left,dim,w,first);
+    const auto r = primitive(right,dim,w,first);
     const pack davis_l = sx::min(l.velocity-l.sound, r.velocity-r.sound);
     const pack davis_r = sx::max(l.velocity+l.sound, r.velocity+r.sound);
     mask valid = l.valid & r.valid & sx::isfinite(davis_l) & sx::isfinite(davis_r)
                        & (davis_l < davis_r);
     const pack sl = sx::min(pack(0.0), davis_l);
     const pack sr = sx::max(pack(0.0), davis_r);
-    sx::max(-sl, sr).copy_to(speed.data(), sx::element_aligned);
+    sx::max(-sl, sr).copy_to(speed.data()+first, sx::element_aligned);
     const mask upwind = (sl == 0.0) | (sr == 0.0);
     const pack ql = l.rho*(sl-l.velocity);
     const pack qr = r.rho*(sr-r.velocity);
@@ -235,11 +192,11 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
     const mask donor = mass >= 0.0;
     const pack transport = mass/select(donor, l.rho, r.rho);
     const auto advected = [&](int f) {
-        return transport*select(donor, load_field(left,f), load_field(right,f));
+        return transport*select(donor, load_field<pack>(left,f,first), load_field<pack>(right,f,first));
     };
     const auto store = [&](int f, const pack& v) {
         valid &= sx::isfinite(v);
-        store_field(flux, f, v);
+        store_field(flux, f, first, v);
     };
     store(Phys::rho_i, mass);
     store(Phys::tau_i, advected(Phys::tau_i));
@@ -253,7 +210,7 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
 #endif
     for (int d = 0; d < 3; ++d) {
         const int f = Phys::sx_i+d;
-        const pack ml = load_field(left,f), mr = load_field(right,f);
+        const pack ml = load_field<pack>(left,f,first), mr = load_field<pack>(right,f,first);
         pack momentum = advect*select(from_left, ml, mr);
         if (d == dim) momentum = select(upwind, momentum, mass*normal) + pressure;
         store(f, momentum);
@@ -262,14 +219,35 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
     for (int d = 0; d < 3; ++d) {
         const int j = (d+1)%3, k = (d+2)%3;
         store(Phys::lx_i+d, advected(Phys::lx_i+d)
-              + pack(point[j].data(),sx::element_aligned)*stress[k] - pack(point[k].data(),sx::element_aligned)*stress[j]);
+              + pack(point[j].data()+first,sx::element_aligned)*stress[k] - pack(point[k].data()+first,sx::element_aligned)*stress[j]);
     }
-    if (sx::all_of(valid)) return;
+    if (sx::all_of(valid)) return 0;
     unsigned failed = 0;
-    for (std::size_t q = 0; q < 4*faces; ++q)
-        if (!valid[q]) failed |= 1u << q;
-#else
-    constexpr unsigned failed = all_lanes;
+    for (std::size_t lane = 0; lane < pack::size(); ++lane)
+        if (!valid[lane]) failed |= 1u << (first+lane);
+    return failed;
+}
+#endif
+
+template<std::size_t faces>
+void hllc_faces(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
+        int nf, int dim, const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
+        const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts, energy_flux energy_form) {
+    static_assert(faces == 1 || faces == 2);
+    constexpr std::size_t points = 4*faces;
+    if (dim < 0 || dim >= 3) throw std::out_of_range("Unitiger Riemann axis is out of range");
+    unsigned failed = (1u << points) - 1;
+#if __has_include(<experimental/simd>)
+    using native = sx::native_simd<double>;
+    // A boundary or an odd tail can supply just one four-point face.
+    using pack = std::conditional_t<(native::size() <= points), native, sx::fixed_size_simd<double,points>>;
+    static_assert(points % pack::size() == 0);
+    if (Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0) {
+        failed = 0;
+        for (std::size_t first = 0; first < points; first += pack::size())
+            failed |= hllc_chunk<pack>(left, right, nf, dim, point, face_speed, flux, speed, first, energy_form);
+        if (failed == 0) return;
+    }
 #endif
     recover(failed, left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
 }
@@ -280,12 +258,6 @@ void hllc_face4(const double* left, const double* right, int nf, int dim,
         const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
         double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
     hllc_faces<1>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
-}
-
-void hllc_face4_sides8(const double* left, const double* right, int nf, int dim,
-        const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
-        double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
-    hllc_faces<1,true>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
 }
 
 void hllc_face8(const std::array<const double*,2>& left, const std::array<const double*,2>& right,
