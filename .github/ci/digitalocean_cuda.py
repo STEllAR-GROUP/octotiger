@@ -124,6 +124,20 @@ bash .github/ci/test_octotiger.sh cuda
 
 
 def provision(name, repository, sha):
+    if os.environ.get("USE_H100") == "true":
+        size, limit = "gpu-h100x1-80gb", 4.41
+    else:
+        size, limit = "gpu-4000adax1-20gb", 0.76
+    catalog = api("GET", "sizes?gpu_minimum=1&gpu_maximum=1&per_page=200")["sizes"]
+    plan = next((entry for entry in catalog if entry["slug"] == size), None)
+    if not plan or REGION not in plan["regions"] or not plan["available"]:
+        raise RuntimeError(f"DigitalOcean currently does not offer {size} in {REGION}")
+    if round(plan["price_hourly"], 4) > limit:
+        raise RuntimeError(f"DigitalOcean's price for {size} exceeds the approved ${limit:.2f}/hour")
+    image = api("GET", f"images/{IMAGE}")["image"]
+    if REGION not in image["regions"]:
+        raise RuntimeError(f"Image {IMAGE} is currently unavailable in {REGION}")
+    print(f"Requesting one {size} in {REGION} with image {IMAGE} (ID {image['id']})", flush=True)
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         for key in ("host", "client"):
@@ -151,20 +165,26 @@ def provision(name, repository, sha):
             key = api("POST", "account/keys", {"name": name, "public_key": public})
             key_id = key["ssh_key"]["id"]
             uncertain = "droplets"
-            size = "gpu-h100x1-80gb" if os.environ.get("USE_H100") == "true" else "gpu-4000adax1-20gb"
-            print(f"Requesting one {size} in {REGION}", flush=True)
             try:
                 result = api("POST", "droplets", {
-                    "name": name, "size": size, "image": IMAGE, "region": REGION,
+                    "name": name, "size": size, "image": image["id"], "region": REGION,
                     "ssh_keys": [key_id], "user_data": "#cloud-config\n" + json.dumps(config),
                 })
             except HTTPError as error:
                 if error.code == 422:
                     uncertain = None
-                    detail = error.read(2048).lower()
-                    reason = "Check the GPU size, image and region in the DigitalOcean dashboard."
-                    if any(word in detail for word in (b"capacity", b"unavailable", b"sold out")):
-                        reason = "DigitalOcean reports insufficient GPU capacity for this plan."
+                    # Print the provider's validation message, excluding request data and credentials.
+                    reason = "No public validation message was returned."
+                    try:
+                        detail = json.loads(error.read(8192)).get("message")
+                    except (ValueError, AttributeError):
+                        detail = None
+                    if isinstance(detail, str) and not re.search(
+                        r"PRIVATE KEY|user.data|#cloud-config|ssh-ed25519|Bearer ", detail, re.I
+                    ):
+                        detail = re.sub(r"\S+@\S+|https?://\S+|[A-Za-z0-9+/=_-]{32,}",
+                                        "[redacted]", detail)
+                        reason = " ".join(detail.split())[:450]
                     raise RuntimeError(
                         f"DigitalOcean rejected {size} in {REGION} (422). {reason}"
                     ) from error

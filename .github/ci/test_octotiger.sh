@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Octo-Tiger and run its CPU suite or native CUDA Sod regression on Ubuntu 24.04.
+# Build Octo-Tiger and run its CPU suite or native CUDA Sod regression on Ubuntu.
 # Distributed under the Boost Software License, Version 1.0.
 set -euo pipefail
 
