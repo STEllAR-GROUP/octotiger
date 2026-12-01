@@ -77,7 +77,7 @@ struct face_output {
     double& operator[](std::size_t field) const { return flux[dim][field][cell]; }
 };
 
-// Limiting each conserved slope independently can overshoot the kinetic
+// Componentwise limiting can overshoot the kinetic
 // energy or break sum(rho_s) = rho. Recover an inadmissible face from its
 // own mean, which may itself rely on the dual-energy entropy tracer.
 template<int D, class Physics>
@@ -102,6 +102,56 @@ void protect_linear_trace(std::vector<double>& trace, const hydro::state_type& u
     }
 }
 
+// Limit momentum and energy differences in the center cell's rest frame.
+// There a pure contact is a density jump with zero momentum and energy jumps.
+// Transforming the limited differences back keeps that contact in pressure
+// and velocity equilibrium even when its advected density has steep slopes.
+template<int D, class Physics>
+void linear_trace(std::vector<double>& trace, const hydro::state_type& u, int cell,
+        int stride, double offset) {
+    static_assert(Physics::rho_i == 0 && Physics::egas_i == 1);
+    const auto increment = [offset](double backward, double forward) {
+        return offset*minmod_theta(backward, forward, 4.0/3.0);
+    };
+    const auto limited_scalar = [&](int f) {
+        const auto& field = u[f];
+        return field[cell] + increment(field[cell]-field[cell-stride], field[cell+stride]-field[cell]);
+    };
+
+    const auto& rho = u[Physics::rho_i];
+    const double dr_back = rho[cell]-rho[cell-stride], dr_fwd = rho[cell+stride]-rho[cell];
+    const double face_rho = rho[cell] + increment(dr_back, dr_fwd);
+    const double dr_face = face_rho-rho[cell];
+    const double inv_rho = 1.0/rho[cell];
+    const auto& energy = u[Physics::egas_i];
+    double de_back = energy[cell]-energy[cell-stride], de_fwd = energy[cell+stride]-energy[cell];
+    double face_energy = energy[cell], speed_squared = 0.0;
+    unitiger_weno::detail::scratch<double,D> face_momentum;
+    for (int d = 0; d < D; ++d) {
+        const auto& m = u[Physics::sx_i+d];
+        const double v = m[cell]*inv_rho;
+        const double dm_back = m[cell]-m[cell-stride], dm_fwd = m[cell+stride]-m[cell];
+        const double dm_rest = increment(dm_back-v*dr_back, dm_fwd-v*dr_fwd);
+        face_momentum[d] = m[cell] + dm_rest + v*dr_face;
+        de_back -= v*dm_back;
+        de_fwd -= v*dm_fwd;
+        speed_squared += v*v;
+        face_energy += v*dm_rest;
+    }
+    const double specific_kinetic = 0.5*speed_squared;
+    face_energy += specific_kinetic*dr_face +
+        increment(de_back+specific_kinetic*dr_back, de_fwd+specific_kinetic*dr_fwd);
+
+    trace.clear();
+    trace.push_back(face_rho);
+    trace.push_back(face_energy);
+    for (int f = 2; f < Physics::sx_i; ++f) trace.push_back(limited_scalar(f));
+    for (double m : face_momentum) trace.push_back(m);
+    for (int f = Physics::sx_i+D; f < static_cast<int>(u.size()); ++f)
+        trace.push_back(limited_scalar(f));
+    protect_linear_trace<D,Physics>(trace, u, cell);
+}
+
 template<bool linear, int D, int N, class Physics, class Flux, class Solve>
 timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type& u,
         Flux& flux, const hydro::x_type& x, double omega, stage_capture<D>* capture, Solve solve) {
@@ -117,22 +167,16 @@ timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type&
         const int stride = geo.H_DN[dim];
         const auto& faces = geo.get_indexes(geo.H_BW, geo.face_pts()[dim][0]);
         for (const int cell : faces) {
-            left.clear();
-            right.clear();
-            for (const auto& field : u) {
-                double ul = field[cell-stride], ur = field[cell];
-                if constexpr (linear) {
-                    constexpr double theta = 4.0/3.0;
-                    const double across = ur-ul;
-                    ul += 0.5*minmod_theta(ul-field[cell-2*stride], across, theta);
-                    ur -= 0.5*minmod_theta(across, field[cell+stride]-ur, theta);
-                }
-                left.push_back(ul);
-                right.push_back(ur);
-            }
             if constexpr (linear) {
-                protect_linear_trace<D,Physics>(left, u, cell-stride);
-                protect_linear_trace<D,Physics>(right, u, cell);
+                linear_trace<D,Physics>(left, u, cell-stride, stride, 0.5);
+                linear_trace<D,Physics>(right, u, cell, stride, -0.5);
+            } else {
+                left.clear();
+                right.clear();
+                for (const auto& field : u) {
+                    left.push_back(field[cell-stride]);
+                    right.push_back(field[cell]);
+                }
             }
             std::array<double,D> point;
             for (int d = 0; d < D; ++d) point[d] = x[d][cell];

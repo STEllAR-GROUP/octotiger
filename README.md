@@ -57,11 +57,11 @@ Select spatial reconstruction and time integration independently. The defaults a
 | Reconstruction | Face states and flux integration |
 | --- | --- |
 | `weno3` | CWENO3 quadratic from the cell, its six face neighbors and eight corner neighbors in 3D. Each face uses four Gauss points in 3D, two in 2D and one in 1D. |
-| `weno2` | Piecewise linear in each conserved field, with the generalized minmod limiter at θ = 4/3 applied to face-normal differences. One Riemann solve at the center of each face. |
+| `weno2` | Piecewise linear with generalized minmod at θ = 4/3 on face-normal differences. The Euler slopes use the conserved-to-primitive Jacobian frozen at the donor cell. One Riemann solve at the center of each face. |
 | `weno1` | Piecewise constant cell averages. One Riemann solve at the center of each face. |
 | `legacy` | Original PPM reconstruction and face quadrature. |
 
-In 3D, both lower-order methods use the six face centers. With `weno2`, an inadmissible extrapolated state reverts to its own cell average. Reconstructed species densities are rescaled to sum to the reconstructed total density when their sum is positive.
+In 3D, both lower-order methods use the six face centers. For ideal gas on the total-energy branch, the limited Euler differences are proportional to density, velocity and pressure differences. A density jump moving at uniform pressure and velocity therefore carries zero pressure and velocity slopes. With `weno2`, an inadmissible extrapolated state reverts to its own cell average. Reconstructed species densities are rescaled to sum to the reconstructed total density when their sum is positive.
 
 The time integrators are three-stage Shu–Osher TVD RK3 (`rk3`), two-stage Shu–Osher TVD RK2 (`rk2`), and forward Euler (`rk1`). For example, `unitiger mms --reconstruction=weno2 --time_integrator=rk2` measures the second-order pair. Select `--reconstruction=legacy --time_integrator=rk2` to reproduce the historical PPM snapshot update.
 

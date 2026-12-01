@@ -32,7 +32,7 @@ const char* reconstruction_description(unitiger_reconstruction::scheme reconstru
     case scheme::legacy: return "PPM";
     case scheme::weno3: return three_dimensions ? "15-cell CWENO3, four Gauss points per face"
                                                : "1D CWENO3, one point per face";
-    case scheme::weno2: return "piecewise linear, minmod theta=4/3, one point at each face center";
+    case scheme::weno2: return "piecewise linear, frozen-Jacobian minmod theta=4/3, one point at each face center";
     case scheme::weno1: return "piecewise constant, one point at each face center";
     }
     throw std::invalid_argument("Unknown reconstruction");
