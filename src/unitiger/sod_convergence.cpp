@@ -6,8 +6,7 @@
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
-#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
-#include "octotiger/unitiger/riemann_flux.hpp"
+#include "octotiger/unitiger/reconstruction_flux.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,7 +53,7 @@ void fill_transmissive(hydro::state_type& u) {
 }
 
 template<int N>
-grid_result evolve(unitiger_riemann::solver selected) {
+grid_result evolve(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
     using geo = cell_geometry<1, N>;
     using clock = std::chrono::steady_clock;
     constexpr int b = geo::H_BW;
@@ -89,8 +88,8 @@ grid_result evolve(unitiger_riemann::solver selected) {
         initial = u;
         double dt = 0.0;
         for (const double beta : {1.0, 0.25, 2.0/3.0}) {
-            const auto& q = computer.reconstruct(u, x, 0.0);
-            const double speed = unitiger_riemann::flux(selected, computer, u, q, flux, x, 0.0, &fallbacks).a;
+            const double speed = unitiger_reconstruction::stage_flux(
+                reconstruction, selected, computer, u, flux, x, 0.0, &fallbacks).a;
             if (!(speed > 0.0 && std::isfinite(speed))) throw std::runtime_error("Invalid Sod wave speed");
             if (beta == 1.0) {
                 dt = std::min(dx/(6.0*speed), final_time-t);
@@ -120,11 +119,11 @@ grid_result evolve(unitiger_riemann::solver selected) {
 
 } // namespace
 
-void run_study(unitiger_riemann::solver selected, std::ostream& out) {
+void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction, std::ostream& out) {
     phys::set_fgamma(gamma);
     out << "Planar Sod shock tube on [-0.5,0.5], diaphragm at x=0.\n"
         << "Ideal gas gamma=1.4. Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n"
-        << "Transmissive boundaries, Unitiger PPM, SSP/TVD RK3, CFL=1/6; final time 0.2.\n"
+        << "Transmissive boundaries, SSP/TVD RK3, CFL=1/6; final time 0.2.\n"
         << "Cell averages of the analytic Riemann solution supply the reference.\n"
         << "Evolution measures single-thread wall time, excluding initialization and reference evaluation.\n";
     constexpr const char* labels[] = {"density", "momentum x", "total gas energy"};
@@ -133,7 +132,7 @@ void run_study(unitiger_riemann::solver selected, std::ostream& out) {
     for (const auto grid : grids) {
         // Reconstruction scratch is thread-local and specialized by grid size.
         // Finish one worker before allocating the next grid's workspace.
-        const auto row = std::async(std::launch::async, grid, selected).get();
+        const auto row = std::async(std::launch::async, grid, selected, reconstruction).get();
         out << "\nGrid " << row.cells << " cells, " << row.steps << " steps, final time "
             << std::defaultfloat << std::setprecision(17) << row.time << "\n"
             << "Evolution " << std::fixed << std::setprecision(6) << row.seconds << " s, "

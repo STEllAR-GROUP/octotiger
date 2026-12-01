@@ -37,9 +37,9 @@ void write_grid(std::ostream& out, const grid_result& row, const grid_result* pr
 }
 } // namespace
 
-void run_study(unitiger_riemann::solver selected, std::ostream& out) {
+void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction, std::ostream& out) {
     out << fftw_version << "\n" << profile_description() << "\n"
-        << "Periodic unit cube, uniform finite-volume cells. Unitiger PPM reconstruction.\n"
+        << "Periodic unit cube, uniform finite-volume cells.\n"
         << "SSP/TVD RK3, CFL = 1/6, dt = dx / (6 * maximum face wave speed).\n"
         << "48 coarse steps set the target time. The final step on each finer grid is clipped to that time.\n"
         << "Momentum vector uses Euclidean length per cell.\n"
@@ -54,7 +54,7 @@ void run_study(unitiger_riemann::solver selected, std::ostream& out) {
         const auto start = clock_type::now();
         // Legacy hydro keeps reconstruction buffers in thread-local storage.
         // Join each worker before starting the next grid to reclaim those buffers.
-        const auto result = std::async(std::launch::async, run_grid, n, target, selected).get();
+        const auto result = std::async(std::launch::async, run_grid, n, target, selected, reconstruction).get();
         const double elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
         if (n == 8) {
             target = result.final_time;

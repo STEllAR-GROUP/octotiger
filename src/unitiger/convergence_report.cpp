@@ -86,7 +86,7 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
     }
 }
 
-void run(study experiment, unitiger_riemann::solver selected) {
+void run(study experiment, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
     const bool mms = experiment == study::mms;
@@ -102,15 +102,19 @@ void run(study experiment, unitiger_riemann::solver selected) {
     out << "CPU " << proc_value("/proc/cpuinfo", "model name")
         << ", allowed logical CPUs " << proc_value("/proc/self/status", "Cpus_allowed_list") << "\n";
 #endif
-    out << "Riemann solver: " << unitiger_riemann::name(selected)
+    out << "Reconstruction: " << unitiger_reconstruction::name(reconstruction)
+        << (reconstruction == unitiger_reconstruction::scheme::legacy ? " (PPM)" :
+            mms ? " (15-cell CWENO3; four Gauss points per face)" :
+                  " (1D CWENO3; one point per face)") << '\n'
+        << "Riemann solver: " << unitiger_riemann::name(selected)
         << (selected == unitiger_riemann::solver::hllc
             ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
             : " (original two-wave flux).\n")
         << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)).\n"
         << "Relative errors divide by the corresponding exact norm on the same grid.\n"
         << "Orders p = log2(coarse error / fine error).\n";
-    if (mms) unitiger_mms::run_study(selected, out);
-    else unitiger_sod::run_study(selected, out);
+    if (mms) unitiger_mms::run_study(selected, reconstruction, out);
+    else unitiger_sod::run_study(selected, reconstruction, out);
     out << "\nStudy complete.\n";
     out.close();
 }

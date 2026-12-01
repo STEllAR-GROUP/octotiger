@@ -5,8 +5,7 @@
 #include "octotiger/unitiger/mms_profile.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
-#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
-#include "octotiger/unitiger/riemann_flux.hpp"
+#include "octotiger/unitiger/reconstruction_flux.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -68,7 +67,7 @@ void fill_periodic(hydro::state_type& u) {
 }
 
 template<int N>
-grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
+grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
     using geo = cell_geometry<3, N>;
     using clock = std::chrono::steady_clock;
     constexpr int cells = N*N*N, b = geo::H_BW, h = geo::H_NX;
@@ -129,8 +128,8 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
         // independently manufactured cell-average source.
         for (int stage = 0; stage < 3; ++stage) {
             const auto hydro_start = clock::now();
-            const auto& q = hydro.reconstruct(u, x, 0.0);
-            const double speed = unitiger_riemann::flux(selected, hydro, u, q, flux, x, 0.0, &fallbacks).a;
+            const double speed = unitiger_reconstruction::stage_flux(
+                reconstruction, selected, hydro, u, flux, x, 0.0, &fallbacks).a;
             hydro_elapsed += clock::now() - hydro_start;
             if (!(speed > 0.0) || !std::isfinite(speed)) {
                 throw std::runtime_error("Invalid MMS hydro wave speed");
@@ -218,14 +217,15 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
 
 } // namespace
 
-grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected) {
+grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
+        unitiger_reconstruction::scheme reconstruction) {
     if (n != 8 && (!(final_time > 0.0) || !std::isfinite(final_time))) {
         throw std::invalid_argument("Fine MMS grids require the 8^3 final time");
     }
     switch (n) {
-    case 8:  return evolve<8>(final_time, selected);
-    case 16: return evolve<16>(final_time, selected);
-    case 32: return evolve<32>(final_time, selected);
+    case 8:  return evolve<8>(final_time, selected, reconstruction);
+    case 16: return evolve<16>(final_time, selected, reconstruction);
+    case 32: return evolve<32>(final_time, selected, reconstruction);
     default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }

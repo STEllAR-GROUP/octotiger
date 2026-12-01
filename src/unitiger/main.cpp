@@ -22,15 +22,14 @@
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
-#include "octotiger/unitiger/riemann_flux.hpp"
+#include "octotiger/unitiger/reconstruction_flux.hpp"
 #include "octotiger/unitiger/hydro_impl/output.hpp"
-#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 
 namespace {
 
 template<int D, int N>
 void run_test(typename physics<D>::test_type problem, double stop_time, bool create, bool compare,
-        unitiger_riemann::solver selected) {
+        unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
     using phys = physics<D>;
     using geo = cell_geometry<D, N>;
     hydro_computer<D, N, phys> computer;
@@ -59,14 +58,20 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     }
 
     const auto name = phys::get_test_type_string(problem);
-    auto reference = [&](int step, const hydro::recon_type<D>& Q) {
+    const bool weno = reconstruction == unitiger_reconstruction::scheme::weno3;
+    unitiger_reconstruction::stage_capture<D> captured;
+    auto reference = [&](int step) {
+        const auto& q = *captured.traces;
         if (create) {
             computer.outputU(U, step, name);
-            computer.outputQ(Q, step, name);
+            if (weno) unitiger_io::reference<'Q', true>(computer, q, nf, step, name, true);
+            else computer.outputQ(q, step, name);
             computer.outputF(F, step, name);
-        } else if (compare) {
-            if (computer.compareU(U, step, name) != 1 || computer.compareQ(Q, step, name) != 1 ||
-                computer.compareF(F, step, name) != 1) {
+        } else {
+            const bool matches_q = weno
+                ? unitiger_io::reference<'Q', true>(computer, q, nf, step, name, false) == 1
+                : computer.compareQ(q, step, name) == 1;
+            if (!matches_q || computer.compareU(U, step, name) != 1 || computer.compareF(F, step, name) != 1) {
                 throw std::runtime_error("Missing or mismatched " + name + " reference at " +
                     (step < 0 ? std::string("final state") : "step " + std::to_string(step)));
             }
@@ -80,24 +85,27 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     double t = 0.0;
     int iter = 0, output = 0;
     computer.output(U, X, output++, t);
+    // CWENO uses SSPRK3. Legacy snapshots retain their SSPRK2 update.
+    constexpr double rk2[] = {1.0, 0.5}, rk3[] = {1.0, 0.25, 2.0/3.0};
+    const double* beta = weno ? rk3 : rk2;
+    const int stages = weno ? 3 : 2;
     while (t < stop_time) {
         U0 = U;
-        const auto& q1 = computer.reconstruct(U, X, omega);
-        const double speed = unitiger_riemann::flux(selected, computer, U, q1, F, X, omega).a;
-        if (!(speed > 0.0) || !std::isfinite(speed)) {
-            throw std::runtime_error("Invalid maximum hydro wave speed");
+        double dt = 0.0;
+        for (int stage = 0; stage < stages; ++stage) {
+            auto* capture = (create || compare) && stage == stages-1 ? &captured : nullptr;
+            const double speed = unitiger_reconstruction::stage_flux(
+                reconstruction, selected, computer, U, F, X, omega, nullptr, capture).a;
+            if (!(speed > 0.0) || !std::isfinite(speed)) {
+                throw std::runtime_error("Invalid maximum hydro wave speed");
+            }
+            if (stage == 0) {
+                dt = std::min(cfl * dx / speed, stop_time - t);
+                if (!(t + dt > t)) throw std::runtime_error("Hydro timestep does not advance time");
+            }
+            computer.advance(U0, U, F, X, dx, dt, beta[stage], omega);
+            computer.boundaries(U, X);
         }
-        const double dt = std::min(cfl * dx / speed, stop_time - t);
-        if (!(t + dt > t)) {
-            throw std::runtime_error("Hydro timestep does not advance time");
-        }
-        computer.advance(U0, U, F, X, dx, dt, 1.0, omega);
-        computer.boundaries(U, X);
-
-        const auto& q2 = computer.reconstruct(U, X, omega);
-        unitiger_riemann::flux(selected, computer, U, q2, F, X, omega);
-        computer.advance(U0, U, F, X, dx, dt, 0.5, omega);
-        computer.boundaries(U, X);
         computer.post_process(U, X, dx);
         computer.boundaries(U, X);
 
@@ -109,9 +117,9 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         }
         std::printf("%d %e %e\n", iter, t, dt);
         if (create || compare) {
-            reference(iter, q2);
+            reference(iter);
             if (t >= stop_time) {
-                reference(-1, q2);
+                reference(-1);
             }
         }
     }
@@ -134,12 +142,13 @@ int main(int argc, char* argv[]) {
 
     try {
         namespace po = boost::program_options;
-        std::string problem, riemann;
+        std::string problem, riemann, reconstruction_name;
         double stop_time;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
+            ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "Reconstruction: weno3 (CWENO3) or legacy (PPM)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("sod-convergence", "Measure 1D shock tube convergence against exact Sod cell averages (also: unitiger sod-convergence)")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
@@ -157,6 +166,11 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
+        using unitiger_reconstruction::scheme;
+        if (reconstruction_name != "weno3" && reconstruction_name != "legacy") {
+            throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno3 or legacy)");
+        }
+        const auto reconstruction = reconstruction_name == "weno3" ? scheme::weno3 : scheme::legacy;
         using unitiger_riemann::solver;
         if (riemann != "hllc" && riemann != "legacy") {
             throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc or legacy)");
@@ -180,12 +194,12 @@ int main(int argc, char* argv[]) {
                 throw std::invalid_argument(study_name + " sets its own final time and uses an analytic reference");
             }
             using unitiger_convergence::study;
-            unitiger_convergence::run(mms ? study::mms : study::sod, selected);
+            unitiger_convergence::run(mms ? study::mms : study::sod, selected, reconstruction);
             return EXIT_SUCCESS;
         }
         std::srand(123);
         if (problem == "sod") {
-            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected);
+            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction);
         } else {
             using phys = physics<2>;
             phys::test_type test;
@@ -194,7 +208,7 @@ int main(int argc, char* argv[]) {
             else if (problem == "kh") test = phys::KH;
             else if (problem == "blast") test = phys::BLAST;
             else throw std::invalid_argument("Unknown Unitiger problem: " + problem + " (see --help for supported names)");
-            run_test<2, 64>(test, stop_time, create, compare, selected);
+            run_test<2, 64>(test, stop_time, create, compare, selected, reconstruction);
         }
     } catch (const std::exception& e) {
         std::cerr << "unitiger: " << e.what() << '\n';

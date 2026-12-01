@@ -123,7 +123,7 @@ inline std::string reference_filename(const std::string& problem, char field, in
 
 // Reference rows use the solver's field, direction and cell order. Only the
 // reconstructed cells and faces actually computed by the kernels are stored.
-template<char Quantity, int NDIM, int INX, class Fields>
+template<char Quantity, bool PackedFaces = false, int NDIM, int INX, class Fields>
 int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, int num,
         const std::string& problem, bool write) {
     const auto filename = reference_filename(problem, Quantity, num);
@@ -182,6 +182,14 @@ int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, i
         for (int f = 0; f < nf; ++f) {
             if (!transfer(data[f], f, -1, 0, geo.H_N3)) {
                 return 0;
+            }
+        }
+    } else if constexpr (Quantity == 'Q' && PackedFaces) {
+        // Each Gauss trace holds just the active faces, contiguous in mesh order.
+        for (int f = 0; f < nf; ++f) {
+            for (std::size_t d = 0; d < data[f].size(); ++d) {
+                const auto& faces = data[f][d];
+                if (!transfer(faces, f, d, 0, faces.size())) return 0;
             }
         }
     } else {

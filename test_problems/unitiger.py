@@ -42,7 +42,8 @@ def check_sod_convergence(binary, directory):
     subprocess.run([binary, "sod-convergence"], cwd=directory, check=True)
     report_path, = directory.glob("unitiger-sod-convergence-*.txt")
     report = report_path.read_text()
-    if "Riemann solver: hllc" not in report or not report.rstrip().endswith("Study complete."):
+    if ("Reconstruction: weno3" not in report or "Riemann solver: hllc" not in report
+            or not report.rstrip().endswith("Study complete.")):
         raise RuntimeError("Incomplete Sod study or incorrect default solver")
 
     grids = (16, 32, 64, 128, 256, 512)
@@ -93,15 +94,21 @@ def main(binary, problem):
         run(binary, directory, "unknown-case", error="unknown-case")
         run(binary, directory, "--problem", "unknown-case", error="unknown-case")
         run(binary, directory, "sod", "--riemann=other", error="Unknown Riemann solver")
+        run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
         run(binary, directory, "sod", "-C")
         check_evolution(directory, problem)
         run(binary, directory, "--problem", "sod", "--compare")
-        run(binary, directory, "sod", "--riemann=hllc", "--compare")
+        run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3", "--compare")
+        run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")
+        # Four shared Gauss points on each 3D face, with traces from both donors.
+        q_reference = directory / "SOD_Q_test_final.data"
+        if q_reference.stat().st_size != 15 * 3 * 4 * 2 * (9 * 8 * 8) * 8:
+            raise RuntimeError("WENO reference did not record both traces at all face quadrature points")
         run(binary, directory, "sod", "--riemann=legacy", "--compare", error="reference")
         legacy = directory / "legacy"
         legacy.mkdir()
-        run(binary, legacy, "sod", "--riemann=legacy", "-C")
-        run(binary, legacy, "sod", "--riemann=legacy", "--compare")
+        run(binary, legacy, "sod", "--riemann=legacy", "--reconstruction=legacy", "-C")
+        run(binary, legacy, "sod", "--riemann=legacy", "--reconstruction=legacy", "--compare")
         first_state = directory / "SOD_U_test_1.data"
         saved_state = first_state.rename(first_state.with_suffix(".saved"))
         run(binary, directory, "sod", "--compare", error="reference")

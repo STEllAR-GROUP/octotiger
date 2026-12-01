@@ -1,0 +1,252 @@
+// Copyright (c) 2026 AUTHORS
+// Distributed under the Boost Software License, Version 1.0.
+
+#include "octotiger/unitiger/unitiger.hpp"
+#include "octotiger/unitiger/hydro.hpp"
+#include "octotiger/unitiger/physics_impl.hpp"
+#include "octotiger/unitiger/reconstruction_flux.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+
+using phys = physics<3>;
+using state = std::array<double, phys::spc_i + 5>;
+using point = std::array<double, 3>;
+constexpr std::array<int, 3> stride{9, 3, 1};
+
+void near(const char* label, double value, double reference, double tolerance) {
+    if (!(std::abs(value-reference) <= tolerance)) {
+        std::fprintf(stderr, "%s: got %.17g, expected %.17g (tol %.3g)\n", label, value, reference, tolerance);
+        throw std::runtime_error(label);
+    }
+}
+
+point face_point(int axis, int side, int point_index) {
+    point x;
+    int tangential = 0;
+    for (int d = 0; d < 3; ++d) {
+        if (d == axis) x[d] = side ? 0.5 : -0.5;
+        else x[d] = ((point_index >> tangential++) & 1 ? 1 : -1)/(2*std::sqrt(3.0));
+    }
+    return x;
+}
+
+// Leave the twelve edge neighbors unusable: the 15-cell scheme uses the six
+// axial neighbors and eight corner neighbors, along with the center itself.
+template<class Field>
+hydro::state_type stencil(Field field) {
+    hydro::state_type u(phys::field_count());
+    for (auto& v : u) v.reserve(27);
+    for (int x=-1; x<=1; ++x) for (int y=-1; y<=1; ++y) for (int z=-1; z<=1; ++z) {
+        state v;
+        if ((x!=0)+(y!=0)+(z!=0) == 2) v.fill(std::numeric_limits<double>::quiet_NaN());
+        else v = field(point{double(x), double(y), double(z)});
+        for (std::size_t f=0; f<v.size(); ++f) u[f].push_back(v[f]);
+    }
+    return u;
+}
+
+state density_only(double rho) {
+    state s{};
+    s[phys::rho_i] = s[phys::spc_i] = s[phys::tau_i] = rho;
+    s[phys::egas_i] = 2.5;
+    return s;
+}
+
+double exponential_error(double h, const point& k) {
+    double center_average = 1.0;
+    for (double kd : k) {
+        const double half = 0.5*kd*h;
+        center_average *= std::sinh(half)/half;
+    }
+    // A uniform shift sets the target density scale to exactly one without
+    // changing differences, nonlinear weights, or errors of the scalar test.
+    const double shift = 1.0-center_average;
+    auto u = stencil([&](point r) {
+        double exponent = 0.0;
+        for (int d=0; d<3; ++d) exponent += k[d]*h*r[d];
+        return density_only(center_average*std::exp(exponent) + shift);
+    });
+    double error = 0.0;
+    int count = 0;
+    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, h,
+        [&](int axis, int side, int n, int f, double value) {
+            if (f != phys::rho_i) return;
+            point x = face_point(axis, side, n);
+            double exponent = 0.0;
+            for (int d=0; d<3; ++d) exponent += k[d]*h*x[d];
+            if (!std::isfinite(value)) throw std::runtime_error("Nonfinite exponential reconstruction");
+            error = std::max(error, std::abs(value-(std::exp(exponent)+shift)));
+            ++count;
+        });
+    if (count != 24) throw std::runtime_error("Expected 24 face Gauss points");
+    return error;
+}
+
+void check_handoff_table() {
+    // Constant velocity, pressure and concentrations reduce the hydro smoothness
+    // indicator to density alone.
+    constexpr point k{0.7, -0.4, 1.1};
+    constexpr point rotated{-1.1, 0.7, -0.4};
+    const double expected[] = {6.076e-8, 7.692e-9, 9.676e-10};
+    for (int i=0; i<3; ++i) {
+        const double h = 1.0/(128 << i);
+        const double e = exponential_error(h, k);
+        near("15-cell CWENO3 exponential max error", e, expected[i], expected[i]*1e-3);
+        near("exponential axis permutation/reflection", exponential_error(h, rotated), e, 3e-15);
+    }
+}
+
+state affine(point x) {
+    const double a=0.04*x[0]+0.05*x[1]-0.06*x[2];
+    const double b=-0.03*x[0]+0.07*x[1]+0.09*x[2];
+    state s;
+    s[phys::rho_i]=1.5+a;
+    s[phys::egas_i]=3.0-b;
+    s[phys::tau_i]=1.2-0.2*b;
+    s[phys::pot_i]=a-b;
+    for (int d=0; d<3; ++d) {
+        s[phys::sx_i+d]=0.1+d*0.2+x[d]*0.05;
+        s[phys::lx_i+d]=-0.1+d*0.3-x[d]*0.04;
+    }
+    for (int j=0; j<5; ++j) s[phys::spc_i+j]=s[phys::rho_i]/5+(j-2)*b*0.08;
+    return s;
+}
+
+void check_frozen_jacobian() {
+    // All conserved fields are affine, but velocities, pressure, and tracer
+    // concentrations are nonlinear. Freezing the same Jacobian and inverse
+    // must recover every affine conserved field exactly at every face point.
+    const auto u = stencil(affine);
+    int count=0;
+    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, 0.1,
+        [&](int axis, int side, int n, int f, double value) {
+            near("frozen-J affine conserved field", value, affine(face_point(axis,side,n))[f], 5e-14);
+            ++count;
+        });
+    if (count != 24*phys::field_count()) throw std::runtime_error("Incomplete face states");
+}
+
+void check_zero_mean_quadratic() {
+    constexpr double a=0.07, h=0.2;
+    const auto u = stencil([&](point r) {
+        return density_only(1+a*(r[0]*r[0] + r[1]*r[1] + r[2]*r[2]));
+    });
+    // Q_c = 2a sum(xi_d^2-1/12). The symmetry-related octant planes
+    // cancel and each Gauss point has sum(xi_d^2-1/12) = 1/6.
+    const double central = 0.5/std::pow(h+52*a*a, 2);
+    const double planes = 0.5/std::pow(h+3*a*a, 2);
+    const double expected = 1+a*central/(3*(central+planes));
+    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, h,
+        [&](int, int, int, int f, double value) {
+            if (f==phys::rho_i) near("zero target mean and quadratic indicator", value, expected, 2e-14);
+        });
+}
+
+void check_sharp_shear() {
+    constexpr double thermal=1e-8;
+    const auto u = stencil([&](point r) {
+        state s{};
+        s[phys::rho_i] = s[phys::spc_i] = 1.0;
+        s[phys::sx_i] = r[0];
+        s[phys::egas_i] = thermal+0.5*r[0]*r[0];
+        s[phys::tau_i] = std::pow(thermal,1.0/phys::fgamma_);
+        return s;
+    });
+    std::array<state,24> traces;
+    for (auto& q : traces) q.fill(std::numeric_limits<double>::quiet_NaN());
+    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, 0.1,
+        [&](int axis, int side, int q, int f, double value) {
+            traces[(axis*2+side)*4+q][f]=value;
+        });
+    for (const state& q : traces) {
+        const double rho=q[phys::rho_i];
+        double kinetic=0.0, species=0.0;
+        for (int d=0; d<3; ++d) kinetic+=0.5*q[phys::sx_i+d]*q[phys::sx_i+d]/rho;
+        if (!(rho>0.0 && q[phys::egas_i]>kinetic && q[phys::tau_i]>=0.0))
+            throw std::runtime_error("Nonphysical sharp-shear Gauss state");
+        for (std::size_t f=phys::spc_i; f<q.size(); ++f) {
+            if (!(q[f]>=0.0)) throw std::runtime_error("Negative sharp-shear species");
+            species+=q[f];
+        }
+        near("sum of reconstructed species", species, rho, 1e-14);
+    }
+}
+
+// With constant density/energy and affine momentum, the normal momentum
+// flux is quadratic even though each conserved reconstruction is exact.
+// Its analytic face integral tests tangential quadrature, matching of both
+// traces at one physical point, and indexing of every shared and boundary face.
+template<int D>
+void check_face_quadrature() {
+    constexpr int n=4;
+    using g=cell_geometry<D,n>;
+    using ph=physics<D>;
+    constexpr double h=1.0/n, energy=4.0;
+    constexpr double grad[3][3]={{0.08,-0.42,0.25},{0.21,0.19,-0.27},{-0.18,0.31,0.14}};
+    const int nf=ph::field_count();
+    hydro::x_type x(D);
+    hydro::state_type u(nf);
+    for (auto& field : u) field.reserve(g::H_N3);
+    for (auto& axis : x) axis.reserve(g::H_N3);
+    for (int i=0; i<g::H_N3; ++i) {
+        for (int d=0; d<D; ++d)
+            x[d].push_back(((i/g::H_DN[d])%g::H_NX - g::H_BW + 0.5)*h);
+        for (int f=0; f<nf; ++f) {
+            double value=0.0;
+            if (f==ph::rho_i || f==ph::tau_i || f==ph::spc_i) value=1.0;
+            if (f==ph::egas_i) value=energy;
+            if (f>=ph::sx_i && f<ph::sx_i+D) {
+                value=0.1;
+                for (int d=0; d<D; ++d) value+=grad[f-ph::sx_i][d]*x[d][i];
+            }
+            u[f].push_back(value);
+        }
+    }
+    hydro_computer<D,n,ph> computer;
+    std::array<std::array<std::array<double,g::H_N3>,ph::spc_i+5>,D> f;
+#ifndef NDEBUG
+    for (auto& axis : f) for (auto& field : axis)
+        field.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    for (auto solver : {unitiger_riemann::solver::hllc, unitiger_riemann::solver::legacy}) {
+        unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno3,
+            solver, computer, u, f, x, 0.0);
+        for (int axis=0; axis<D; ++axis) for (int i=0; i<g::H_N3; ++i) {
+            bool active=true;
+            for (int d=0; d<D; ++d) {
+                const int index=(i/g::H_DN[d])%g::H_NX-g::H_BW;
+                if (index < 0 || index >= n+(d==axis)) active=false;
+            }
+            if (!active) continue;
+            double p=(ph::fgamma_-1)*energy;
+            double normal_flux=0;
+            for (int d=0; d<D; ++d) {
+                const double m=u[ph::sx_i+d][i]-0.5*h*grad[d][axis];
+                double m2=m*m;
+                for (int t=0; t<D; ++t) if (t!=axis) m2+=h*h/12*grad[d][t]*grad[d][t];
+                p-=0.5*(ph::fgamma_-1)*m2;
+                if (d==axis) normal_flux=m2;
+            }
+            near("analytic face-averaged momentum flux", f[axis][ph::sx_i+axis][i], normal_flux+p, 1e-13);
+        }
+    }
+}
+
+} // namespace
+
+int main() {
+    check_handoff_table();
+    check_frozen_jacobian();
+    check_zero_mean_quadratic();
+    check_sharp_shear();
+    check_face_quadrature<1>();
+    check_face_quadrature<2>();
+    check_face_quadrature<3>();
+}

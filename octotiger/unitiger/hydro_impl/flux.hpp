@@ -106,27 +106,31 @@ timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_typ
 	return ts;
 }
 
+// The two reconstructions supply different point sets to the same two-wave solver.
+template<int INX, class PHYS, class Point>
+inline void legacy_face_flux(const std::vector<safe_real>& UL, const std::vector<safe_real>& UR,
+        int dim, Point& x, Point& vg, std::vector<safe_real>& flux, safe_real& am, safe_real& ap) {
+    static thread_local std::vector<safe_real> FR(UL.size()), FL(UL.size());
+    safe_real amr, apr, aml, apl;
+    PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
+    PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
+    ap = std::max(std::max(apr, apl), safe_real(0.0));
+    am = std::min(std::min(amr, aml), safe_real(0.0));
+#pragma ivdep
+    for (int f = 0; f < static_cast<int>(UL.size()); ++f) {
+        flux[f] = ap != am
+            ? (ap * FL[f] - am * FR[f] + ap * am * (UR[f] - UL[f])) / (ap - am)
+            : (FL[f] + FR[f]) / 2.0;
+    }
+}
+
 } // namespace hydro
 
 template<int NDIM, int INX, class PHYS>
 template<class Flux>
 timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type&,
         const hydro::recon_type<NDIM>& Q, Flux& F, hydro::x_type& X, safe_real omega) {
-    auto legacy = [this](auto& UL, auto& UR, int dim, auto& x, auto& vg,
-            auto& flux, safe_real& am, safe_real& ap) {
-        static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
-        safe_real amr, apr, aml, apl;
-        PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
-        PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
-        ap = std::max(std::max(apr, apl), safe_real(0.0));
-        am = std::min(std::min(amr, aml), safe_real(0.0));
-#pragma ivdep
-        for (int f = 0; f < nf_; ++f) {
-            flux[f] = ap != am
-                ? (ap * FL[f] - am * FR[f] + ap * am * (UR[f] - UL[f])) / (ap - am)
-                : (FL[f] + FR[f]) / 2.0;
-        }
-    };
+    auto legacy = [](auto&... args) { hydro::legacy_face_flux<INX, PHYS>(args...); };
     return hydro::integrate_face_fluxes<NDIM, INX>(Q, F, X, omega, nf_, legacy);
 }
 #endif

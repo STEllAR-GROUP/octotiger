@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
 #include "octotiger/unitiger/convergence_norms.hpp"
 
@@ -17,7 +18,7 @@ struct grid_result {
     double final_time;
     // Single-thread wall time for time stepping, including forcing and ghost fills.
     double seconds;
-    // Subtotal for PPM reconstruction and the Riemann flux computation.
+    // Subtotal for reconstruction and the Riemann flux computation.
     double hydro_seconds;
     // Density, momentum x/y/z, momentum vector, and total gas energy. L1 and L2
     // are volume integrals (L2 takes the square root); relative norms divide by
@@ -27,6 +28,6 @@ struct grid_result {
 };
 
 // The 8^3 run takes 48 untrimmed CFL steps. Pass its final_time to finer grids.
-grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected);
+grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction);
 
 } // namespace unitiger_mms
