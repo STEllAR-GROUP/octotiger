@@ -3,13 +3,15 @@ name: Octo-Tiger tests
 on:
   push:
     branches: [digitalocean_cuda_ci]
+  pull_request:
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
   cpu:
-    name: CPU regression suite
+    name: ${{ github.event_name == 'pull_request' && 'CPU regression suite (PR)' || 'CPU regression suite' }}
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-26.04
     timeout-minutes: 180
@@ -27,7 +29,7 @@ jobs:
 
   cuda:
     name: CUDA Sod regression
-    if: ${{ !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
+    if: ${{ github.event_name == 'push' && !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
     runs-on: ubuntu-24.04
     environment: gpu-ci
     timeout-minutes: 180
@@ -47,7 +49,7 @@ jobs:
   cleanup:
     name: Verify GPU cleanup
     needs: cuda
-    if: ${{ always() && needs.cuda.result != 'skipped' && !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
+    if: ${{ always() && github.event_name == 'push' && needs.cuda.result != 'skipped' && !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
     runs-on: ubuntu-24.04
     environment: gpu-ci
     timeout-minutes: 10

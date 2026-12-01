@@ -1,7 +1,10 @@
 # CPU and CUDA testing
 
-Every push to `digitalocean_cuda_ci` runs the CPU regression suite on GitHub-hosted Ubuntu.
-To also run the CUDA Sod regression, include `[run cuda]` in the **last commit message**
+Pull requests targeting `master` run the CPU regression suite on GitHub-hosted Ubuntu.
+The `CPU regression suite (PR)` check tests the proposed merge with `master`.
+
+Every push to `digitalocean_cuda_ci` also runs the CPU suite.
+To run the CUDA Sod regression on that push, include `[run cuda]` in the **last commit message**
 in the push. A push containing ten commits tests the tip once.
 
 To request CUDA for the current source without changing any files, run the following
