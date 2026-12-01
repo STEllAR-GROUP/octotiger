@@ -1,0 +1,60 @@
+name: Octo-Tiger tests
+
+on:
+  push:
+    branches: [digitalocean_cuda_ci]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: CPU regression suite
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cache installed CPU build dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/octotiger-ci/cpu
+          key: octotiger-cpu-ubuntu24-x64-${{ hashFiles('.github/ci/test_octotiger.sh') }}
+      - name: Build and run CPU tests
+        run: bash .github/ci/test_octotiger.sh cpu
+
+  cuda:
+    name: CUDA Sod regression
+    if: ${{ !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
+    runs-on: ubuntu-24.04
+    environment: gpu-ci
+    timeout-minutes: 180
+    concurrency:
+      group: digitalocean-octotiger-gpu
+      queue: max
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run CUDA test on a temporary GPU Droplet
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+        run: python3 .github/ci/digitalocean_cuda.py run
+
+  cleanup:
+    name: Verify GPU cleanup
+    needs: cuda
+    if: ${{ always() && needs.cuda.result != 'skipped' && !github.event.deleted && contains(github.event.head_commit.message, '[run cuda]') }}
+    runs-on: ubuntu-24.04
+    environment: gpu-ci
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Remove any remaining resources owned by this run
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+        run: python3 .github/ci/digitalocean_cuda.py cleanup
