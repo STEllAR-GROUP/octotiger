@@ -14,6 +14,12 @@ else()
 endif()
 string(RANDOM LENGTH 10 run_id)
 set(work "${CMAKE_CURRENT_BINARY_DIR}/gravity_stf_${run_id}")
+if(DEGREE)
+  set(degree_option --fmm_expansion_degree=${DEGREE})
+  if(DEGREE EQUAL 4)
+    set(checker_args --quartic)
+  endif()
+endif()
 set(outputs)
 foreach(correction IN LISTS corrections)
   foreach(stf false true)
@@ -23,7 +29,7 @@ foreach(correction IN LISTS corrections)
       --radiation=off --disable_diagnostics=true --disable_analytic=true
       ${sphere}
       --max_level=${level} --stop_step=1 --hpx:threads=2
-      --gravity_stf=${stf} --correct_am_grav=${correction}
+      ${degree_option} --gravity_stf=${stf} --correct_am_grav=${correction}
       WORKING_DIRECTORY "${case}" RESULT_VARIABLE result
       OUTPUT_FILE "${case}/solver.log" ERROR_FILE "${case}/solver.log")
     if(NOT "${result}" STREQUAL "0")

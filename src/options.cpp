@@ -15,4 +15,6 @@ options& opts() {
 	static options opts_;
 	return opts_;
 }
+bool fmm_has_quartic_locals() { return opts().fmm_expansion_degree == 4; }
+
 std::vector<hpx::id_type> options::all_localities = { };

@@ -65,12 +65,12 @@ std::size_t check_field(std::size_t cells, std::size_t planes = Components) {
 
 void check_cartesian_components() {
     constexpr int expected[20] = {1,2,3,4,5,6,7,8,9,-13,10,11,12,13,14,-23,15,16,-26,-28};
-    for (auto planes : {16, 20}) {
+    for (auto planes : {16, 20, 25, 29}) {
         multipole_field field;
         field.resize(1, planes);
         for (int c = 0; c < planes; ++c) field(c, 0) = c + 1;
         for (int c = 0; c < 20; ++c) {
-            if (multipole_component(field, c, 0) != (planes == 16 ? expected[c] : c + 1))
+            if (multipole_component(field, c, 0) != (planes == 16 || planes == 25 ? expected[c] : c + 1))
                 throw std::runtime_error("incorrect Cartesian moment reconstruction");
         }
     }
@@ -130,6 +130,10 @@ int main() {
     const auto compact_bytes = check_field<0>(cells, 16);
     if (raw_bytes != compact_bytes + 4 * cells * sizeof(real))
         throw std::runtime_error("compact FMM archive size mismatch");
+    const auto extra_bytes = 9 * cells * sizeof(real);
+    if (check_field<0>(cells, 29) != raw_bytes + extra_bytes ||
+        check_field<0>(cells, 25) != compact_bytes + extra_bytes)
+        throw std::runtime_error("degree four must add nine source coefficients");
     check_cartesian_components();
     check_signed_translation();
 }

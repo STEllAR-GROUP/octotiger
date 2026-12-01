@@ -106,6 +106,6 @@ inline void translate_moments(std::array<T, component_count>& a, const std::arra
 } // namespace stf
 
 inline real multipole_component(const multipole_field& field, std::size_t raw, std::size_t cell) {
-    if (field.components() == 20) return field(raw, cell);
+    if (field.components() == 20 || field.components() == 29) return field(raw, cell);
     return stf::cartesian_component(raw, [&](std::size_t c) { return field(c, cell); });
 }

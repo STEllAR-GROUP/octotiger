@@ -3,6 +3,10 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include "octotiger/common_kernel/quartic_terms.hpp"
+#include "octotiger/common_kernel/quartic_dispatch.hpp"
+#include <numeric>
+#include <mutex>
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
 #include "octotiger/common_kernel/kernel_simd_types.hpp"
@@ -296,9 +300,116 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 	return pair;
 }
 
+namespace {
+namespace quartic = octotiger::fmm::quartic;
+
+template<class Enumerate>
+quartic::adjacency build_quartic_rows(Enumerate visit) {
+	static_assert(G_N3 <= 65536, "interaction lists use 16-bit cell indices");
+	quartic::adjacency rows;
+	rows.offsets.assign(G_N3 + 1, 0);
+	visit([&](unsigned target, unsigned) { ++rows.offsets[target+1]; });
+	std::partial_sum(rows.offsets.begin(), rows.offsets.end(), rows.offsets.begin());
+	rows.sources.resize(rows.offsets.back());
+#ifndef NDEBUG
+	std::fill(rows.sources.begin(), rows.sources.end(), UINT16_MAX);
+#endif
+	auto cursor = rows.offsets;
+	visit([&](unsigned target, unsigned source) { rows.sources[cursor[target]++] = source; });
+	return rows;
+}
+
+// Source indices in boundary rows follow the existing wire order. Both local
+// and remote blocks therefore use the same cached lists on every solve.
+const quartic::adjacency& quartic_rows(int dir, bool direct, bool root) {
+	struct entry { std::once_flag once; quartic::adjacency rows; };
+	constexpr int directions = geo::direction::count();
+	static entry cache[4][directions+1];
+	auto& slot = cache[(root ? 2 : 0) + (direct ? 1 : 0)][dir];
+	std::call_once(slot.once, [&] {
+		slot.rows = build_quartic_rows([&](auto pair) {
+			if (root && direct) {
+				// A single root leaf has no ancestor to supply its far interactions.
+				for (unsigned t = 0; t < G_N3; ++t)
+					for (unsigned s = 0; s < G_N3; ++s)
+						if (s != t) pair(t,s);
+			} else if (dir == directions) {
+				for (auto& e : direct ? ilist_d : root ? ilist_r : ilist_n) {
+					pair(e.first, e.second);
+					pair(e.second, e.first);
+				}
+			} else {
+				const auto& list = direct ? ilist_d_bnd[dir] : ilist_n_bnd[dir];
+				for (unsigned i = 0; i < list.size(); ++i)
+					for (auto target : list[i].first) pair(target, i);
+			}
+		});
+	});
+	return slot.rows;
+}
+}
+
+void grid::compute_quartic_interactions(gsolve_type type, const std::vector<neighbor_gravity_type>& neighbors) {
+	constexpr int directions = geo::direction::count();
+	std::array<quartic::input, directions+1> blocks;
+	unsigned count = 0;
+	auto record_size = [](bool point) { return point ? 4 : 28; };
+	auto add_block = [&](int dir, bool point, bool root, std::size_t offset) {
+		blocks[count++] = {&quartic_rows(dir, is_leaf && point, root), static_cast<std::uint32_t>(offset), point};
+	};
+	add_block(directions, is_leaf, is_root, 0);
+	std::size_t size = G_N3 * record_size(is_leaf);
+	for (const auto& n : neighbors) {
+		if (!n.data.M && !n.data.m) continue;
+		add_block(n.direction, n.is_monopole, false, size);
+		size += ilist_n_bnd[n.direction].size() * record_size(n.is_monopole);
+	}
+	fmm_field<1> packed(size);
+	double* dest = packed.data();
+	auto pack_cell = [&](const multipole_field* moments, const std::vector<real>* mass, std::size_t cell) {
+		// Coordinates were written by the caller.
+		dest += 3;
+		if (mass) {
+			*dest++ = (*mass)[cell];
+		} else {
+			quartic::pack_lower(dest, [&](int c) { return multipole_component(*moments, c, cell); });
+			const auto first = moments->components() - 9;
+			for (int c = 0; c < 9; ++c) dest[16+c] = (*moments)(first+c, cell);
+			dest += 25;
+		}
+	};
+	for (int cell = 0; cell < G_N3; ++cell) {
+		for (int d = 0; d < 3; ++d) dest[d] = (*com_ptr[0])(d,cell);
+		pack_cell(M_ptr.get(), is_leaf ? mon_ptr.get() : nullptr, cell);
+	}
+	const integer origin = hindex(H_BW,H_BW,H_BW);
+	for (const auto& n : neighbors) {
+		if (!n.data.M && !n.data.m) continue;
+		const auto& list = ilist_n_bnd[n.direction];
+		for (std::size_t i = 0; i < list.size(); ++i) {
+			const auto cell = n.data.local_semaphore ? list[i].second : i;
+			for (int d = 0; d < 3; ++d)
+				dest[d] = n.is_monopole ? list[i].x[d]*dx + X[d][origin] : (*n.data.x)(d,cell);
+			pack_cell(n.data.M.get(), n.data.m.get(), cell);
+		}
+	}
+	const bool correct = type == RHO && opts().correct_am_grav;
+	const int width = is_leaf ? 4 : 29, stride = width + (correct ? 3 : 0);
+	fmm_field<1> output(G_N3 * stride);
+	quartic::solve(blocks.data(),count,is_leaf,correct,is_root,packed,output);
+	if (!is_leaf) L4.resize(G_N3);
+	for (int cell = 0; cell < G_N3; ++cell) {
+		auto row = output.data() + cell*stride;
+		for (int c = 0; c < std::min(width,20); ++c) L(c,cell) = row[c];
+		if (!is_leaf) for (int c = 0; c < 9; ++c) L4(c,cell) = row[20+c];
+		if (correct) for (int c = 0; c < 3; ++c) L_c(c,cell) = row[width+c];
+	}
+}
+
 void grid::solve_gravity(gsolve_type type) {
 	compute_multipoles(type);
-	compute_interactions(type);
+	if (opts().fmm_expansion_degree == 4) compute_quartic_interactions(type, {});
+	else compute_interactions(type);
 	compute_expansions_in_place(type);
 }
 
@@ -1430,6 +1541,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 	expansion_pass_type result;
 	if (!is_leaf) {
 		result.first = L;
+		if (opts().fmm_expansion_degree == 4) result.fourth = L4;
 		if (type == RHO) {
 			result.second = L_c;
 		}
@@ -1476,6 +1588,17 @@ void grid::compute_expansions_in_place(gsolve_type type, const expansion_pass_ty
 						expansion[c] = parent_expansions->first(c, parent);
 					}
 					expansion <<= displacement;
+					if (opts().fmm_expansion_degree == 4) {
+						simd_vector fourth[9];
+						for (int c = 0; c < 9; ++c) {
+							fourth[c] = parent_expansions->fourth(c, parent);
+							if (!is_leaf)
+								for (int child = 0; child < NCHILD; ++child)
+									L4(c, first_child + fmm_child_offset(child)) += parent_expansions->fourth(c, parent);
+						}
+						octotiger::fmm::quartic::translate_local(expansion.ptr(), fourth,
+							displacement[0], displacement[1], displacement[2]);
+					}
 					for (integer c = 0; c != expansion.size(); ++c) {
 						for (integer child = 0; child != NCHILD; ++child) {
 							L(c, first_child + fmm_child_offset(child)) += expansion[c][child];
@@ -1586,7 +1709,7 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 	constexpr integer parent_width = INX / 2;
 	constexpr integer parent_cells = G_N3 / NCHILD;
 	const bool compact = opts().gravity_stf;
-	result.first.resize(parent_cells, compact ? stf::component_count : 20);
+	result.first.resize(parent_cells, opts().fmm_source_components());
 	if (type == RHO) {
 		result.second.resize(parent_cells);
 		if (!com_ptr[1]) {
@@ -1629,6 +1752,29 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 						result.second(d, parent) = parent_centers(d, parent);
 					}
 					displacement[d] -= parent_centers(d, parent);
+				}
+
+				if (opts().fmm_expansion_degree == 4) {
+					const int base = compact ? 16 : 20;
+					simd_vector fourth[9];
+					if (is_leaf) {
+						octotiger::fmm::quartic::translate_source<true>(fourth, &child_mass,
+							displacement[0], displacement[1], displacement[2]);
+					} else {
+						simd_vector child_coeff[25];
+						octotiger::fmm::quartic::pack_lower(child_coeff, [&](int c) {
+							simd_vector value;
+							for (int ch = 0; ch < NCHILD; ++ch)
+								value[ch] = multipole_component(moments, c, first_child + fmm_child_offset(ch));
+							return value;
+						});
+						for (int c = 0; c < 9; ++c)
+							for (int ch = 0; ch < NCHILD; ++ch)
+								child_coeff[16+c][ch] = moments(base+c, first_child + fmm_child_offset(ch));
+						octotiger::fmm::quartic::translate_source<false>(fourth, child_coeff,
+							displacement[0], displacement[1], displacement[2]);
+					}
+					for (int c = 0; c < 9; ++c) result.first(base+c, parent) = sum_lanes(fourth[c]);
 				}
 
 				if (compact) {

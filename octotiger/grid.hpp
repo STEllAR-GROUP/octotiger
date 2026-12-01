@@ -186,6 +186,7 @@ private:
 	std::shared_ptr<multipole_field> M_ptr;
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	fmm_field<20> L;
+	fmm_field<9> L4;
 	fmm_field<NDIM> L_c;
 	std::vector<real> dphi_dt;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
@@ -358,6 +359,8 @@ public:
 	multipole_pass_type compute_multipoles(gsolve_type, const multipole_pass_type * = nullptr);
 	multipole_pass_type compute_multipoles(gsolve_type, multipole_pass_type &&);
 	void compute_interactions(gsolve_type);
+	void compute_quartic_interactions(gsolve_type, const std::vector<neighbor_gravity_type>&);
+	const fmm_field<9>& fourth_locals() const { return L4; }
 	void rho_mult(real f0, real f1);
 	void rho_move(real x);
 	expansion_pass_type compute_expansions(gsolve_type, const expansion_pass_type * = nullptr);

@@ -42,7 +42,12 @@ public:
 
     std::size_t size() const noexcept {
         if constexpr (Components == 0)
-            return components() == 16 ? values_.size() / 16 : values_.size() / 20;
+            switch (components()) {
+            case 16: return values_.size() / 16;
+            case 25: return values_.size() / 25;
+            case 29: return values_.size() / 29;
+            default: return values_.size() / 20;
+            }
         else
             return values_.size() / Components;
     }
@@ -79,7 +84,7 @@ public:
 
     void resize(std::size_t cells, std::size_t planes) {
         static_assert(Components == 0);
-        if ((planes != 16 && planes != 20) || (!values_.empty() && planes != components()))
+        if ((planes != 16 && planes != 20 && planes != 25 && planes != 29) || (!values_.empty() && planes != components()))
             throw std::invalid_argument("Invalid source multipole layout");
         this->planes_ = static_cast<std::uint8_t>(planes);
         resize(cells);

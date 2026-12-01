@@ -2,16 +2,36 @@
 
 ## Gravity source moments
 
+`--fmm_expansion_degree=3` selects the default cubic expansion.
+`--fmm_expansion_degree=4` adds the hexadecapole (degree four) to the
+source moments and local potential. Nine coefficients suffice at this
+degree because the Newtonian kernel obeys Laplace's equation away from
+the source. In the differential-operator basis this gives
+`∂zz = -∂xx - ∂yy`, leaving five fourth derivatives without a z index
+and four with one z index. Both moment layouts use these nine coefficients.
+
+| Source layout | Degree 3 | Degree 4 |
+| --- | ---: | ---: |
+| Cartesian lower moments (default) | 20 | 29 |
+| Trace-free lower moments (`--gravity_stf=true`) | 16 | 25 |
+
+Degree four applies the same opening criterion and AMR direct-pair lists
+at a given `--theta`. With `--correct_am_grav=true`, it contracts the
+degree-four mutual moment (including the product of the two quadrupoles)
+with the fifth derivative of the potential to conserve angular momentum.
+The [degree comparison on MrCharlie](../../test_problems/sphere/benchmarks/gravity_expansion_degree_mrcharlie.json)
+includes direct-sum and analytic-sphere errors at θ = 0.5 and 0.34.
+
 Set `--gravity_stf=true` to store and exchange five quadrupole and seven
 octupole components per source cell. The default, `--gravity_stf=false`,
 stores six and ten. Both layouts include the mass and three dipole components.
-With trace-free storage, interaction kernels read the 16 source coefficients
+With trace-free storage at degree three, interaction kernels read the 16 source coefficients
 directly. Root interactions read the source field in place, and neighbor
 buffers carry one plane per stored coefficient. The local potential expansion
 still has 20 coefficients.
 
 `--correct_am_grav` controls the angular momentum correction in either
-layout. For Newtonian interactions, the trace-free moments give the same
+layout. At degree three, the trace-free moments give the same
 uncorrected forces to roundoff. With the correction enabled, removing the
 octupole trace changes the force along the line between interacting cell
 centers and preserves their net torque.

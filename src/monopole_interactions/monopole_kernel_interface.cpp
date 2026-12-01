@@ -204,3 +204,4 @@ namespace fmm {
 }    // namespace octotiger
 
 #include "octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp"
+#include "octotiger/monopole_interactions/kernel/quartic_dispatch_impl.hpp"

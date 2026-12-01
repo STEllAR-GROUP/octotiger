@@ -1,6 +1,7 @@
 #if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP)
 #include "octotiger/monopole_interactions/legacy/monopole_cuda_kernel.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
+#include "octotiger/common_kernel/quartic_kernel.hpp"
 #include "octotiger/cuda_util/cuda_scheduler.hpp"
 #include "octotiger/monopole_interactions/kernel/monopole_kernel_templates.hpp"
 
@@ -11,6 +12,32 @@
 
 namespace octotiger {
 namespace fmm {
+    namespace quartic {
+        template<bool Point, bool Correct>
+        __global__ void degree_four(const contact* blocks, unsigned count, const double* sources, double* output) {
+            unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+            if (i < G_N3) evaluate<Point,Correct>(i,blocks,count,sources,output);
+        }
+        template<bool Point, bool Correct>
+        static auto enqueue(const contact* blocks, unsigned count, const double* sources, double* output,
+#ifdef OCTOTIGER_HAVE_HIP
+                hipStream_t stream) {
+            hipLaunchKernelGGL((degree_four<Point,Correct>), dim3((G_N3+63)/64), dim3(64), 0, stream,
+                blocks,count,sources,output);
+            return hipGetLastError();
+#else
+                cudaStream_t stream) {
+            degree_four<Point,Correct><<<(G_N3+63)/64,64,0,stream>>>(blocks,count,sources,output);
+            return cudaGetLastError();
+#endif
+        }
+        void launch_native(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& stream,
+                bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* out) {
+            auto launch = point ? (correct ? enqueue<true,true> : enqueue<true,false>)
+                                : (correct ? enqueue<false,true> : enqueue<false,false>);
+            hpx::apply(stream.interface, launch, blocks,count,sources,out);
+        }
+    }
     namespace amr_gravity {
         __global__ void boundary_kernel(const device_boundary* boundaries, const double* weights,
             const double* masses, double inv_leaf_dx, double* output) {

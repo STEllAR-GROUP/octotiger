@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "octotiger/config/export_definitions.hpp"
 #include "octotiger/fmm_field.hpp"
 #include "octotiger/geometry.hpp"
 #if defined(OCTOTIGER_LEGACY_VC)
@@ -13,6 +14,7 @@
 #include "octotiger/space_vector.hpp"
 #include "octotiger/taylor.hpp"
 
+#include <hpx/serialization/array.hpp>
 #include <hpx/synchronization/counting_semaphore.hpp>
 
 #include <cstdint>
@@ -34,7 +36,19 @@ struct gravity_pass {
     void serialize(Archive& arc, unsigned) { arc & first & second & near_masses; }
 };
 using multipole_pass_type = gravity_pass<multipole_field>;
-using expansion_pass_type = gravity_pass<fmm_field<20>>;
+// The degree is broadcast before gravity actions run on any locality.
+OCTOTIGER_EXPORT bool fmm_has_quartic_locals();
+struct expansion_pass_type : gravity_pass<fmm_field<20>> {
+    fmm_field<9> fourth;
+    template <class Archive>
+    void serialize(Archive& arc, unsigned version) {
+        gravity_pass<fmm_field<20>>::serialize(arc, version);
+        if (fmm_has_quartic_locals()) {
+            if constexpr (std::is_same_v<Archive, hpx::serialization::input_archive>) fourth.resize(first.size());
+            arc & hpx::serialization::make_array(fourth.data(), 9 * first.size());
+        }
+    }
+};
 
 inline std::uint32_t gravity_direction_bit(geo::direction dir) {
     return std::uint32_t{1} << dir.flat_index();

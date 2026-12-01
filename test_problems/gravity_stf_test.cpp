@@ -115,10 +115,11 @@ field_ptr read_field(DBfile* db, const std::string& name, int size) {
 int main(int argc, char** argv) {
     // Argument order is raw/STF with correction off, then raw/STF with correction on.
     const bool check_probe = argc == 4 && std::string(argv[1]) == "--amr-probe";
-    if (!check_probe && argc != 5) throw std::runtime_error("expected four Silo files or --amr-probe and two files");
+    const bool quartic = argc == 6 && std::string(argv[1]) == "--quartic";
+    if (!check_probe && !quartic && argc != 5) throw std::runtime_error("expected four Silo files or --amr-probe and two files");
     amr_probe probe;
     std::vector<file_ptr> files;
-    for (int i = check_probe ? 2 : 1; i < argc; ++i) {
+    for (int i = (check_probe || quartic) ? 2 : 1; i < argc; ++i) {
         files.emplace_back(DBOpen(argv[i], DB_UNKNOWN, DB_READ), &DBClose);
         if (!files.back()) throw std::runtime_error("cannot open " + std::string(argv[i]));
     }
@@ -204,7 +205,7 @@ int main(int argc, char** argv) {
         std::cout << "raw/STF " << (correction ? "corrected" : "uncorrected") << " relative acceleration delta, mass-weighted RMS "
                   << rms << " peak " << peak << '\n';
         // Bound the radial change on this fixture while allowing for different subgrid sizes.
-        success &= correction ? (rms > 100 * tolerance && rms < 0.01L && peak < 0.02L)
+        success &= (correction && !quartic) ? (rms > 100 * tolerance && rms < 0.01L && peak < 0.02L)
                               : (rms < tolerance && peak < tolerance);
     }
     return success ? 0 : 1;

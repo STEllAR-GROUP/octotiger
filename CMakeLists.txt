@@ -298,6 +298,11 @@ set(header_files
     octotiger/common_kernel/multipole_input.hpp
     octotiger/common_kernel/amr_gravity.hpp
     octotiger/common_kernel/amr_gravity_device.hpp
+    octotiger/common_kernel/quartic_terms.hpp
+    octotiger/common_kernel/quartic_kernel.hpp
+    octotiger/common_kernel/quartic_dispatch.hpp
+    octotiger/monopole_interactions/kernel/quartic_dispatch_impl.hpp
+    octotiger/monopole_interactions/kernel/gravity_device_runtime.hpp
     octotiger/common_kernel/amr_gravity_dispatch.hpp
     octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp
     octotiger/common_kernel/helper.hpp

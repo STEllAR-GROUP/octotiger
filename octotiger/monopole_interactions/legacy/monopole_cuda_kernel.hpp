@@ -15,6 +15,11 @@
 
 namespace octotiger {
 namespace fmm {
+    namespace quartic {
+        struct contact;
+        void launch_native(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& stream,
+            bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* output);
+    }
     namespace amr_gravity {
         void launch_native_boundaries(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
