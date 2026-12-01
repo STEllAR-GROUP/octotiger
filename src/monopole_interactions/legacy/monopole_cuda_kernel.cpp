@@ -13,28 +13,32 @@
 namespace octotiger {
 namespace fmm {
     namespace quartic {
-        template<bool Point, bool Correct>
-        __global__ void degree_four(const contact* blocks, unsigned count, const double* sources, double* output) {
+        template<int Degree, bool Point, bool Correct>
+        __global__ void higher_order_kernel(const contact* blocks, unsigned count, const double* sources, double* output) {
             unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
-            if (i < G_N3) evaluate<Point,Correct>(i,blocks,count,sources,output);
+            if (i < G_N3) evaluate<Degree,Point,Correct>(i,blocks,count,sources,output);
         }
-        template<bool Point, bool Correct>
+        template<int Degree, bool Point, bool Correct>
         static auto enqueue(const contact* blocks, unsigned count, const double* sources, double* output,
 #ifdef OCTOTIGER_HAVE_HIP
                 hipStream_t stream) {
-            hipLaunchKernelGGL((degree_four<Point,Correct>), dim3((G_N3+63)/64), dim3(64), 0, stream,
+            hipLaunchKernelGGL((higher_order_kernel<Degree,Point,Correct>), dim3((G_N3+63)/64), dim3(64), 0, stream,
                 blocks,count,sources,output);
             return hipGetLastError();
 #else
                 cudaStream_t stream) {
-            degree_four<Point,Correct><<<(G_N3+63)/64,64,0,stream>>>(blocks,count,sources,output);
+            higher_order_kernel<Degree,Point,Correct><<<(G_N3+63)/64,64,0,stream>>>(blocks,count,sources,output);
             return cudaGetLastError();
 #endif
         }
+        template<int Degree>
+        static auto select_launch(bool point, bool correct) {
+            return point ? (correct ? enqueue<Degree,true,true> : enqueue<Degree,true,false>)
+                         : (correct ? enqueue<Degree,false,true> : enqueue<Degree,false,false>);
+        }
         void launch_native(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& stream,
-                bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* out) {
-            auto launch = point ? (correct ? enqueue<true,true> : enqueue<true,false>)
-                                : (correct ? enqueue<false,true> : enqueue<false,false>);
+                int degree, bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* out) {
+            auto launch = degree == 5 ? select_launch<5>(point,correct) : select_launch<4>(point,correct);
             hpx::apply(stream.interface, launch, blocks,count,sources,out);
         }
     }

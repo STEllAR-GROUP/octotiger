@@ -47,8 +47,11 @@ public:
 	bool correct_am_grav;
 	bool gravity_stf = false;
 	int fmm_expansion_degree = 3;
+	int fmm_higher_components() const {
+		return (fmm_expansion_degree + 1) * (fmm_expansion_degree + 1) - 16;
+	}
 	int fmm_source_components() const {
-		return (gravity_stf ? 16 : 20) + (fmm_expansion_degree == 4 ? 9 : 0);
+		return (gravity_stf ? 16 : 20) + fmm_higher_components();
 	}
 	bool correct_am_hydro;
 	bool rotating_star_amr;

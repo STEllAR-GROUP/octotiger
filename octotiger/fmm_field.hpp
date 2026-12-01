@@ -19,8 +19,7 @@ struct fmm_planes {
     static constexpr std::size_t components() noexcept { return Components; }
 };
 
-// Source multipoles can have either Cartesian or trace-free coefficients.
-// All other fields keep their compile-time dimensions.
+// Source multipoles and higher local derivatives vary with the selected layout.
 template <>
 struct fmm_planes<0> {
 protected:
@@ -43,6 +42,9 @@ public:
     std::size_t size() const noexcept {
         if constexpr (Components == 0)
             switch (components()) {
+            case 9: return values_.size() / 9;
+            case 36: return values_.size() / 36;
+            case 40: return values_.size() / 40;
             case 16: return values_.size() / 16;
             case 25: return values_.size() / 25;
             case 29: return values_.size() / 29;
@@ -84,8 +86,8 @@ public:
 
     void resize(std::size_t cells, std::size_t planes) {
         static_assert(Components == 0);
-        if ((planes != 16 && planes != 20 && planes != 25 && planes != 29) || (!values_.empty() && planes != components()))
-            throw std::invalid_argument("Invalid source multipole layout");
+        if ((planes != 9 && planes != 36 && planes != 40 && planes != 16 && planes != 20 && planes != 25 && planes != 29) || (!values_.empty() && planes != components()))
+            throw std::invalid_argument("Invalid FMM field layout");
         this->planes_ = static_cast<std::uint8_t>(planes);
         resize(cells);
     }

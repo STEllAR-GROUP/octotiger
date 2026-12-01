@@ -10,15 +10,19 @@ the source. In the differential-operator basis this gives
 `∂zz = -∂xx - ∂yy`, leaving five fourth derivatives without a z index
 and four with one z index. Both moment layouts use these nine coefficients.
 
-| Source layout | Degree 3 | Degree 4 |
-| --- | ---: | ---: |
-| Cartesian lower moments (default) | 20 | 29 |
-| Trace-free lower moments (`--gravity_stf=true`) | 16 | 25 |
+`--fmm_expansion_degree=5` also includes the eleven independent degree-five
+coefficients in both the source and local expansions.
 
-Degree four applies the same opening criterion and AMR direct-pair lists
-at a given `--theta`. With `--correct_am_grav=true`, it contracts the
-degree-four mutual moment (including the product of the two quadrupoles)
-with the fifth derivative of the potential to conserve angular momentum.
+| Source coefficients per cell | Degree 3 | Degree 4 | Degree 5 |
+| --- | ---: | ---: | ---: |
+| Cartesian lower moments (default) | 20 | 29 | 40 |
+| Trace-free lower moments (`--gravity_stf=true`) | 16 | 25 | 36 |
+
+Both higher degrees apply the same opening criterion and AMR direct-pair lists
+at a given `--theta`. With `--correct_am_grav=true`, the correction contracts the
+highest-degree mutual moment with one higher derivative of the potential.
+At degree five this includes the quadrupole–octupole terms and requires
+sixth derivatives to conserve angular momentum.
 The [degree comparison on MrCharlie](../../test_problems/sphere/benchmarks/gravity_expansion_degree_mrcharlie.json)
 includes direct-sum and analytic-sphere errors at θ = 0.5 and 0.34.
 

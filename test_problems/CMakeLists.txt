@@ -33,7 +33,10 @@ add_test(NAME fmm.stf_force_and_torque COMMAND ${CMAKE_COMMAND}
 add_test(NAME fmm.quartic_force_and_torque COMMAND ${CMAKE_COMMAND}
   -DSOLVER=$<TARGET_FILE:octotiger> -DCHECKER=$<TARGET_FILE:gravity_stf_test>
   -DGRID_DIM=${OCTOTIGER_WITH_GRIDDIM} -DDEGREE=4 -P ${CMAKE_CURRENT_SOURCE_DIR}/gravity_stf_test.cmake)
-set_tests_properties(fmm.stf_force_and_torque fmm.quartic_force_and_torque PROPERTIES PROCESSORS 2)
+add_test(NAME fmm.quintic_force_and_torque COMMAND ${CMAKE_COMMAND}
+  -DSOLVER=$<TARGET_FILE:octotiger> -DCHECKER=$<TARGET_FILE:gravity_stf_test>
+  -DGRID_DIM=${OCTOTIGER_WITH_GRIDDIM} -DDEGREE=5 -P ${CMAKE_CURRENT_SOURCE_DIR}/gravity_stf_test.cmake)
+set_tests_properties(fmm.stf_force_and_torque fmm.quartic_force_and_torque fmm.quintic_force_and_torque PROPERTIES PROCESSORS 2)
 
 # The eight-cell source and its coarse target use the level-3 mesh coordinates for INX=8.
 if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)

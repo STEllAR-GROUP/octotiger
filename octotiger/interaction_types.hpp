@@ -37,15 +37,15 @@ struct gravity_pass {
 };
 using multipole_pass_type = gravity_pass<multipole_field>;
 // The degree is broadcast before gravity actions run on any locality.
-OCTOTIGER_EXPORT bool fmm_has_quartic_locals();
+OCTOTIGER_EXPORT int fmm_higher_local_components();
 struct expansion_pass_type : gravity_pass<fmm_field<20>> {
-    fmm_field<9> fourth;
+    fmm_field<0> higher;
     template <class Archive>
     void serialize(Archive& arc, unsigned version) {
         gravity_pass<fmm_field<20>>::serialize(arc, version);
-        if (fmm_has_quartic_locals()) {
-            if constexpr (std::is_same_v<Archive, hpx::serialization::input_archive>) fourth.resize(first.size());
-            arc & hpx::serialization::make_array(fourth.data(), 9 * first.size());
+        if (const int count = fmm_higher_local_components()) {
+            if constexpr (std::is_same_v<Archive, hpx::serialization::input_archive>) higher.resize(first.size(), count);
+            arc & hpx::serialization::make_array(higher.data(), count * first.size());
         }
     }
 };

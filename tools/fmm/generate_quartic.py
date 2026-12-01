@@ -1,5 +1,4 @@
 """Generate straight-line Cartesian FMM contractions. Run from the repository root."""
-from itertools import product
 from math import comb, factorial, prod
 from pathlib import Path
 
@@ -21,7 +20,7 @@ def reduce_z(a):
     k = z//2
     return [((x+2*j,y+2*(k-j),z%2), (-1)**k*comb(k,j)) for j in range(k+1)]
 
-raw = sum((order(n) for n in range(6)), [])
+raw = sum((order(n) for n in range(7)), [])
 harm = [a for a in raw if a[2]<2]
 axes = order(1)
 
@@ -63,45 +62,76 @@ inline void pack_lower(T* m, Read read) {''')
 for h in harm[:16]:
     terms=[(w/fact(a),f'read({raw.index(a)})') for a in order(degree(h)) for b,w in reduce_z(a) if b==h]
     emit(f'    m[{harm.index(h)}] = {expr(terms)};')
-emit('''}
+emit('}')
 
-// Rank four of exp(displacement.dot(k)) times the child moment polynomial.
-template<bool Point, class T>
+
+def guarded_rank(n, generate):
+    if n == 5: emit('    if constexpr (Degree == 5) {')
+    generate()
+    if n == 5: emit('    }')
+
+
+emit('''
+// Translate the homogeneous source moments above degree three.
+template<int Degree, bool Point, class T>
 inline void translate_source(T* parent, const T* child, T dx1, T dy1, T dz1) {''')
 powers(4)
-for i,h in enumerate(harm[16:25]):
-    for point in (True,False):
-        terms=[]
-        for b in harm[:1 if point else 25]:
-            for a in order(4-degree(b)):
-                for c,w in reduce_z(add(a,b)):
-                    if c==h:
-                        s=f'child[{harm.index(b)}]'
-                        if degree(a): s+=' * '+monomial(a,'d')
-                        terms.append((w/fact(a),s))
-        emit(f'    {"if constexpr (Point)" if point else "else"} parent[{i}] = {expr(terms)};')
+
+
+def fifth_powers():
+    for axis in 'xyz':
+        emit(f'    const T d{axis}5 = d{axis}4 * d{axis}1;')
+
+
+def source_rank(n):
+    if n == 5: fifth_powers()
+    for i,h in enumerate(harm[n*n:(n+1)**2],n*n-16):
+        for point in (True,False):
+            terms=[]
+            for j,b in enumerate(harm[:1 if point else (n+1)**2]):
+                for a in order(n-degree(b)):
+                    for c,w in reduce_z(add(a,b)):
+                        if c==h:
+                            term=f'child[{j}]'
+                            if degree(a): term+=' * '+monomial(a,'d')
+                            terms.append((w/fact(a),term))
+            emit(f'    {"if constexpr (Point)" if point else "else"} parent[{i}] = {expr(terms)};')
+
+
+for n in (4,5): guarded_rank(n, lambda: source_rank(n))
 emit('''}
 
-// Add the translated quartic homogeneous polynomial to the lower local derivatives.
-template<class T>
-inline void translate_local(T* local, const T* fourth, T dx1, T dy1, T dz1) {''')
+// Shift the higher local polynomials into the Cartesian lower derivatives.
+// For a nonleaf, fourth initially holds the parent fourth derivatives and
+// receives the contribution from the translated fifth derivatives.
+template<int Degree, class T>
+inline void translate_local(T* local, const T* higher, T dx1, T dy1, T dz1, T* fourth = nullptr) {''')
 powers(4)
-for i,b in enumerate(raw[:20]):
-    terms=[]
-    for a in order(4-degree(b)):
-        for c,w in reduce_z(add(a,b)):
-            terms.append((w/fact(a),f'fourth[{harm.index(c)-16}] * {monomial(a,"d")}'))
-    emit(f'    local[{i}] += {expr(terms)};')
+
+
+def local_rank(n):
+    if n == 5: fifth_powers()
+    for i,b in enumerate(raw[:20] + (harm[16:25] if n == 5 else [])):
+        if i==20: emit('    if (fourth) {')
+        terms=[]
+        for a in order(n-degree(b)):
+            for c,w in reduce_z(add(a,b)):
+                terms.append((w/fact(a),f'higher[{harm.index(c)-16}] * {monomial(a,"d")}'))
+        dest=f'local[{i}]' if i<20 else f'fourth[{i-20}]'
+        emit(f'    {dest} += {expr(terms)};')
+    if n==5: emit('    }')
+
+
+for n in (4,5): guarded_rank(n, lambda: local_rank(n))
 emit('''}
 
-// Taylor derivatives of -1/r. The degree-n coefficients of -1/|r+h| follow
-// from the three-term Legendre recurrence. Compute rank five only for torque.
-template<bool Correct, class T>
+// Taylor derivatives of -1/r from the three-term Legendre recurrence.
+template<int MaxDegree, class T>
 OCTO_FMM_HD inline void derivatives(T* d, T dx1, T dy1, T dz1, T inv_r) {
     const T inv_r2 = inv_r * inv_r;
     d[0] = -inv_r;''')
-for n in range(1,6):
-    if n==5: emit('    if constexpr (Correct) {')
+for n in range(1,7):
+    if n>=5: emit(f'    if constexpr (MaxDegree >= {n}) {{')
     for a in order(n):
         t=[]
         for i,axis in enumerate('xyz'):
@@ -113,40 +143,49 @@ for n in range(1,6):
                 b[i]-=1
                 t.append((-(n-1)*a[i]*(a[i]-1)/n,f'd[{raw.index(tuple(b))}]'))
         emit(f'    d[{raw.index(a)}] = inv_r2 * ({expr(t)});')
-    if n==5: emit('    }')
+    if n>=5: emit('    }')
 emit('''}
 
-// Total degree of source and local is at most four. A leaf needs just
-// potential and gradient. A point source contributes only its mass.
-template<bool TargetPoint, bool SourcePoint, bool Correct, class T>
+// Source and target orders sum to at most Degree. A leaf needs only
+// potential and gradient, and a point source contributes only its mass.
+template<int Degree, bool TargetPoint, bool SourcePoint, bool Correct, class T>
 OCTO_FMM_HD inline void interact(T* local, T* correction, const T* target, const T* source,
     T dx, T dy, T dz, T inv_r) {
-    T d[Correct ? 56 : 35];
-    derivatives<Correct>(d, dx, dy, dz, inv_r);''')
-for i,b in enumerate(raw[:20]+harm[16:25]):
+    constexpr int n = Degree + int(Correct);
+    T d[(n+1)*(n+2)*(n+3)/6];
+    derivatives<n>(d, dx, dy, dz, inv_r);''')
+for i,b in enumerate(raw[:20]+harm[16:36]):
     if i==4: emit('    if constexpr (!TargetPoint) {')
-    t=[((-1)**degree(a),f'source[{k}] * d[{raw.index(add(a,b))}]') for k,a in enumerate(harm[:25]) if degree(a)+degree(b)<=4]
+    if i==29: emit('    if constexpr (Degree == 5) {')
+    def contraction(lo, hi):
+        return [((-1)**degree(a),f'source[{k}] * d[{raw.index(add(a,b))}]')
+                for k,a in enumerate(harm[:36]) if lo<=degree(a)+degree(b)<=hi]
+    t=contraction(0,4 if i<29 else 5)
     emit(f'    local[{i}] += {t[0][1]};')
-    if len(t)>1:emit(f'    if constexpr (!SourcePoint) local[{i}] += {expr(t[1:])};')
+    if len(t)>1: emit(f'    if constexpr (!SourcePoint) local[{i}] += {expr(t[1:])};')
+    if i<29: emit(f'    if constexpr (Degree == 5 && !SourcePoint) local[{i}] += {expr(contraction(5,5))};')
 emit('''    }
-    // The net-force term omitted by truncating the local expansion is the
-    // gradient of the rank-four mutual energy divided by target mass.
+    }
+    // The gradient of the highest-rank mutual energy divided by target mass
+    // supplies the missing net force. The source has opposite displacement.
     if constexpr (Correct) {''')
-# Build the nine coefficients of degree four of exp(+target) exp(-source)
-# and contract them with the fifth derivative. Sum order guarantees reciprocity.
-for i,h in enumerate(harm[16:25]):
-    t=[]
-    for j,b in enumerate(harm[1:16],1):
-        for a in [a for a in harm if degree(a)==4-degree(b)]:
-            for c,w in reduce_z(add(a,b)):
-                if c==h:t.append(((-1)**degree(a)*w,f'target[{j}] * source[{harm.index(a)}]'))
-    emit(f'        T c{i} = 0.0;')
-    emit(f'        if constexpr (!SourcePoint) c{i} += source[{16+i}];')
-    emit(f'        if constexpr (!TargetPoint) c{i} += target[{16+i}] * (source[0] / target[0]);')
-    emit(f'        if constexpr (!TargetPoint && !SourcePoint) c{i} += ({expr(t)}) / target[0];')
-for i,b in enumerate(axes):
-    terms=[(1,f'c{k} * d[{raw.index(add(a,b))}]') for k,a in enumerate(harm[16:25])]
-    emit(f'        correction[{i}] += {expr(terms)};')
+for n in (4,5):
+    emit(f'    if constexpr (Degree == {n}) {{')
+    rank=harm[n*n:(n+1)**2]
+    for i,h in enumerate(rank):
+        t=[]
+        for j,b in enumerate(harm[1:n*n],1):
+            for a in harm[(n-degree(b))**2:(n-degree(b)+1)**2]:
+                for c,w in reduce_z(add(a,b)):
+                    if c==h:t.append(((-1)**degree(a)*w,f'target[{j}] * source[{harm.index(a)}]'))
+        emit(f'        T c{i} = 0.0;')
+        emit(f'        if constexpr (!SourcePoint) c{i} {"+=" if n%2==0 else "-="} source[{n*n+i}];')
+        emit(f'        if constexpr (!TargetPoint) c{i} += target[{n*n+i}] * (source[0] / target[0]);')
+        emit(f'        if constexpr (!TargetPoint && !SourcePoint) c{i} += ({expr(t)}) / target[0];')
+    for i,b in enumerate(axes):
+        terms=[(1,f'c{k} * d[{raw.index(add(a,b))}]') for k,a in enumerate(rank)]
+        emit(f'        correction[{i}] += {expr(terms)};')
+    emit('    }')
 emit('''    }
 }
 } // namespace octotiger::fmm::quartic

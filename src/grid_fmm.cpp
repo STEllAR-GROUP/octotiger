@@ -349,11 +349,12 @@ const quartic::adjacency& quartic_rows(int dir, bool direct, bool root) {
 }
 }
 
-void grid::compute_quartic_interactions(gsolve_type type, const std::vector<neighbor_gravity_type>& neighbors) {
+void grid::compute_higher_order_interactions(gsolve_type type, const std::vector<neighbor_gravity_type>& neighbors) {
 	constexpr int directions = geo::direction::count();
 	std::array<quartic::input, directions+1> blocks;
 	unsigned count = 0;
-	auto record_size = [](bool point) { return point ? 4 : 28; };
+	const int extra = opts().fmm_higher_components();
+	auto record_size = [extra](bool point) { return point ? 4 : 19 + extra; };
 	auto add_block = [&](int dir, bool point, bool root, std::size_t offset) {
 		blocks[count++] = {&quartic_rows(dir, is_leaf && point, root), static_cast<std::uint32_t>(offset), point};
 	};
@@ -373,9 +374,9 @@ void grid::compute_quartic_interactions(gsolve_type type, const std::vector<neig
 			*dest++ = (*mass)[cell];
 		} else {
 			quartic::pack_lower(dest, [&](int c) { return multipole_component(*moments, c, cell); });
-			const auto first = moments->components() - 9;
-			for (int c = 0; c < 9; ++c) dest[16+c] = (*moments)(first+c, cell);
-			dest += 25;
+			const auto first = moments->components() - extra;
+			for (int c = 0; c < extra; ++c) dest[16+c] = (*moments)(first+c, cell);
+			dest += 16 + extra;
 		}
 	};
 	for (int cell = 0; cell < G_N3; ++cell) {
@@ -394,21 +395,21 @@ void grid::compute_quartic_interactions(gsolve_type type, const std::vector<neig
 		}
 	}
 	const bool correct = type == RHO && opts().correct_am_grav;
-	const int width = is_leaf ? 4 : 29, stride = width + (correct ? 3 : 0);
+	const int width = is_leaf ? 4 : 20 + extra, stride = width + (correct ? 3 : 0);
 	fmm_field<1> output(G_N3 * stride);
 	quartic::solve(blocks.data(),count,is_leaf,correct,is_root,packed,output);
-	if (!is_leaf) L4.resize(G_N3);
+	if (!is_leaf) L_higher.resize(G_N3, extra);
 	for (int cell = 0; cell < G_N3; ++cell) {
 		auto row = output.data() + cell*stride;
 		for (int c = 0; c < std::min(width,20); ++c) L(c,cell) = row[c];
-		if (!is_leaf) for (int c = 0; c < 9; ++c) L4(c,cell) = row[20+c];
+		if (!is_leaf) for (int c = 0; c < extra; ++c) L_higher(c,cell) = row[20+c];
 		if (correct) for (int c = 0; c < 3; ++c) L_c(c,cell) = row[width+c];
 	}
 }
 
 void grid::solve_gravity(gsolve_type type) {
 	compute_multipoles(type);
-	if (opts().fmm_expansion_degree == 4) compute_quartic_interactions(type, {});
+	if (opts().fmm_expansion_degree >= 4) compute_higher_order_interactions(type, {});
 	else compute_interactions(type);
 	compute_expansions_in_place(type);
 }
@@ -1541,7 +1542,7 @@ expansion_pass_type grid::compute_expansions(gsolve_type type, const expansion_p
 	expansion_pass_type result;
 	if (!is_leaf) {
 		result.first = L;
-		if (opts().fmm_expansion_degree == 4) result.fourth = L4;
+		if (opts().fmm_expansion_degree >= 4) result.higher = L_higher;
 		if (type == RHO) {
 			result.second = L_c;
 		}
@@ -1588,16 +1589,21 @@ void grid::compute_expansions_in_place(gsolve_type type, const expansion_pass_ty
 						expansion[c] = parent_expansions->first(c, parent);
 					}
 					expansion <<= displacement;
-					if (opts().fmm_expansion_degree == 4) {
-						simd_vector fourth[9];
-						for (int c = 0; c < 9; ++c) {
-							fourth[c] = parent_expansions->fourth(c, parent);
+					if (opts().fmm_expansion_degree >= 4) {
+						auto shift = [&](auto degree) {
+							constexpr int p = decltype(degree)::value;
+							constexpr int extra = (p+1)*(p+1)-16;
+							simd_vector higher[extra];
+							for (int c = 0; c < extra; ++c) higher[c] = parent_expansions->higher(c, parent);
+							quartic::translate_local<p>(expansion.ptr(), higher, displacement[0],
+								displacement[1], displacement[2], is_leaf ? nullptr : higher);
 							if (!is_leaf)
-								for (int child = 0; child < NCHILD; ++child)
-									L4(c, first_child + fmm_child_offset(child)) += parent_expansions->fourth(c, parent);
-						}
-						octotiger::fmm::quartic::translate_local(expansion.ptr(), fourth,
-							displacement[0], displacement[1], displacement[2]);
+								for (int c = 0; c < extra; ++c)
+									for (int ch = 0; ch < NCHILD; ++ch)
+										L_higher(c, first_child + fmm_child_offset(ch)) += higher[c][ch];
+						};
+						if (opts().fmm_expansion_degree == 5) shift(std::integral_constant<int,5>{});
+						else shift(std::integral_constant<int,4>{});
 					}
 					for (integer c = 0; c != expansion.size(); ++c) {
 						for (integer child = 0; child != NCHILD; ++child) {
@@ -1754,27 +1760,33 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, multipole_pass_ty
 					displacement[d] -= parent_centers(d, parent);
 				}
 
-				if (opts().fmm_expansion_degree == 4) {
-					const int base = compact ? 16 : 20;
-					simd_vector fourth[9];
-					if (is_leaf) {
-						octotiger::fmm::quartic::translate_source<true>(fourth, &child_mass,
-							displacement[0], displacement[1], displacement[2]);
-					} else {
-						simd_vector child_coeff[25];
-						octotiger::fmm::quartic::pack_lower(child_coeff, [&](int c) {
-							simd_vector value;
-							for (int ch = 0; ch < NCHILD; ++ch)
-								value[ch] = multipole_component(moments, c, first_child + fmm_child_offset(ch));
-							return value;
-						});
-						for (int c = 0; c < 9; ++c)
-							for (int ch = 0; ch < NCHILD; ++ch)
-								child_coeff[16+c][ch] = moments(base+c, first_child + fmm_child_offset(ch));
-						octotiger::fmm::quartic::translate_source<false>(fourth, child_coeff,
-							displacement[0], displacement[1], displacement[2]);
-					}
-					for (int c = 0; c < 9; ++c) result.first(base+c, parent) = sum_lanes(fourth[c]);
+				if (opts().fmm_expansion_degree >= 4) {
+					auto translate = [&](auto degree) {
+						const int base = compact ? 16 : 20;
+						constexpr int p = decltype(degree)::value;
+						constexpr int extra = (p+1)*(p+1)-16;
+						simd_vector higher[extra];
+						if (is_leaf) {
+							quartic::translate_source<p,true>(higher, &child_mass,
+								displacement[0], displacement[1], displacement[2]);
+						} else {
+							simd_vector child_coeff[16+extra];
+							quartic::pack_lower(child_coeff, [&](int c) {
+								simd_vector value;
+								for (int ch = 0; ch < NCHILD; ++ch)
+									value[ch] = multipole_component(moments, c, first_child + fmm_child_offset(ch));
+								return value;
+							});
+							for (int c = 0; c < extra; ++c)
+								for (int ch = 0; ch < NCHILD; ++ch)
+									child_coeff[16+c][ch] = moments(base+c, first_child + fmm_child_offset(ch));
+							quartic::translate_source<p,false>(higher, child_coeff,
+								displacement[0], displacement[1], displacement[2]);
+						}
+						for (int c = 0; c < extra; ++c) result.first(base+c, parent) = sum_lanes(higher[c]);
+					};
+					if (opts().fmm_expansion_degree == 5) translate(std::integral_constant<int,5>{});
+					else translate(std::integral_constant<int,4>{});
 				}
 
 				if (compact) {

@@ -811,8 +811,8 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 #ifdef HPX_HAVE_APEX
   auto step_2_timer = apex::start("gravity_solver_step2");
 #endif
-	if (opts().fmm_expansion_degree == 4) {
-		grid_ptr->compute_quartic_interactions(type, all_neighbor_interaction_data);
+	if (opts().fmm_expansion_degree >= 4) {
+		grid_ptr->compute_higher_order_interactions(type, all_neighbor_interaction_data);
 	} else if (!grid_ptr->get_leaf()) {
 		// Input structure, needed for multipole-monopole interactions
 		std::array<real, NDIM> Xbase = {
@@ -880,9 +880,9 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 			}
 			const integer offset = octant_offset(ci);
 			copy_octant<INX, INX / 2>(L, offset, l_out.first, 0);
-			if (opts().fmm_expansion_degree == 4) {
-				l_out.fourth.resize(G_N3 / NCHILD);
-				copy_octant<INX, INX / 2>(grid_ptr->fourth_locals(), offset, l_out.fourth, 0);
+			if (opts().fmm_expansion_degree >= 4) {
+				l_out.higher.resize(G_N3 / NCHILD, opts().fmm_higher_components());
+				copy_octant<INX, INX / 2>(grid_ptr->higher_locals(), offset, l_out.higher, 0);
 			}
 			if (type == RHO) {
 				copy_octant<INX, INX / 2>(L_c, offset, l_out.second, 0);
