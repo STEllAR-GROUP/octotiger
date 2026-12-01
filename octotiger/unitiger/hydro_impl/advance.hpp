@@ -9,8 +9,8 @@
 
 template<int NDIM, int INX, class PHYS>
 template<class Flux>
-void hydro_computer<NDIM, INX, PHYS>::advance(const hydro::state_type &U0, hydro::state_type &U, const Flux &F, const hydro::x_type &X,
-		safe_real dx, safe_real dt, safe_real beta, safe_real omega) {
+void hydro_computer<NDIM, INX, PHYS>::advance(hydro::state_type &saved, hydro::state_type &U, const Flux &F, const hydro::x_type &X,
+		safe_real dx, safe_real dt, unitiger_time::stage_coefficients stage, safe_real omega) {
 	static thread_local std::vector<std::vector<safe_real>> dudt(nf_, std::vector < safe_real > (geo::H_N3));
 	const auto &indices = this->get_indexes(geo::H_BW, geo::NDIR / 2);
 	for (int f = 0; f < nf_; f++) {
@@ -28,17 +28,17 @@ void hydro_computer<NDIM, INX, PHYS>::advance(const hydro::state_type &U0, hydro
 		}
 	}
 	PHYS ::template source<INX>(dudt, U, F, X, omega, dx);
-	if (beta == 1.0) {
+	const double stage_dt = dt * stage.step_fraction;
+	if (stage.beta == 1.0) {
 		for (int f = 0; f < nf_; ++f) {
-			for (const auto i : indices) U[f][i] += dudt[f][i] * dt;
+			for (const auto i : indices) U[f][i] += dudt[f][i] * stage_dt;
 		}
 		return;
 	}
 	for (int f = 0; f < nf_; f++) {
 		for (const auto &i : indices) {
-			safe_real u0 = U0[f][i];
-			safe_real u1 = U[f][i] + dudt[f][i] * dt;
-			U[f][i] = u0 * (1.0 - beta) + u1 * beta;
+			const double euler = U[f][i] + dudt[f][i] * stage_dt;
+			U[f][i] = stage.update(saved[f][i], euler);
 		}
 	}
 

@@ -101,7 +101,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
                 dt = std::min(cfl * dx / speed, stop_time - t);
                 if (!(t + dt > t)) throw std::runtime_error("Hydro timestep does not advance time");
             }
-            computer.advance(U0, U, F, X, dx, dt, unitiger_time::beta(integrator, stage), omega);
+            computer.advance(U0, U, F, X, dx, dt, unitiger_time::coefficients(integrator, stage), omega);
             computer.boundaries(U, X);
         }
         computer.post_process(U, X, dx);
@@ -146,8 +146,8 @@ int main(int argc, char* argv[]) {
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
-            ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
-            ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
+            ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
+            ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
@@ -170,18 +170,20 @@ int main(int argc, char* argv[]) {
         po::notify(args);
         using unitiger_reconstruction::scheme;
         scheme reconstruction;
-        if (reconstruction_name == "weno3") reconstruction = scheme::weno3;
+        if (reconstruction_name == "weno4") reconstruction = scheme::weno4;
+        else if (reconstruction_name == "weno3") reconstruction = scheme::weno3;
         else if (reconstruction_name == "weno2") reconstruction = scheme::weno2;
         else if (reconstruction_name == "weno1") reconstruction = scheme::weno1;
         else if (reconstruction_name == "legacy") reconstruction = scheme::legacy;
-        else throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno3, weno2, weno1 or legacy)");
+        else throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno4, weno3, weno2, weno1 or legacy)");
 
         using unitiger_time::integrator;
         integrator time_method;
-        if (integrator_name == "rk3") time_method = integrator::rk3;
+        if (integrator_name == "rk4") time_method = integrator::rk4;
+        else if (integrator_name == "rk3") time_method = integrator::rk3;
         else if (integrator_name == "rk2") time_method = integrator::rk2;
         else if (integrator_name == "rk1") time_method = integrator::rk1;
-        else throw std::invalid_argument("Unknown time integrator: " + integrator_name + " (use rk3, rk2 or rk1)");
+        else throw std::invalid_argument("Unknown time integrator: " + integrator_name + " (use rk4, rk3, rk2 or rk1)");
         using unitiger_riemann::solver;
         if (riemann != "hllc" && riemann != "legacy") {
             throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc or legacy)");

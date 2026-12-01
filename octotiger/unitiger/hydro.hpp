@@ -21,6 +21,7 @@ using std::launch;
 
 #include "octotiger/unitiger/cell_geometry.hpp"
 #include "octotiger/unitiger/util.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
 
 
@@ -82,8 +83,8 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 	void boundaries(hydro::state_type &U, const hydro::x_type &X);
 
 	template<class Flux>
-	void advance(const hydro::state_type &U0, hydro::state_type &U, const Flux &F, const hydro::x_type &X, safe_real dx, safe_real dt,
-			safe_real beta, safe_real omega);
+	void advance(hydro::state_type &saved, hydro::state_type &U, const Flux &F, const hydro::x_type &X, safe_real dx, safe_real dt,
+			unitiger_time::stage_coefficients stage, safe_real omega);
 
 	void output(const hydro::state_type &U, const hydro::x_type &X, int num, safe_real);
 

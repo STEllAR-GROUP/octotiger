@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/mms_profile.hpp"
+#include "octotiger/unitiger/convergence_norms.hpp"
 #include "octotiger/unitiger/time_integrator.hpp"
 
 #include <algorithm>
@@ -135,24 +136,59 @@ std::array<double, fields> residual(int n, solver selected) {
     return rms;
 }
 
+void check_maximum_norms() {
+    // The max error and max reference occur in different cells. The ratio
+    // of their maxima is independent of cell volume.
+    unitiger_convergence::norm_sums sums;
+    sums.add(-3.0, 2.0);
+    sums.add(1.0, -8.0);
+    sums.add(2.0, 1.0);
+    for (double volume : {0.125, 1.0}) {
+        const auto result = sums.finish(volume);
+        if (result.linf != 3.0 || result.relative_linf != 3.0/8.0)
+            throw std::runtime_error("Incorrect absolute or relative maximum norm");
+    }
+}
+
+// A unit increment at stage j isolates column j of the Butcher tableau.
+// Check the input to every RHS evaluation and the final weight independently.
+void check_rk4_tableau() {
+    constexpr auto method = unitiger_time::integrator::rk4;
+    constexpr int times_in_sixths[] = {0,1,2,3,4,2,3,4,5,6};
+    if (unitiger_time::stages(method) != 10)
+        throw std::runtime_error("SSPRK(10,4) requires ten RHS evaluations");
+    for (int j=0; j<10; ++j) {
+        double u=0.0, saved=0.0;
+        for (int i=0; i<10; ++i) {
+            const double a = i<=j ? 0.0 : i>=5 && j<5 ? 1.0/15.0 : 1.0/6.0;
+            const auto c = unitiger_time::coefficients(method, i);
+            if (!(std::abs(u-a)<2e-15 && std::abs(c.time_fraction-times_in_sixths[i]/6.0)<2e-15))
+                throw std::runtime_error("Incorrect SSPRK(10,4) tableau entry");
+            u = c.update(saved, u + (i==j ? c.step_fraction : 0.0));
+        }
+        if (!(std::abs(u-0.1)<2e-15))
+            throw std::runtime_error("Incorrect SSPRK(10,4) output weight");
+    }
+}
+
 // A time-dependent source exercises the RK stage times as well as the weights.
 // u' = u + t^2, u(0) = 1 has u(1) = 3e - 5.
 void check_time_orders() {
     using unitiger_time::integrator;
     int order=0;
-    for (auto method : {integrator::rk1,integrator::rk2,integrator::rk3}) {
+    for (auto method : {integrator::rk1,integrator::rk2,integrator::rk3,integrator::rk4}) {
         ++order;
-        if (unitiger_time::stages(method)!=order)
+        if (unitiger_time::stages(method)!=(order==4 ? 10 : order))
             throw std::runtime_error("Incorrect number of RK stages");
         auto error=[&](int steps) {
             const double dt=1.0/steps;
             double u=1.0;
             for (int i=0; i<steps; ++i) {
-                const double initial=u;
+                double saved=u;
                 for (int s=0; s<unitiger_time::stages(method); ++s) {
-                    const double t=(i+unitiger_time::time_fraction(s))*dt;
-                    const double b=unitiger_time::beta(method,s);
-                    u=(1.0-b)*initial+b*(u+dt*(u+t*t));
+                    const auto c=unitiger_time::coefficients(method,s);
+                    const double t=(i+c.time_fraction)*dt;
+                    u=c.update(saved, u+dt*c.step_fraction*(u+t*t));
                 }
             }
             return std::abs(u-(3*std::exp(1.0)-5.0));
@@ -166,6 +202,8 @@ void check_time_orders() {
 } // namespace
 
 int main() {
+    check_maximum_norms();
+    check_rk4_tableau();
     check_time_orders();
     for (auto selected : {solver::hllc, solver::legacy}) {
         check_restriction(selected);

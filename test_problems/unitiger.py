@@ -38,12 +38,9 @@ def check_evolution(directory, problem):
             raise RuntimeError(f"Empty snapshot {name}")
 
 
-def check_planar_convergence(binary, directory, problem):
-    # Exercise both spellings of the study command and an independent RK choice.
+def check_planar_convergence(binary, directory, problem, spatial="weno3", temporal="rk3"):
     command = [binary, problem]
-    spatial, temporal = "weno3", "rk3"
-    if problem == "contact-discontinuity":
-        spatial, temporal = "weno2", "rk2"
+    if (spatial, temporal) != ("weno3", "rk3"):
         command = [binary, "--" + problem, "--reconstruction=" + spatial, "--time_integrator=" + temporal]
     subprocess.run(command, cwd=directory, check=True)
     report_path, = directory.glob(f"unitiger-{problem}-*.txt")
@@ -72,8 +69,11 @@ def check_planar_convergence(binary, directory, problem):
             row = re.search(rf"^{field}\s+(.+)$", rows, re.MULTILINE)
             if not row:
                 raise RuntimeError(f"Missing {field} measurement at {cells} cells")
-            norms = tuple(map(float, row[1].split()[:4]))
-            if len(norms) != 4 or not all(math.isfinite(v) and v > 0 for v in norms):
+            columns = row[1].split()
+            if len(columns) != 12:
+                raise RuntimeError(f"Expected six norms and six orders for {field}: {row[1]}")
+            norms = tuple(map(float, columns[:6]))
+            if len(norms) != 6 or not all(math.isfinite(v) and v > 0 for v in norms):
                 raise RuntimeError(f"Invalid {field} error norms at {cells} cells: {norms}")
             errors[cells, field] = norms
 
@@ -84,17 +84,25 @@ def check_planar_convergence(binary, directory, problem):
         if not (fine[0] < coarse[0]/4 and fine[1] < coarse[1]):
             raise RuntimeError(f"{problem} {field} errors failed to converge: {coarse} -> {fine}")
         if problem == "contact-wave":
+            expected = 4 if spatial == "weno4" else 3
             for norm in (0, 1):
                 order = math.log2(errors[256, field][norm] / fine[norm])
-                if not 2.8 < order < 3.2:
-                    raise RuntimeError(f"{problem} {field} failed smooth third order ({order:.2f})")
+                if abs(order-expected) >= 0.2:
+                    raise RuntimeError(f"{problem} {field} expected order {expected}, measured {order:.2f}")
 
 
 def main(binary, problem):
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
         if problem in ("sod-convergence", "contact-discontinuity", "contact-wave"):
-            check_planar_convergence(binary, directory, problem)
+            if problem == "contact-discontinuity":
+                check_planar_convergence(binary, directory, problem, "weno2", "rk2")
+            else:
+                check_planar_convergence(binary, directory, problem)
+            if problem == "contact-wave":
+                fourth = directory / "fourth-order"
+                fourth.mkdir()
+                check_planar_convergence(binary, fourth, problem, "weno4", "rk4")
             return
         if problem != "sod":
             run(binary, directory, problem)
@@ -127,14 +135,16 @@ def main(binary, problem):
         if q_reference.stat().st_size != 15 * 3 * 4 * 2 * (9 * 8 * 8) * 8:
             raise RuntimeError("WENO reference did not record both traces at all face quadrature points")
         run(binary, directory, "sod", "--riemann=legacy", "--compare", error="reference")
-        for spatial, temporal, alternate in (("weno1", "rk1", "rk2"), ("weno2", "rk3", "rk1")):
+        for spatial, temporal, alternate, points in (("weno1", "rk4", "rk2", 1),
+                                                     ("weno2", "rk3", "rk1", 1),
+                                                     ("weno4", "rk1", "rk4", 4)):
             center = directory / spatial
             center.mkdir()
             options = ("sod", f"--reconstruction={spatial}")
             run(binary, center, *options, f"--time_integrator={temporal}", "-C")
             check_evolution(center, problem)
-            if (center / q_reference.name).stat().st_size != q_reference.stat().st_size // 4:
-                raise RuntimeError(f"{spatial} did not use one quadrature point per face")
+            if (center / q_reference.name).stat().st_size != points * (q_reference.stat().st_size // 4):
+                raise RuntimeError(f"{spatial} did not save both traces at {points} quadrature points per face")
             run(binary, center, *options, f"--time_integrator={temporal}", "--compare")
             run(binary, center, *options, f"--time_integrator={alternate}", "--compare", error="reference")
             if temporal == "rk3":

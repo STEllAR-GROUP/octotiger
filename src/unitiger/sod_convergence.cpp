@@ -112,7 +112,7 @@ grid_result evolve(study experiment, reference_function exact_average,
                 dt = std::min(dx/(6.0*speed), final_time-t);
                 if (!(t+dt > t)) throw std::runtime_error("1D hydro timestep failed to advance time");
             }
-            computer.advance(initial, u, flux, x, dx, dt, unitiger_time::beta(integrator, stage), 0.0);
+            computer.advance(initial, u, flux, x, dx, dt, unitiger_time::coefficients(integrator, stage), 0.0);
             fill_boundaries<N>(u, periodic);
         }
         computer.post_process(u, x, dx);

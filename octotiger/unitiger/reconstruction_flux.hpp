@@ -2,6 +2,7 @@
 #pragma once
 
 #include "octotiger/unitiger/cweno3.hpp"
+#include "octotiger/unitiger/cweno4.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_flux.hpp"
@@ -301,9 +302,10 @@ void integrate_face4(const double* left, const double* right, int nf, int dim, i
 }
 
 template<int D, int N, class Physics, bool face4 = false, class Flux, class Solve>
-timestep_t weno_flux(const hydro::state_type& u, Flux& flux, const hydro::x_type& x,
+timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux, const hydro::x_type& x,
         double omega, stage_capture<D>* capture, Solve solve) {
     using geo = cell_geometry<D,N>;
+    static_assert(geo::H_BW >= 3, "CWENO4 boundary face traces need three ghost layers");
     constexpr int points = 1 << (D-1);
     constexpr auto offsets = slab_offsets<D,N>();
     constexpr auto strides = [] {
@@ -348,7 +350,10 @@ timestep_t weno_flux(const hydro::state_type& u, Flux& flux, const hydro::x_type
                 const int ghost_normal = ghost(i) ? 0 : ghost(j) ? 1 : ghost(k) ? 2 : -1;
                 int cell = 0;
                 for (int d = 0; d < D; ++d) cell += (position[d]+geo::H_BW)*strides[d];
-                unitiger_weno::reconstruct_cell<D,Physics>(u, cell, strides, dx, store_cell);
+                if (reconstruction == scheme::weno4)
+                    unitiger_weno::reconstruct_cell4<D,Physics>(u, cell, strides, dx, store_cell);
+                else
+                    unitiger_weno::reconstruct_cell<D,Physics>(u, cell, strides, dx, store_cell);
 
                 for (int dim = 0; dim < D; ++dim) {
                     if (ghost_normal >= 0 && dim != ghost_normal) continue;
@@ -420,12 +425,12 @@ timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
         return riemann == unitiger_riemann::solver::legacy ? midpoint(legacy) : midpoint(hllc);
     }
     if (riemann == unitiger_riemann::solver::legacy)
-        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, legacy);
+        return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, legacy);
     if constexpr (D == 3 && std::is_same_v<Physics, physics<3>>) {
         auto solve = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
-        return detail::weno_flux<D,N,Physics,true>(u, f, x, omega, capture, solve);
+        return detail::weno_flux<D,N,Physics,true>(reconstruction, u, f, x, omega, capture, solve);
     } else {
-        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, hllc);
+        return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, hllc);
     }
 }
 

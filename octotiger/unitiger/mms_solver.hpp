@@ -22,7 +22,7 @@ struct grid_result {
     // Subtotal for reconstruction and the Riemann flux computation.
     double hydro_seconds;
     // Density, momentum x/y/z, momentum vector, and total gas energy. L1 and L2
-    // are volume integrals (L2 takes the square root); relative norms divide by
+    // use volume weights, Linf is a cell maximum, and relative norms divide by
     // the corresponding exact norm. Vector norms use the pointwise Euclidean norm.
     std::array<error_norms, 6> errors;
     unitiger_riemann::fallback_counts fallbacks;

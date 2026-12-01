@@ -1,0 +1,262 @@
+// Distributed under the Boost Software License, Version 1.0.
+#pragma once
+
+#include "cweno3.hpp"
+
+namespace unitiger_weno {
+namespace detail {
+
+template<int D>
+struct cubic_layout {
+    static_assert(D >= 1 && D <= 3);
+    static constexpr int octants = 1 << D;
+    static constexpr int cube = D == 3 ? 27 : D == 2 ? 9 : 3;
+    static constexpr int pairs = D*(D-1)/2;
+    static constexpr int modes = 3*D + 3*pairs + (D == 3);
+    static constexpr int columns = modes + cube-1;
+
+    // First the corrected cubic's modes, then the distinct octant coefficients.
+    // The latter use ternary digits (0 = absent axis, 1 = minus, 2 = plus).
+    static constexpr int digit(int i) { return i == 0 ? 1 : i == 1 ? 3 : 9; }
+    static constexpr int pair(int i, int j) {
+        return i > j ? pair(j,i) : 3*D+i*(2*D-i-1)/2+j-i-1;
+    }
+    static constexpr int square_linear(int squared, int linear) {
+        return 3*D + pairs + squared*(D-1) + linear - (linear > squared);
+    }
+    static constexpr double indicator(int k) {
+        if (k < D) return 1.0;
+        if (k < 2*D) return 13.0/3.0;
+        if (k < 3*D) return 781.0/20.0;
+        if (k < 3*D+pairs) return 7.0/6.0;
+        if (k < 3*D+3*pairs) return 47.0/10.0;
+        return 61.0/48.0;
+    }
+
+    // Map every nonempty subset of axes to its multilinear mode and to
+    // its one-sided difference on each octant. These tables are static.
+    struct mapping {
+        std::array<int,cube> cube_mode{};
+        std::array<std::array<int,octants>,octants> octant_index{};
+        constexpr mapping() {
+            for (int mask = 1; mask < octants; ++mask) {
+                int first = -1, second = -1, count = 0;
+                for (int d = 0; d < D; ++d) if (mask & (1 << d)) {
+                    if (!count) first = d;
+                    if (count == 1) second = d;
+                    ++count;
+                }
+                const int mode = count == 1 ? first : count == 2 ? pair(first,second) : modes-1;
+                for (int s = 0; s < octants; ++s) {
+                    int index = 0;
+                    for (int d = 0; d < D; ++d) if (mask & (1 << d))
+                        index += (1+((s >> d) & 1))*digit(d);
+                    octant_index[s][mask] = index;
+                    cube_mode[index] = mode;
+                }
+            }
+        }
+    };
+    static constexpr mapping map{};
+};
+
+// Fit the 3^D cube plus the 2D outer axial cells. The pseudoinverse splits
+// into parity blocks on this reflection-symmetric stencil. Applying those
+// small blocks directly avoids a dense 19 by 32 multiply per field.
+template<int D, class Field, class Row>
+void cubic_candidates(const Field& field, int center, double mean,
+        const std::array<int,D>& stride, const std::array<int,cubic_layout<D>::cube>& cells,
+        Row& q) {
+    using L = cubic_layout<D>;
+    scratch<double,L::cube> a;
+    a[0] = 0.0;
+    for (int r = 1; r < L::cube; ++r) a[r] = field[cells[r]] - mean;
+    // Tensor products of one-sided differences are the octant coefficients.
+    for (int axis = 0; axis < D; ++axis) {
+        const int step = L::digit(axis);
+        for (int base = 0; base < L::cube; base += 3*step) {
+            for (int i = base; i < base+step; ++i) {
+                a[i+step] = a[i] - a[i+step];
+                a[i+2*step] -= a[i];
+            }
+        }
+    }
+    for (int r = 1; r < L::cube; ++r) q[L::modes+r-1] = a[r];
+
+    // Convert to the tensor interpolant on the inner cube. Digits are now
+    // monomial powers 0,1,2 of the integer cell offsets.
+    for (int axis = 0; axis < D; ++axis) {
+        const int step = L::digit(axis);
+        for (int base = 0; base < L::cube; base += 3*step) {
+            for (int i = base; i < base+step; ++i) {
+                const double lo = a[i+step], hi = a[i+2*step];
+                a[i+step] = 0.5*(hi+lo);
+                a[i+2*step] = 0.5*(hi-lo);
+            }
+        }
+    }
+
+    // Each expression below forms the corrected central coefficient, i.e.
+    // twice the optimal coefficient minus the mean of all octant coefficients.
+    constexpr double second_moment = 2.0/3.0; // mean of {-1,0,+1} squared
+    constexpr int inner_norm = 2*L::cube/3;
+    double rhs_sum = 0.0;
+    for (int i = 0; i < D; ++i) {
+        const int p = L::digit(i);
+        const double lo = field[center-2*stride[i]] - mean, hi = field[center+2*stride[i]] - mean;
+        double intercept = a[p], even_mean = a[2*p];
+        if constexpr (D == 3) {
+            const int transverse_twos = L::cube-1-2*p;
+            intercept -= second_moment*second_moment*a[p+transverse_twos];
+            even_mean += second_moment*second_moment*(a[transverse_twos]+a[L::cube-1]);
+        }
+        for (int j = 0; j < D; ++j) if (i != j) {
+            const int t = L::digit(j);
+            even_mean += second_moment*(a[2*t]+a[2*(p+t)]);
+            double mixed_cubic = a[p+2*t];
+            if constexpr (D == 3) mixed_cubic += second_moment*a[L::cube-1-p];
+            q[L::square_linear(j,i)] = 2.0*mixed_cubic;
+            if (i < j) {
+                double mixed_quadratic = a[p+t];
+                if constexpr (D == 3) mixed_quadratic += 2.0*second_moment*a[L::cube-1-p-t];
+                q[L::pair(i,j)] = mixed_quadratic;
+            }
+        }
+        // The inner fit measures linear + pure cubic. The antisymmetric
+        // outer axial pair measures linear + four times pure cubic.
+        const double cubic = (0.25*(hi-lo)-intercept)/3.0;
+        q[2*D+i] = 2.0*cubic;
+        q[i] = 2.0*(intercept-cubic)-a[p];
+        q[D+i] = inner_norm*even_mean + 4.0*(lo+hi);
+        rhs_sum += q[D+i];
+    }
+    // The even normal matrix has constant diagonal and off-diagonal.
+    constexpr double diag = inner_norm + 32;
+    constexpr double off = D == 1 ? 0 : D == 2 ? 4 : 12;
+    constexpr double common = off/(diag+(D-1)*off);
+    for (int i = 0; i < D; ++i) q[D+i] = (2.0/(diag-off))*(q[D+i]-common*rhs_sum);
+    if constexpr (D == 3) q[L::modes-1] = a[(L::cube-1)/2];
+}
+
+template<int D, class Row, class Emit>
+void cubic_face_differences(const Row& q, Emit emit) {
+    using L = cubic_layout<D>;
+    for (int axis = 0; axis < D; ++axis) for (int side = 0; side < 2; ++side) {
+        const double n = side ? 0.5 : -0.5;
+        const double base = n*q[axis] + q[D+axis]/6.0;
+        if constexpr (D == 1) {
+            emit(axis,side,0,base);
+        } else {
+            const auto transverse = [&](int t) {
+                return gauss_offset*(q[t] + n*q[L::pair(axis,t)] +
+                    (q[L::square_linear(axis,t)]-q[2*D+t])/6.0);
+            };
+            const int t = axis == 0 ? 1 : 0;
+            const double y = transverse(t);
+            if constexpr (D == 2) {
+                emit(axis,side,0,base-y);
+                emit(axis,side,1,base+y);
+            } else {
+                const int v = 3-axis-t;
+                const double z = transverse(v);
+                const double cross = (q[L::pair(t,v)]+n*q[L::modes-1])/12.0;
+                emit(axis,side,0,(base-z)-(y-cross));
+                emit(axis,side,1,(base-z)+(y-cross));
+                emit(axis,side,2,(base+z)-(y+cross));
+                emit(axis,side,3,(base+z)+(y+cross));
+            }
+        }
+    }
+}
+
+} // namespace detail
+
+template<int D, class Phys, class State, class Store>
+void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stride,
+        double h, Store&& store) {
+    using L = detail::cubic_layout<D>;
+    constexpr int points = 1 << (D-1), nodes = 2*D*points;
+#ifdef OCTOTIGER_MAX_NUMBER_FIELDS
+    constexpr int max_fields = std::max(Phys::spc_i + 5, OCTOTIGER_MAX_NUMBER_FIELDS);
+#else
+    constexpr int max_fields = Phys::spc_i + 5;
+#endif
+    const int nf = static_cast<int>(u.size());
+    if (nf < Phys::spc_i || nf > max_fields)
+        throw std::runtime_error("CWENO4 state exceeds the configured hydro field layout");
+    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
+        throw std::runtime_error("Unitiger CWENO4 requires the ideal-gas EOS");
+
+    detail::scratch<int,L::cube> cells;
+    cells[0] = center;
+    for (int axis = 0; axis < D; ++axis) {
+        const int step = L::digit(axis);
+        for (int i = 0; i < step; ++i) {
+            cells[i+step] = cells[i]-stride[axis];
+            cells[i+2*step] = cells[i]+stride[axis];
+        }
+    }
+    detail::scratch<double,max_fields> mean;
+    detail::scratch<std::array<double,L::columns>,max_fields> q;
+    for (int f = 0; f < nf; ++f) {
+        mean[f] = u[f][center];
+        detail::cubic_candidates<D>(u[f], center, mean[f], stride, cells, q[f]);
+    }
+
+    // All fields share these weights. Project through J0 once per distinct
+    // coefficient, reusing a one-sided coefficient among octants as applicable.
+    std::array<double,L::columns> norm{};
+    const double internal = detail::for_scaled_components<D,Phys>(mean, q, nf, [&](auto component) {
+        for (int k = 0; k < L::columns; ++k) {
+            const double value = component(k);
+            norm[k] += value*value;
+        }
+    });
+    double central = h;
+    for (int k = 0; k < L::modes; ++k) central += L::indicator(k)*norm[k];
+    for (int r = 1; r < L::cube; ++r)
+        norm[L::modes+r-1] *= L::indicator(L::map.cube_mode[r]);
+    double smallest = central;
+    detail::scratch<double,L::octants> weights;
+    for (int s = 0; s < L::octants; ++s) {
+        double den = h;
+        for (int mask = 1; mask < L::octants; ++mask)
+            den += norm[L::modes+L::map.octant_index[s][mask]-1];
+        weights[s] = den;
+        smallest = std::min(smallest, den);
+    }
+    if (!(smallest > 0.0 && std::isfinite(smallest)))
+        throw std::runtime_error("Invalid CWENO4 smoothness indicators");
+    const double ratio = smallest/central;
+    const double wc = L::octants*ratio*ratio;  // d_c/d_s = number of octants
+    double total = wc;
+    for (auto& w : weights) {
+        const double r = smallest/w;
+        w = r*r;
+        total += w;
+    }
+    const double inv_total = 1.0/total;
+    std::array<double,L::cube> octant_weight{};
+    for (int s = 0; s < L::octants; ++s) {
+        const double w = weights[s]*inv_total;
+        for (int mask = 1; mask < L::octants; ++mask)
+            octant_weight[L::map.octant_index[s][mask]] += w;
+    }
+
+    // Once the octants have been blended, reuse their columns for face
+    // differences. They hold all 24 face states in 3D (8 in 2D, 2 in 1D).
+    static_assert(L::cube-1 >= nodes);
+    for (int f = 0; f < nf; ++f) {
+        auto& row = q[f];
+        for (int k = 0; k < L::modes; ++k) row[k] *= wc*inv_total;
+        for (int r = 1; r < L::cube; ++r)
+            row[L::map.cube_mode[r]] += octant_weight[r]*row[L::modes+r-1];
+        detail::cubic_face_differences<D>(row, [&](int axis, int side, int point, double value) {
+            row[L::modes+(2*axis+side)*points+point] = value;
+        });
+    }
+    detail::store_admissible_points<D,Phys>(mean,
+        [&](int point, int f) { return q[f][L::modes+point]; }, nf, internal, store);
+}
+
+} // namespace unitiger_weno

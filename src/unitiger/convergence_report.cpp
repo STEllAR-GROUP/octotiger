@@ -30,6 +30,8 @@ const char* reconstruction_description(unitiger_reconstruction::scheme reconstru
     using unitiger_reconstruction::scheme;
     switch (reconstruction) {
     case scheme::legacy: return "PPM";
+    case scheme::weno4: return three_dimensions ? "33-cell CWENO4, four Gauss points per face"
+                                               : "5-cell CWENO4, one point per face";
     case scheme::weno3: return three_dimensions ? "15-cell CWENO3, four Gauss points per face"
                                                : "1D CWENO3, one point per face";
     case scheme::weno2: return "piecewise linear, primitive-variable minmod theta=4/3, one point at each face center";
@@ -71,10 +73,14 @@ std::string proc_value(const char* filename, const std::string& key) {
 
 void write_error_table(std::ostream& out, const char* const* labels, const error_norms* errors,
         const error_norms* previous, std::size_t count) {
-    out << "Field              abs L1       abs L2       rel L1       rel L2"
-        << "   p(abs L1) p(abs L2) p(rel L1) p(rel L2)\n";
+    constexpr std::array<const char*, 6> labels_norm = {"abs L1", "abs L2", "abs Linf", "rel L1", "rel L2", "rel Linf"};
+    out << std::left << std::setw(16) << "Field" << std::right;
+    for (const char* label : labels_norm) out << std::setw(13) << label;
+    for (const char* label : labels_norm) out << std::setw(13) << (std::string("p(") + label + ")");
+    out << '\n';
     const auto norms = [](const error_norms& error) {
-        return std::array<double, 4>{error.l1, error.l2, error.relative_l1, error.relative_l2};
+        return std::array<double, 6>{error.l1, error.l2, error.linf,
+            error.relative_l1, error.relative_l2, error.relative_linf};
     };
     for (std::size_t f = 0; f < count; ++f) {
         out << std::left << std::setw(16) << labels[f] << std::right << std::scientific << std::setprecision(5);
@@ -89,9 +95,9 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
         for (std::size_t i = 0; i < values.size(); ++i) {
             const double coarse = previous ? norms(previous[f])[i] : 0.0;
             if (coarse > 0.0 && values[i] > 0.0) {
-                out << std::setw(10) << std::log2(coarse / values[i]);
+                out << std::setw(13) << std::log2(coarse / values[i]);
             } else {
-                out << std::setw(10) << "-";
+                out << std::setw(13) << "-";
             }
         }
         out << '\n';
@@ -123,7 +129,7 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << (selected == unitiger_riemann::solver::hllc
             ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
             : " (original two-wave flux).\n")
-        << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)).\n"
+        << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.\n"
         << "Relative errors divide by the corresponding exact norm on the same grid.\n"
         << "Orders p = log2(coarse error / fine error).\n";
     if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out);

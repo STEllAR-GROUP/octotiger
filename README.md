@@ -56,6 +56,7 @@ Select spatial reconstruction and time integration independently. The defaults a
 
 | Reconstruction | Face states and flux integration |
 | --- | --- |
+| `weno4` | CWENO4 cubic fitted to 33 cell averages in 3D (the central 3 × 3 × 3 cube plus six axial neighbors two cells away), blended with eight one-sided trilinears. Four Gauss–Legendre fluxes per face in 3D, two in 2D and one in 1D. |
 | `weno3` | CWENO3 quadratic from the cell, its six face neighbors and eight corner neighbors in 3D. Each face uses four Gauss points in 3D, two in 2D and one in 1D. |
 | `weno2` | Piecewise linear with generalized minmod at θ = 4/3 on face-normal differences. For the ideal-gas experiments, slopes come from differences of neighboring primitive values, including density, velocity components and pressure. One Riemann solve at the center of each face. |
 | `weno1` | Piecewise constant cell averages. One Riemann solve at the center of each face. |
@@ -63,9 +64,9 @@ Select spatial reconstruction and time integration independently. The defaults a
 
 In 3D, both lower-order methods use the six face centers. WENO2 converts the limited face values back to a conserved state for the Riemann solve. A moving density jump at uniform pressure and velocity has zero primitive pressure and velocity slopes. With `weno2`, an inadmissible extrapolated state reverts to its own cell average. Reconstructed species densities are rescaled to sum to the reconstructed total density when their sum is positive.
 
-The time integrators are three-stage Shu–Osher TVD RK3 (`rk3`), two-stage Shu–Osher TVD RK2 (`rk2`), and forward Euler (`rk1`). For example, `unitiger mms --reconstruction=weno2 --time_integrator=rk2` measures the second-order pair. Select `--reconstruction=legacy --time_integrator=rk2` to reproduce the historical PPM snapshot update.
+The time integrators are ten-stage fourth-order SSPRK(10,4) (`rk4`), three-stage Shu–Osher TVD RK3 (`rk3`), two-stage Shu–Osher TVD RK2 (`rk2`), and forward Euler (`rk1`). For example, `unitiger mms --reconstruction=weno2 --time_integrator=rk2` measures the second-order pair. Select `--reconstruction=legacy --time_integrator=rk2` to reproduce the historical PPM snapshot update.
 
-CWENO3 uses the ideal-gas primitive-variable Jacobian frozen at the target-cell average and one set of nonlinear weights for all fields. Density, velocity and pressure indicators use the target density, sound speed and pressure as their scales. The regularization is `epsilon = h` on the unit domain. A single factor reduces all polynomial deviations when a face state would violate positivity, preserving its cell average. [CWENO3 scheme specification](https://github.com/STEllAR-GROUP/octotiger/blob/db865668e02e891bb89560bf62e99eb0c5691d5c/handoff/weno4.md#selected-scheme-15-cell-cweno3-with-four-gauss-points-per-face)
+CWENO3 and CWENO4 use the ideal-gas primitive-variable Jacobian frozen at the target-cell average and one set of nonlinear weights for all fields. Density, velocity and pressure indicators use the target density, sound speed and pressure as their scales. The regularization is `epsilon = h` on the unit domain. A single factor reduces all polynomial deviations when a face state would violate positivity, preserving its cell average. [CWENO3 scheme specification](https://github.com/STEllAR-GROUP/octotiger/blob/db865668e02e891bb89560bf62e99eb0c5691d5c/handoff/weno4.md#selected-scheme-15-cell-cweno3-with-four-gauss-points-per-face) · [CWENO4 stencil, weights and Gauss points](https://github.com/STEllAR-GROUP/octotiger/blob/1f9479a1467a0e29572ee119e8843fb980945f86/handoff/weno4.md#33-cell-cweno4-with-22-gausslegendre-face-fluxes)
 
 Choose the Riemann solver independently. Unitiger defaults to `--riemann=hllc`. Its HLLC solver uses full Davis wave speeds from both reconstructed states. It falls back to HLL and then to the exact ideal-gas Riemann solution if the approximate result is inadmissible. The entropy flux is the mass flux times the upwind specific entropy tracer, `tau/rho`. The gravitational energy flux is the mass flux times the upwind potential, `phi`, and is included once in the energy flux. Select `--riemann=legacy` to reproduce the original two-wave flux and energy equation. The HLLC implementation is adapted from [MathLib](https://github.com/dmarce1/mathlib/tree/4bbad342cd6c5d8a223c4f17c4b950663de1f50b/include/mathlib/riemann).
 
@@ -73,23 +74,23 @@ For a regression experiment, run once with `-C` to write references, then repeat
 
 ### Measuring hydro convergence
 
-Run `unitiger convergence` or `unitiger --convergence` to run all four studies with the selected reconstruction, time integrator and Riemann solver. Each writes its own timestamped report. The following command runs the second-order pair on one logical CPU (choose an available CPU on your machine).
+Run `unitiger convergence` or `unitiger --convergence` to run all four studies with the selected reconstruction, time integrator and Riemann solver. Each writes its own timestamped report. The following command runs the fourth-order pair on one logical CPU (choose an available CPU on your machine).
 
 ```sh
-taskset -c 18 unitiger convergence --reconstruction=weno2 --time_integrator=rk2
+taskset -c 18 unitiger convergence --reconstruction=weno4 --time_integrator=rk4
 ```
 
 Build Unitiger with the double-precision FFTW3 development library, then run `unitiger --mms` (also `unitiger mms`) from a directory for the results. This runs the selected 3D reconstruction and Riemann solver on a smooth, time-dependent manufactured flow with periodic boundaries. The HLLC study includes the flux of the prescribed potential in both the numerical energy equation and the analytic forcing. Both modes use the same exact fields, with no self-gravity solve or rotation.
 
 The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier spectrum at every resolution. It computes the continuous Euler forcing independently of the hydro stencil and uses cell averages for initialization, forcing, and comparison. The 8³ grid takes 48 steps with the selected time integrator at CFL 1/6. The 16³ and 32³ grids use the same CFL and stop at the coarse grid’s measured final time.
 
-Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the reconstruction, time integrator, Riemann solver, build’s Git revision, absolute and relative L1 and L2 errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
+Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the reconstruction, time integrator, Riemann solver, build’s Git revision, absolute and relative L1, L2 and L∞ errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
 
 ### Measuring shock tube convergence
 
 Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of a unit interval separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 0.2 with the selected time integrator at CFL 1/6. At this time all waves are inside the domain.
 
-The timestamped `unitiger-sod-convergence-YYYY-MM-DD_HHMMSS.txt` report compares density, momentum, and gas energy with exact cell averages across the rarefaction, contact, and shock. L1 and L2 orders are measured separately. Use `unitiger sod-convergence --riemann=legacy` for the original solver. The existing `unitiger sod` command runs the three-dimensional shock tube and writes snapshots.
+The timestamped `unitiger-sod-convergence-YYYY-MM-DD_HHMMSS.txt` report compares density, momentum, and gas energy with exact cell averages across the rarefaction, contact, and shock. Every study reports orders for L1, L2 and L∞. Absolute L∞ is the largest cell error, and relative L∞ divides it by the largest exact cell magnitude on the same grid. Use `unitiger sod-convergence --riemann=legacy` for the original solver. The existing `unitiger sod` command runs the three-dimensional shock tube and writes snapshots.
 
 ### Measuring contact advection
 

@@ -127,6 +127,108 @@ void face_differences(polynomial<D> q, const weights<D>& weight, Emit emit) {
     }
 }
 
+// Apply the target cell's frozen primitive Jacobian and nondimensionalization
+// to each conserved coefficient column. A shared blend then commutes with
+// the inverse transformation, so the face states can be evaluated in U.
+template<int D, class Phys, class Mean, class Coefficients, class Accumulate>
+double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
+        Accumulate&& add_indicator) {
+    const double rho = mean[Phys::rho_i], energy = mean[Phys::egas_i], tau = mean[Phys::tau_i];
+    if (!(rho > 0.0 && std::isfinite(rho))) throw std::domain_error("Invalid CWENO target density");
+    const double inv_rho = 1.0/rho, gamma = Phys::fgamma_;
+    detail::scratch<double,D> velocity;
+    double kinetic = 0;
+    for (int d = 0; d < D; ++d) {
+        const double m = mean[Phys::sx_i+d];
+        velocity[d] = m*inv_rho;
+        kinetic += 0.5*m*velocity[d];
+    }
+    const double internal = energy-kinetic;
+    const bool dual = internal <= Phys::de_switch_1*energy;
+    const double pressure = (gamma-1.0)*(dual ? std::pow(tau,gamma) : internal);
+    if (!(pressure > 0.0 && std::isfinite(pressure) && tau >= 0.0))
+        throw std::domain_error("Invalid CWENO target pressure or entropy tracer");
+    const double inv_c = 1.0/std::sqrt(gamma*pressure*inv_rho);
+    const double specific_kinetic = kinetic*inv_rho;
+    const double internal_scale = dual ? std::max(pressure/(gamma-1.0), std::abs(energy)) : pressure/(gamma-1.0);
+    const auto& density = q[Phys::rho_i];
+    add_indicator([&](int k) { return density[k]*inv_rho; });
+    const double velocity_scale = inv_rho*inv_c;
+    for (int d = 0; d < D; ++d) {
+        add_indicator([&](int k) {
+            return (q[Phys::sx_i+d][k] - velocity[d]*density[k])*velocity_scale;
+        });
+    }
+    const double inv_internal = 1.0/internal_scale;
+    add_indicator([&](int k) {
+        double di = q[Phys::egas_i][k] + specific_kinetic*density[k];
+        for (int d = 0; d < D; ++d) di -= velocity[d]*q[Phys::sx_i+d][k];
+        // In the energy branch this is exactly delta(p)/p. With dual energy
+        // active pressure depends on tau and di is an independent coordinate.
+        return di*inv_internal;
+    });
+    const auto add_specific = [&](int f) {
+        const double concentration = mean[f]*inv_rho;
+        // Auxiliary concentrations use their local magnitude with a one
+        // code-unit reference floor; species mass fractions use unity.
+        const double scale = f < Phys::spc_i ? inv_rho/std::max(1.0,std::abs(concentration)) : inv_rho;
+        add_indicator([&](int k) { return (q[f][k] - concentration*density[k])*scale; });
+    };
+    if (dual) {
+        const double dp_over_p = gamma/tau;
+        add_indicator([&](int k) { return q[Phys::tau_i][k]*dp_over_p; });
+    } else {
+        add_specific(Phys::tau_i);
+    }
+    add_specific(Phys::pot_i);
+    for (int f = Phys::lx_i; f < nf; ++f) add_specific(f);
+    return internal;
+}
+
+template<int D, class Phys, class Mean, class Differences, class Store>
+void store_admissible_points(const Mean& mean, const Differences& difference, int nf,
+        double internal, Store&& store) {
+    constexpr int points = 1 << (D-1), nodes = 2*D*points;
+    const double rho = mean[Phys::rho_i], energy = mean[Phys::egas_i], tau = mean[Phys::tau_i];
+    // One theta for the entire polynomial preserves its mean and all linear
+    // identities (including species closure). Start with the linear density
+    // and tracer constraints; then check the concave internal energy.
+    double theta = 1.0;
+    for (int point = 0; point < nodes; ++point) {
+        const auto du = [&](int f) { return difference(point,f); };
+        const auto constrain = [&](int f, bool positive) {
+            if (du(f) < 0.0 && (positive ? mean[f]+theta*du(f) <= 0.0 : mean[f]+theta*du(f) < 0.0)) {
+                constexpr double margin = 1.0 - 8.0*std::numeric_limits<double>::epsilon();
+                theta = std::min(theta, std::max(0.0, -margin*mean[f]/du(f)));
+            }
+        };
+        constrain(Phys::rho_i, true);
+        constrain(Phys::tau_i, tau > 0.0);
+        for (int f = Phys::spc_i; f < nf; ++f) constrain(f, false);
+    }
+    for (int point = 0; point < nodes; ++point) {
+        const auto du = [&](int f) { return difference(point,f); };
+        while (theta > 0.0) {
+            const double point_rho = rho+theta*du(Phys::rho_i);
+            const double e = energy+theta*du(Phys::egas_i);
+            double ke = 0.0;
+            for (int d = 0; d < D; ++d) {
+                const double m = mean[Phys::sx_i+d]+theta*du(Phys::sx_i+d);
+                ke += (0.5*m)*(m/point_rho);
+            }
+            const double ei = e-ke;
+            if (point_rho > 0 && std::isfinite(ei) && (ei > 0.0 || internal <= 0.0)
+                    && (ei > Phys::de_switch_1*e || tau+theta*du(Phys::tau_i) > 0.0)) break;
+            theta *= 0.5;
+        }
+    }
+    for (int point = 0; point < nodes; ++point) {
+        for (int f = 0; f < nf; ++f) {
+            store(point/(2*points), (point/points)%2, point%points, f, mean[f]+theta*difference(point,f));
+        }
+    }
+}
+
 } // namespace detail
 
 // Target, 2*D axial neighbors, and the 2^D corners (corners add no
@@ -183,24 +285,6 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
         }
     }
 
-    const double rho = mean[Phys::rho_i], energy = mean[Phys::egas_i], tau = mean[Phys::tau_i];
-    if (!(rho > 0.0 && std::isfinite(rho))) throw std::domain_error("Invalid CWENO3 target density");
-    const double inv_rho = 1.0/rho, gamma = Phys::fgamma_;
-    detail::scratch<double,D> velocity;
-    double kinetic = 0;
-    for (int d = 0; d < D; ++d) {
-        const double m = mean[Phys::sx_i+d];
-        velocity[d] = m*inv_rho;
-        kinetic += 0.5*m*velocity[d];
-    }
-    const double internal = energy-kinetic;
-    const bool dual = internal <= Phys::de_switch_1*energy;
-    const double pressure = (gamma-1.0)*(dual ? std::pow(tau,gamma) : internal);
-    if (!(pressure > 0.0 && std::isfinite(pressure) && tau >= 0.0))
-        throw std::domain_error("Invalid CWENO3 target pressure or entropy tracer");
-    const double inv_c = 1.0/std::sqrt(gamma*pressure*inv_rho);
-    const double specific_kinetic = kinetic*inv_rho;
-    const double internal_scale = dual ? std::max(pressure/(gamma-1.0), std::abs(energy)) : pressure/(gamma-1.0);
     // The frozen Jacobian J0 is linear, so it commutes with every stencil
     // sum forming Qopt and the planes. Apply J0 to each polynomial coefficient
     // for indicators, then use the common weights on the conserved columns.
@@ -222,37 +306,7 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
             central_beta += (14.0/3.0)*c*c;
         }
     };
-    const auto& density = q[Phys::rho_i];
-    add_indicator([&](int k) { return density[k]*inv_rho; });
-    const double velocity_scale = inv_rho*inv_c;
-    for (int d = 0; d < D; ++d) {
-        add_indicator([&](int k) {
-            return (q[Phys::sx_i+d][k] - velocity[d]*density[k])*velocity_scale;
-        });
-    }
-    const double inv_internal = 1.0/internal_scale;
-    add_indicator([&](int k) {
-        double di = q[Phys::egas_i][k] + specific_kinetic*density[k];
-        for (int d = 0; d < D; ++d) di -= velocity[d]*q[Phys::sx_i+d][k];
-        // In the energy branch this is exactly delta(p)/p. With dual energy
-        // active pressure depends on tau and di is an independent coordinate.
-        return di*inv_internal;
-    });
-    const auto add_specific = [&](int f) {
-        const double concentration = mean[f]*inv_rho;
-        // Auxiliary concentrations use their local magnitude with a one
-        // code-unit reference floor; species mass fractions use unity.
-        const double scale = f < Phys::spc_i ? inv_rho/std::max(1.0,std::abs(concentration)) : inv_rho;
-        add_indicator([&](int k) { return (q[f][k] - concentration*density[k])*scale; });
-    };
-    if (dual) {
-        const double dp_over_p = gamma/tau;
-        add_indicator([&](int k) { return q[Phys::tau_i][k]*dp_over_p; });
-    } else {
-        add_specific(Phys::tau_i);
-    }
-    add_specific(Phys::pot_i);
-    for (int f = Phys::lx_i; f < nf; ++f) add_specific(f);
+    const double internal = detail::for_scaled_components<D,Phys>(mean, q, nf, add_indicator);
     const auto weights = detail::combine_indicators<D>(central_beta, axial_beta, h);
     detail::scratch<std::array<double,max_fields>,nodes> delta;
     for (int f = 0; f < nf; ++f) {
@@ -261,41 +315,8 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
         });
     }
 
-    // One theta for the entire polynomial preserves its mean and all linear
-    // identities (including species closure). Start with the linear density
-    // and tracer constraints; then check the concave internal energy.
-    double theta = 1.0;
-    for (const auto& du : delta) {
-        const auto constrain = [&](int f, bool positive) {
-            if (du[f] < 0.0 && (positive ? mean[f]+theta*du[f] <= 0.0 : mean[f]+theta*du[f] < 0.0)) {
-                constexpr double margin = 1.0 - 8.0*std::numeric_limits<double>::epsilon();
-                theta = std::min(theta, std::max(0.0, -margin*mean[f]/du[f]));
-            }
-        };
-        constrain(Phys::rho_i, true);
-        constrain(Phys::tau_i, tau > 0.0);
-        for (int f = Phys::spc_i; f < nf; ++f) constrain(f, false);
-    }
-    for (const auto& du : delta) {
-        while (theta > 0.0) {
-            const double point_rho = rho+theta*du[Phys::rho_i];
-            const double e = energy+theta*du[Phys::egas_i];
-            double ke = 0.0;
-            for (int d = 0; d < D; ++d) {
-                const double m = mean[Phys::sx_i+d]+theta*du[Phys::sx_i+d];
-                ke += (0.5*m)*(m/point_rho);
-            }
-            const double ei = e-ke;
-            if (point_rho > 0 && std::isfinite(ei) && (ei > 0.0 || internal <= 0.0)
-                    && (ei > Phys::de_switch_1*e || tau+theta*du[Phys::tau_i] > 0.0)) break;
-            theta *= 0.5;
-        }
-    }
-    for (int point = 0; point < nodes; ++point) {
-        for (int f = 0; f < nf; ++f) {
-            store(point/(2*points), (point/points)%2, point%points, f, mean[f]+theta*delta[point][f]);
-        }
-    }
+    detail::store_admissible_points<D,Phys>(mean,
+        [&](int point, int f) { return delta[point][f]; }, nf, internal, store);
 }
 
 } // namespace unitiger_weno

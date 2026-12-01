@@ -138,8 +138,9 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
                 if (N != 8) dt = std::min(dt, stop_time - t);
                 if (!(t + dt > t)) throw std::runtime_error("MMS timestep failed to advance time");
             }
-            const double beta = unitiger_time::beta(integrator, stage);
-            const double stage_time = t + unitiger_time::time_fraction(stage)*dt;
+            const auto coeff = unitiger_time::coefficients(integrator, stage);
+            const double stage_dt = coeff.step_fraction*dt;
+            const double stage_time = t + coeff.time_fraction*dt;
             for (int f = 0; f < fields; ++f) {
                 manufactured.source(stage_time, f, scratch.get());
                 for (int i = 0; i < N; ++i) {
@@ -151,12 +152,12 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
                             const double divergence = (flux[0][f][m+geo::H_DNX] - flux[0][f][m])
                                 + (flux[1][f][m+geo::H_DNY] - flux[1][f][m])
                                 + (flux[2][f][m+1] - flux[2][f][m]);
-                            const double euler = u[f][m] + dt*(scratch[cell] - N*divergence);
+                            const double euler = u[f][m] + stage_dt*(scratch[cell] - N*divergence);
                             if (stage == 0) {
                                 if (stages > 1) initial[f][cell] = u[f][m];
                                 u[f][m] = euler;
                             } else {
-                                u[f][m] = (1.0 - beta)*initial[f][cell] + beta*euler;
+                                u[f][m] = coeff.update(initial[f][cell], euler);
                             }
                         }
                     }

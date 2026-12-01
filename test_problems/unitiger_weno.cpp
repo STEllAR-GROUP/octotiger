@@ -5,6 +5,7 @@
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
 #include "octotiger/unitiger/reconstruction_flux.hpp"
+#include "octotiger/unitiger/cweno4.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,19 +38,33 @@ point face_point(int axis, int side, int point_index) {
     return x;
 }
 
-// Leave the twelve edge neighbors unusable: the 15-cell scheme uses the six
-// axial neighbors and eight corner neighbors, along with the center itself.
-template<class Field>
+// Poison every off-stencil cell so an accidental extra read reaches the oracle.
+template<int Order = 3, class Field>
 hydro::state_type stencil(Field field) {
+    constexpr int radius = Order == 4 ? 2 : 1;
+    constexpr int n = 2*radius + 1;
     hydro::state_type u(phys::field_count());
-    for (auto& v : u) v.reserve(27);
-    for (int x=-1; x<=1; ++x) for (int y=-1; y<=1; ++y) for (int z=-1; z<=1; ++z) {
-        state v;
-        if ((x!=0)+(y!=0)+(z!=0) == 2) v.fill(std::numeric_limits<double>::quiet_NaN());
-        else v = field(point{double(x), double(y), double(z)});
-        for (std::size_t f=0; f<v.size(); ++f) u[f].push_back(v[f]);
-    }
+    for (auto& v : u) v.reserve(n*n*n);
+    for (int x=-radius; x<=radius; ++x)
+        for (int y=-radius; y<=radius; ++y)
+            for (int z=-radius; z<=radius; ++z) {
+                const int axes = (x!=0) + (y!=0) + (z!=0);
+                const int distance = std::max({std::abs(x), std::abs(y), std::abs(z)});
+                const bool used = Order == 3 ? axes != 2 : distance <= 1 || axes == 1;
+                state v;
+                if (used) v = field(point{double(x), double(y), double(z)});
+                else v.fill(std::numeric_limits<double>::quiet_NaN());
+                for (std::size_t f=0; f<v.size(); ++f) u[f].push_back(v[f]);
+            }
     return u;
+}
+
+template<int Order, class Store>
+void reconstruct(const hydro::state_type& u, double h, Store store) {
+    if constexpr (Order == 4)
+        unitiger_weno::reconstruct_cell4<3,phys>(u, 62, std::array<int,3>{25,5,1}, h, store);
+    else
+        unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, h, store);
 }
 
 state density_only(double rho) {
@@ -59,7 +74,8 @@ state density_only(double rho) {
     return s;
 }
 
-double exponential_error(double h, const point& k) {
+template<int Order>
+double exponential_error(double h, const point& k, bool stationary = false) {
     double center_average = 1.0;
     for (double kd : k) {
         const double half = 0.5*kd*h;
@@ -68,21 +84,21 @@ double exponential_error(double h, const point& k) {
     // A uniform shift sets the target density scale to exactly one without
     // changing differences, nonlinear weights, or errors of the scalar test.
     const double shift = 1.0-center_average;
-    auto u = stencil([&](point r) {
+    auto u = stencil<Order>([&](point r) {
         double exponent = 0.0;
         for (int d=0; d<3; ++d) exponent += k[d]*h*r[d];
-        return density_only(center_average*std::exp(exponent) + shift);
+        return density_only(center_average*std::exp(exponent) + shift - (stationary ? exponent : 0.0));
     });
     double error = 0.0;
     int count = 0;
-    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, h,
+    reconstruct<Order>(u, h,
         [&](int axis, int side, int n, int f, double value) {
             if (f != phys::rho_i) return;
             point x = face_point(axis, side, n);
             double exponent = 0.0;
             for (int d=0; d<3; ++d) exponent += k[d]*h*x[d];
             if (!std::isfinite(value)) throw std::runtime_error("Nonfinite exponential reconstruction");
-            error = std::max(error, std::abs(value-(std::exp(exponent)+shift)));
+            error = std::max(error, std::abs(value-(std::exp(exponent)+shift-(stationary ? exponent : 0.0))));
             ++count;
         });
     if (count != 24) throw std::runtime_error("Expected 24 face Gauss points");
@@ -97,10 +113,44 @@ void check_handoff_table() {
     const double expected[] = {6.076e-8, 7.692e-9, 9.676e-10};
     for (int i=0; i<3; ++i) {
         const double h = 1.0/(128 << i);
-        const double e = exponential_error(h, k);
+        const double e = exponential_error<3>(h, k);
         near("15-cell CWENO3 exponential max error", e, expected[i], expected[i]*1e-3);
-        near("exponential axis permutation/reflection", exponential_error(h, rotated), e, 3e-15);
+        near("exponential axis permutation/reflection", exponential_error<3>(h, rotated), e, 3e-15);
     }
+    // The 33-cell handoff also gives a scalar profile with zero gradient
+    // at the target center, making the smoothness weights particularly sensitive.
+    constexpr double fourth[2][3] = {{3.0922e-8, 1.9746e-9, 1.2475e-10},
+                                     {6.1180e-9, 4.0217e-10, 2.5751e-11}};
+    for (int stationary=0; stationary<=1; ++stationary) for (int i=0; i<3; ++i) {
+        const double h = 1.0/(64 << i);
+        const double e = exponential_error<4>(h, k, stationary);
+        near("33-cell CWENO4 exponential max error", e, fourth[stationary][i],
+            fourth[stationary][i]*1e-4 + 5e-16);
+        near("CWENO4 exponential axis permutation/reflection", exponential_error<4>(h, rotated, stationary), e, 3e-15);
+    }
+}
+
+// Independent face states for an asymmetric, non-polynomial 33-cell stencil.
+// For this fixture solve the 32-by-19 cell-average least-squares system with
+// monomial rows i^a*j^b*k^c, interpolate each octant through its eight corners,
+// then evaluate the handoff's nine weighted polynomials directly at each node.
+void check_fourth_order_stencil() {
+    const auto u = stencil<4>([](point r) {
+        const int i = 62 + 25*int(r[0]) + 5*int(r[1]) + int(r[2]);
+        const int shape = ((13*i+3)*(i*i+7)) % 31;
+        return density_only(1.0 + 0.01*(shape-21));
+    });
+    constexpr double expected[6][4] = {
+        {0.9950340349340089, 0.9944756337948590, 0.9805570296688365, 0.9939315463036839},
+        {1.0095954337834723, 1.0081757643372122, 0.9966540646569884, 1.0071326290599327},
+        {1.0007443845289705, 1.0144675477571121, 0.9727335501269749, 0.9877732925997146},
+        {0.9950361008330028, 1.0078979957540342, 0.9904130419081038, 1.0025568321489404},
+        {1.0115331695437859, 1.0158338785302112, 1.0016046621420109, 1.0058380969460305},
+        {0.9768612952741146, 0.9826976403992285, 0.9903205633494362, 0.9940549503673516}
+    };
+    reconstruct<4>(u, 1.0/16, [&](int axis, int side, int q, int f, double value) {
+        if (f == phys::rho_i) near("CWENO4 least-squares stencil", value, expected[2*axis+side][q], 2e-14);
+    });
 }
 
 state affine(point x) {
@@ -119,13 +169,14 @@ state affine(point x) {
     return s;
 }
 
+template<int Order>
 void check_frozen_jacobian() {
     // All conserved fields are affine, but velocities, pressure, and tracer
     // concentrations are nonlinear. Freezing the same Jacobian and inverse
     // must recover every affine conserved field exactly at every face point.
-    const auto u = stencil(affine);
+    const auto u = stencil<Order>(affine);
     int count=0;
-    unitiger_weno::reconstruct_cell<3,phys>(u, 13, stride, 0.1,
+    reconstruct<Order>(u, 0.1,
         [&](int axis, int side, int n, int f, double value) {
             near("frozen-J affine conserved field", value, affine(face_point(axis,side,n))[f], 5e-14);
             ++count;
@@ -184,7 +235,7 @@ void check_sharp_shear() {
 // Its analytic face integral tests tangential quadrature, matching of both
 // traces at one physical point, and indexing of every shared and boundary face.
 template<int D>
-void check_face_quadrature() {
+void check_face_quadrature(unitiger_reconstruction::scheme scheme) {
     constexpr int n=4;
     using g=cell_geometry<D,n>;
     using ph=physics<D>;
@@ -216,7 +267,7 @@ void check_face_quadrature() {
         field.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
     for (auto solver : {unitiger_riemann::solver::hllc, unitiger_riemann::solver::legacy}) {
-        unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno3,
+        unitiger_reconstruction::stage_flux(scheme,
             solver, computer, u, f, x, 0.0);
         for (int axis=0; axis<D; ++axis) for (int i=0; i<g::H_N3; ++i) {
             bool active=true;
@@ -242,7 +293,7 @@ void check_face_quadrature() {
         // independent scalar solver and the exact affine trace at each point.
         constexpr double omega=0.375;
         unitiger_reconstruction::stage_capture<D> capture;
-        const auto timestep=unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno3,
+        const auto timestep=unitiger_reconstruction::stage_flux(scheme,
             unitiger_riemann::solver::hllc, computer, u, f, x, omega, nullptr, &capture);
         const g geometry;
         double max_speed=0.0;
@@ -454,10 +505,14 @@ int main() {
     check_face_center_schemes();
     check_minmod_admissibility();
     check_handoff_table();
-    check_frozen_jacobian();
+    check_fourth_order_stencil();
+    check_frozen_jacobian<3>();
+    check_frozen_jacobian<4>();
     check_zero_mean_quadratic();
     check_sharp_shear();
-    check_face_quadrature<1>();
-    check_face_quadrature<2>();
-    check_face_quadrature<3>();
+    for (auto scheme : {unitiger_reconstruction::scheme::weno3, unitiger_reconstruction::scheme::weno4}) {
+        check_face_quadrature<1>(scheme);
+        check_face_quadrature<2>(scheme);
+        check_face_quadrature<3>(scheme);
+    }
 }
