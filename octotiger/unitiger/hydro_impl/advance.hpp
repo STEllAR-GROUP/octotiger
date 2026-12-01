@@ -28,6 +28,12 @@ void hydro_computer<NDIM, INX, PHYS>::advance(const hydro::state_type &U0, hydro
 		}
 	}
 	PHYS ::template source<INX>(dudt, U, F, X, omega, dx);
+	if (beta == 1.0) {
+		for (int f = 0; f < nf_; ++f) {
+			for (const auto i : indices) U[f][i] += dudt[f][i] * dt;
+		}
+		return;
+	}
 	for (int f = 0; f < nf_; f++) {
 		for (const auto &i : indices) {
 			safe_real u0 = U0[f][i];

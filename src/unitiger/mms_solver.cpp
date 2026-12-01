@@ -67,7 +67,8 @@ void fill_periodic(hydro::state_type& u) {
 }
 
 template<int N>
-grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
+grid_result evolve(double stop_time, unitiger_riemann::solver selected,
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator) {
     using geo = cell_geometry<3, N>;
     using clock = std::chrono::steady_clock;
     constexpr int cells = N*N*N, b = geo::H_BW, h = geo::H_NX;
@@ -113,7 +114,8 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
     for (int d = 0; d < dimensions; ++d) {
         flux[d] = flux_storage.get() + d*fields;
     }
-    auto initial = allocate_fields<interior_field>(fields);
+    const int stages = unitiger_time::stages(integrator);
+    auto initial = stages == 1 ? nullptr : allocate_fields<interior_field>(fields);
 
     unitiger_riemann::fallback_counts fallbacks;
     int steps = 0;
@@ -123,10 +125,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
     auto last_progress = start;
     while (N == 8 ? steps < 48 : t < stop_time) {
         double dt = 0.0;
-        // Shu-Osher TVD RK3 evaluates L(U,t) at t, t+dt and t+dt/2.
-        // Here L is the divergence of the selected Riemann fluxes plus the
-        // independently manufactured cell-average source.
-        for (int stage = 0; stage < 3; ++stage) {
+        for (int stage = 0; stage < stages; ++stage) {
             const auto hydro_start = clock::now();
             const double speed = unitiger_reconstruction::stage_flux(
                 reconstruction, selected, hydro, u, flux, x, 0.0, &fallbacks).a;
@@ -139,8 +138,8 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
                 if (N != 8) dt = std::min(dt, stop_time - t);
                 if (!(t + dt > t)) throw std::runtime_error("MMS timestep failed to advance time");
             }
-            const double beta = stage == 0 ? 1.0 : (stage == 1 ? 0.25 : 2.0 / 3.0);
-            const double stage_time = stage == 0 ? t : (stage == 1 ? t + dt : t + 0.5*dt);
+            const double beta = unitiger_time::beta(integrator, stage);
+            const double stage_time = t + unitiger_time::time_fraction(stage)*dt;
             for (int f = 0; f < fields; ++f) {
                 manufactured.source(stage_time, f, scratch.get());
                 for (int i = 0; i < N; ++i) {
@@ -154,7 +153,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
                                 + (flux[2][f][m+1] - flux[2][f][m]);
                             const double euler = u[f][m] + dt*(scratch[cell] - N*divergence);
                             if (stage == 0) {
-                                initial[f][cell] = u[f][m];
+                                if (stages > 1) initial[f][cell] = u[f][m];
                                 u[f][m] = euler;
                             } else {
                                 u[f][m] = (1.0 - beta)*initial[f][cell] + beta*euler;
@@ -181,11 +180,12 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
 
     constexpr int measured[] = {phys::rho_i, phys::sx_i, phys::sy_i, phys::sz_i, phys::egas_i};
     std::array<unitiger_convergence::norm_sums, 6> sums;
-    // Reuse the first three RK storage fields for the simultaneous momentum
-    // references needed by the vector norm.
+    // Hold the first two exact momentum components until the third arrives
+    // in scratch. Multi-stage methods can reuse their saved solution here.
+    if (!initial) initial = allocate_fields<interior_field>(2);
     for (int q = 0; q < 5; ++q) {
         const int f = measured[q];
-        double* exact = q >= 1 && q <= 3 ? initial[q-1] : scratch.get();
+        double* exact = q == 1 || q == 2 ? initial[q-1] : scratch.get();
         manufactured.state(t, f, exact);
         auto& scalar = sums[q == 4 ? 5 : q];
         for (int i = 0; i < N; ++i) {
@@ -198,7 +198,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
                     if (q == 3) {
                         double squared_error = 0.0, squared_exact = 0.0;
                         for (int d = 0; d < dimensions; ++d) {
-                            const double component = initial[d][cell];
+                            const double component = d == 2 ? exact[cell] : initial[d][cell];
                             const double difference = u[phys::sx_i+d][m]-component;
                             squared_error += difference*difference;
                             squared_exact += component*component;
@@ -218,14 +218,14 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected, unitiger
 } // namespace
 
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction) {
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator) {
     if (n != 8 && (!(final_time > 0.0) || !std::isfinite(final_time))) {
         throw std::invalid_argument("Fine MMS grids require the 8^3 final time");
     }
     switch (n) {
-    case 8:  return evolve<8>(final_time, selected, reconstruction);
-    case 16: return evolve<16>(final_time, selected, reconstruction);
-    case 32: return evolve<32>(final_time, selected, reconstruction);
+    case 8:  return evolve<8>(final_time, selected, reconstruction, integrator);
+    case 16: return evolve<16>(final_time, selected, reconstruction, integrator);
+    case 32: return evolve<32>(final_time, selected, reconstruction, integrator);
     default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }

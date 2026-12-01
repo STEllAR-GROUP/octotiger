@@ -1,7 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/sod_convergence.hpp"
-#include "octotiger/unitiger/sod_reference.hpp"
+#include "octotiger/unitiger/contact_reference.hpp"
 #include "octotiger/unitiger/convergence_report.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
@@ -22,6 +22,7 @@ namespace unitiger_sod {
 namespace {
 
 using phys = physics<1>;
+using unitiger_convergence::study;
 using error_row = std::array<unitiger_convergence::error_norms, 3>;
 constexpr int fields = phys::spc_i + 5;
 constexpr double final_time = 0.2;
@@ -31,6 +32,7 @@ struct grid_result {
     int cells, steps;
     double time, seconds;
     error_row errors;
+    double max_pressure_error, max_velocity_error;
     unitiger_riemann::fallback_counts fallbacks;
 };
 
@@ -39,42 +41,56 @@ std::array<double, fields> initial_fields(const state& s) {
     values[phys::rho_i] = values[phys::spc_i] = s.density;
     values[phys::sx_i] = s.momentum;
     values[phys::egas_i] = s.energy;
-    values[phys::tau_i] = std::pow(s.energy, 1.0 / gamma); // both initial states are at rest
+    const double internal = s.energy - (0.5*s.momentum)*(s.momentum/s.density);
+    values[phys::tau_i] = std::pow(internal, 1.0/gamma);
     return values;
 }
 
 template<int N>
-void fill_transmissive(hydro::state_type& u) {
+void fill_boundaries(hydro::state_type& u, bool periodic) {
     constexpr int b = cell_geometry<1,N>::H_BW;
-    for (auto& field : u) {
-        std::fill_n(field.begin(), b, field[b]);
-        std::fill_n(field.begin()+b+N, b, field[b+N-1]);
+    if (periodic) {
+        for (auto& field : u) {
+            std::copy_n(field.begin()+N, b, field.begin());
+            std::copy_n(field.begin()+b, b, field.begin()+b+N);
+        }
+    } else {
+        for (auto& field : u) {
+            std::fill_n(field.begin(), b, field[b]);
+            std::fill_n(field.begin()+b+N, b, field[b+N-1]);
+        }
     }
 }
 
+using reference_function = state (*)(double, double, double);
+
 template<int N>
-grid_result evolve(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
+grid_result evolve(study experiment, reference_function exact_average,
+        unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator) {
     using geo = cell_geometry<1, N>;
     using clock = std::chrono::steady_clock;
     constexpr int b = geo::H_BW;
     constexpr double dx = 1.0 / N;
+    const bool periodic = experiment == study::contact_wave;
     static_assert(N % 2 == 0, "The diaphragm must coincide with an interface");
     hydro_computer<1, N, phys> computer;
-    if (computer.get_nf() != fields) throw std::runtime_error("Sod study expects the Unitiger five-species state");
+    if (computer.get_nf() != fields) throw std::runtime_error("1D convergence studies require the Unitiger five-species state");
     computer.use_disc_detect(phys::rho_i);
     for (int f = phys::spc_i; f < fields; ++f) computer.use_disc_detect(f);
 
-    const auto left = initial_fields(cell_average(-0.5, 0.0, 0.0));
-    const auto right = initial_fields(cell_average(0.0, 0.5, 0.0));
     hydro::state_type u(fields), initial;
-    for (int f = 0; f < fields; ++f) {
-        u[f].reserve(geo::H_NX);
-        u[f].insert(u[f].end(), b + N/2, left[f]);
-        u[f].insert(u[f].end(), b + N/2, right[f]);
-    }
+    for (auto& field : u) field.reserve(geo::H_NX);
     hydro::x_type x(1);
     x.front().reserve(geo::H_NX);
-    for (int i = 0; i < geo::H_NX; ++i) x[0].push_back(-0.5 + (i-b+0.5)*dx);
+    for (int i = 0; i < geo::H_NX; ++i) {
+        const double lo = -0.5 + (i-b)*dx;
+        x[0].push_back(lo+0.5*dx);
+        const int cell = periodic ? (i-b+N)%N : std::clamp(i-b, 0, N-1);
+        const double interior_lo = -0.5 + cell*dx;
+        const auto value = initial_fields(exact_average(interior_lo, interior_lo+dx, 0.0));
+        for (int f = 0; f < fields; ++f) u[f].push_back(value[f]);
+    }
 
     std::array<std::array<std::array<double, geo::H_NX>, fields>, 1> flux;
 #ifndef NDEBUG
@@ -83,48 +99,79 @@ grid_result evolve(unitiger_riemann::solver selected, unitiger_reconstruction::s
     int steps = 0;
     double t = 0.0;
     unitiger_riemann::fallback_counts fallbacks;
+    const int stages = unitiger_time::stages(integrator);
     const auto start = clock::now();
     while (t < final_time) {
-        initial = u;
+        if (stages > 1) initial = u;
         double dt = 0.0;
-        for (const double beta : {1.0, 0.25, 2.0/3.0}) {
+        for (int stage = 0; stage < stages; ++stage) {
             const double speed = unitiger_reconstruction::stage_flux(
                 reconstruction, selected, computer, u, flux, x, 0.0, &fallbacks).a;
-            if (!(speed > 0.0 && std::isfinite(speed))) throw std::runtime_error("Invalid Sod wave speed");
-            if (beta == 1.0) {
+            if (!(speed > 0.0 && std::isfinite(speed))) throw std::runtime_error("Invalid 1D hydro wave speed");
+            if (stage == 0) {
                 dt = std::min(dx/(6.0*speed), final_time-t);
-                if (!(t+dt > t)) throw std::runtime_error("Sod timestep failed to advance time");
+                if (!(t+dt > t)) throw std::runtime_error("1D hydro timestep failed to advance time");
             }
-            computer.advance(initial, u, flux, x, dx, dt, beta, 0.0);
-            fill_transmissive<N>(u);
+            computer.advance(initial, u, flux, x, dx, dt, unitiger_time::beta(integrator, stage), 0.0);
+            fill_boundaries<N>(u, periodic);
         }
         computer.post_process(u, x, dx);
-        fill_transmissive<N>(u);
+        fill_boundaries<N>(u, periodic);
         t += dt;
         ++steps;
     }
     const double seconds = std::chrono::duration<double>(clock::now()-start).count();
-    if (!(seconds > 0.0 && t == final_time)) throw std::runtime_error("Incomplete Sod evolution");
+    if (!(seconds > 0.0 && t == final_time)) throw std::runtime_error("Incomplete 1D hydro evolution");
 
     std::array<unitiger_convergence::norm_sums, 3> sums;
+    double max_dp = 0.0, max_du = 0.0;
     for (int i = 0; i < N; ++i) {
         const double lo = -0.5 + i*dx;
-        const state exact = cell_average(lo, lo+dx, t);
+        const state exact = exact_average(lo, lo+dx, t);
         sums[0].add(u[phys::rho_i][i+b]-exact.density, exact.density);
         sums[1].add(u[phys::sx_i][i+b]-exact.momentum, exact.momentum);
         sums[2].add(u[phys::egas_i][i+b]-exact.energy, exact.energy);
+        if (experiment != study::sod) {
+            const double m = u[phys::sx_i][i+b];
+            const double velocity = m/u[phys::rho_i][i+b];
+            const double pressure = (gamma-1.0)*(u[phys::egas_i][i+b] - 0.5*m*velocity);
+            max_du = std::max(max_du, std::abs(velocity-unitiger_contact::velocity));
+            max_dp = std::max(max_dp, std::abs(pressure-unitiger_contact::pressure));
+        }
     }
-    return {N, steps, t, seconds, {sums[0].finish(dx), sums[1].finish(dx), sums[2].finish(dx)}, fallbacks};
+    return {N, steps, t, seconds, {sums[0].finish(dx), sums[1].finish(dx), sums[2].finish(dx)}, max_dp, max_du, fallbacks};
 }
 
 } // namespace
 
-void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction, std::ostream& out) {
+void run_study(study experiment, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator, std::ostream& out) {
     phys::set_fgamma(gamma);
-    out << "Planar Sod shock tube on [-0.5,0.5], diaphragm at x=0.\n"
-        << "Ideal gas gamma=1.4. Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n"
-        << "Transmissive boundaries, SSP/TVD RK3, CFL=1/6; final time 0.2.\n"
-        << "Cell averages of the analytic Riemann solution supply the reference.\n"
+    reference_function exact_average;
+    const bool periodic = experiment == study::contact_wave;
+    switch (experiment) {
+    case study::sod:
+        exact_average = cell_average;
+        out << "Planar Sod shock tube on [-0.5,0.5], diaphragm at x=0.\n"
+            << "Ideal gas gamma=1.4. Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n";
+        break;
+    case study::contact_discontinuity:
+        exact_average = unitiger_contact::discontinuity_average;
+        out << "Moving contact discontinuity on [-0.5,0.5], initially at x=0.\n"
+            << "Ideal gas gamma=1.4, velocity 0.5, pressure 1. Left density 1, right density 0.5.\n";
+        break;
+    case study::contact_wave:
+        exact_average = unitiger_contact::wave_average;
+        out << "Smooth periodic contact wave on [-0.5,0.5].\n"
+            << "Ideal gas gamma=1.4, velocity 0.5, pressure 1. Density is 1 + 0.1*sin(2*pi*(x-0.5*t)).\n";
+        break;
+    default:
+        throw std::invalid_argument("Expected a one-dimensional convergence problem");
+    }
+    out << (periodic ? "Periodic" : "Transmissive") << " boundaries, "
+        << unitiger_time::description(integrator) << ", CFL=1/6, final time 0.2.\n"
+        << (experiment == study::sod ? "Cell averages of the analytic Riemann solution supply the reference.\n"
+                                    : "Exact conserved cell averages of the advected profile supply the reference.\n")
         << "Evolution measures single-thread wall time, excluding initialization and reference evaluation.\n";
     constexpr const char* labels[] = {"density", "momentum x", "total gas energy"};
     const auto grids = std::array{&evolve<16>, &evolve<32>, &evolve<64>, &evolve<128>, &evolve<256>, &evolve<512>};
@@ -132,7 +179,7 @@ void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::schem
     for (const auto grid : grids) {
         // Reconstruction scratch is thread-local and specialized by grid size.
         // Finish one worker before allocating the next grid's workspace.
-        const auto row = std::async(std::launch::async, grid, selected, reconstruction).get();
+        const auto row = std::async(std::launch::async, grid, experiment, exact_average, selected, reconstruction, integrator).get();
         out << "\nGrid " << row.cells << " cells, " << row.steps << " steps, final time "
             << std::defaultfloat << std::setprecision(17) << row.time << "\n"
             << "Evolution " << std::fixed << std::setprecision(6) << row.seconds << " s, "
@@ -140,6 +187,11 @@ void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::schem
         if (selected == unitiger_riemann::solver::hllc) {
             out << "Fallbacks at face quadrature points: HLL " << row.fallbacks.hll
                 << ", exact " << row.fallbacks.exact << "\n";
+        }
+        if (experiment != study::sod) {
+            out << std::scientific << std::setprecision(5)
+                << "Contact equilibrium: max |p-1| " << row.max_pressure_error
+                << ", max |u-0.5| " << row.max_velocity_error << '\n';
         }
         unitiger_convergence::write_error_table(out, labels, row.errors.data(),
             grid == grids.front() ? nullptr : previous.data(), row.errors.size());

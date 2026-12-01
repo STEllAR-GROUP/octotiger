@@ -3,10 +3,16 @@
 
 namespace unitiger_reconstruction {
 
-enum class scheme { weno3, legacy };
+enum class scheme { weno3, legacy, weno2, weno1 };
 
 constexpr const char* name(scheme selected) {
-    return selected == scheme::weno3 ? "weno3" : "legacy";
+    switch (selected) {
+    case scheme::weno3: return "weno3";
+    case scheme::weno2: return "weno2";
+    case scheme::weno1: return "weno1";
+    case scheme::legacy: return "legacy";
+    }
+    return "unknown";
 }
 
 } // namespace unitiger_reconstruction

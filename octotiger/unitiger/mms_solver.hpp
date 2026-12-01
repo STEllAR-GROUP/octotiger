@@ -5,6 +5,7 @@
 
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 #include "octotiger/unitiger/convergence_norms.hpp"
 
 #include <array>
@@ -28,6 +29,7 @@ struct grid_result {
 };
 
 // The 8^3 run takes 48 untrimmed CFL steps. Pass its final_time to finer grids.
-grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction);
+grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3);
 
 } // namespace unitiger_mms

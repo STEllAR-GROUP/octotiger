@@ -3,9 +3,11 @@
 
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
 #include <iosfwd>
 
 namespace unitiger_mms {
-void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction, std::ostream& out);
+void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator, std::ostream& out);
 }

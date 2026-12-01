@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/mms_profile.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -134,9 +135,38 @@ std::array<double, fields> residual(int n, solver selected) {
     return rms;
 }
 
+// A time-dependent source exercises the RK stage times as well as the weights.
+// u' = u + t^2, u(0) = 1 has u(1) = 3e - 5.
+void check_time_orders() {
+    using unitiger_time::integrator;
+    int order=0;
+    for (auto method : {integrator::rk1,integrator::rk2,integrator::rk3}) {
+        ++order;
+        if (unitiger_time::stages(method)!=order)
+            throw std::runtime_error("Incorrect number of RK stages");
+        auto error=[&](int steps) {
+            const double dt=1.0/steps;
+            double u=1.0;
+            for (int i=0; i<steps; ++i) {
+                const double initial=u;
+                for (int s=0; s<unitiger_time::stages(method); ++s) {
+                    const double t=(i+unitiger_time::time_fraction(s))*dt;
+                    const double b=unitiger_time::beta(method,s);
+                    u=(1.0-b)*initial+b*(u+dt*(u+t*t));
+                }
+            }
+            return std::abs(u-(3*std::exp(1.0)-5.0));
+        };
+        const double rate=std::log2(error(32)/error(64));
+        if (!(std::abs(rate-order)<0.1))
+            throw std::runtime_error("Incorrect nonautonomous RK convergence order");
+    }
+}
+
 } // namespace
 
 int main() {
+    check_time_orders();
     for (auto selected : {solver::hllc, solver::legacy}) {
         check_restriction(selected);
         auto coarse = residual(16, selected), fine = residual(32, selected);

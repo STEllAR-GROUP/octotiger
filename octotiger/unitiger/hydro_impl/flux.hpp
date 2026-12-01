@@ -107,9 +107,9 @@ timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_typ
 }
 
 // The two reconstructions supply different point sets to the same two-wave solver.
-template<int INX, class PHYS, class Point>
+template<int INX, class PHYS, class Point, class Output>
 inline void legacy_face_flux(const std::vector<safe_real>& UL, const std::vector<safe_real>& UR,
-        int dim, Point& x, Point& vg, std::vector<safe_real>& flux, safe_real& am, safe_real& ap) {
+        int dim, Point& x, Point& vg, Output& flux, safe_real& am, safe_real& ap) {
     static thread_local std::vector<safe_real> FR(UL.size()), FL(UL.size());
     safe_real amr, apr, aml, apl;
     PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);

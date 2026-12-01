@@ -7,9 +7,9 @@
 
 namespace unitiger_riemann {
 
-template<int D, class Physics, class Point>
+template<int D, class Physics, class Point, class Output>
 void hllc_point(const std::vector<double>& left, const std::vector<double>& right, int dim,
-        const Point& point, const Point& grid_velocity, std::vector<double>& result,
+        const Point& point, const Point& grid_velocity, Output& result,
         double& am, double& ap, fallback_counts* counts) {
     const method used = face_flux<D, Physics>(left, right, dim, point, grid_velocity[dim], result, am, ap);
     if (used != method::hllc && counts) {

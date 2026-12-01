@@ -26,6 +26,18 @@ std::string timestamp(const std::tm& time, const char* format) {
     return out.str();
 }
 
+const char* reconstruction_description(unitiger_reconstruction::scheme reconstruction, bool three_dimensions) {
+    using unitiger_reconstruction::scheme;
+    switch (reconstruction) {
+    case scheme::legacy: return "PPM";
+    case scheme::weno3: return three_dimensions ? "15-cell CWENO3, four Gauss points per face"
+                                               : "1D CWENO3, one point per face";
+    case scheme::weno2: return "piecewise linear, minmod theta=4/3, one point at each face center";
+    case scheme::weno1: return "piecewise constant, one point at each face center";
+    }
+    throw std::invalid_argument("Unknown reconstruction");
+}
+
 std::string reserve_filename(const std::tm& time, const char* name) {
     const auto stem = std::string("unitiger-") + name + "-" + timestamp(time, "%Y-%m-%d_%H%M%S");
     for (unsigned suffix = 0; ; ++suffix) {
@@ -86,15 +98,16 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
     }
 }
 
-void run(study experiment, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
+void run(const study_info& info, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator) {
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
-    const bool mms = experiment == study::mms;
-    const auto filename = reserve_filename(local, mms ? "mms" : "sod-convergence");
+    const bool mms = info.experiment == study::mms;
+    const auto filename = reserve_filename(local, info.command);
     std::ofstream out(filename, std::ios::app);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     std::cout << "Writing " << filename << std::endl;
-    out << "Unitiger " << (mms ? "manufactured-solution" : "Sod shock tube") << " convergence study\n"
+    out << "Unitiger " << info.title << " convergence study\n"
         << "Started " << timestamp(local, "%Y-%m-%d %H:%M:%S %Z") << "\n"
         << "Git revision " << UNITIGER_GIT_REVISION << "\n"
         << "Serial CPU hydro, one thread\n";
@@ -103,9 +116,9 @@ void run(study experiment, unitiger_riemann::solver selected, unitiger_reconstru
         << ", allowed logical CPUs " << proc_value("/proc/self/status", "Cpus_allowed_list") << "\n";
 #endif
     out << "Reconstruction: " << unitiger_reconstruction::name(reconstruction)
-        << (reconstruction == unitiger_reconstruction::scheme::legacy ? " (PPM)" :
-            mms ? " (15-cell CWENO3; four Gauss points per face)" :
-                  " (1D CWENO3; one point per face)") << '\n'
+        << " (" << reconstruction_description(reconstruction, mms) << ")\n"
+        << "Time integrator: " << unitiger_time::name(integrator) << " ("
+        << unitiger_time::description(integrator) << ")\n"
         << "Riemann solver: " << unitiger_riemann::name(selected)
         << (selected == unitiger_riemann::solver::hllc
             ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
@@ -113,8 +126,8 @@ void run(study experiment, unitiger_riemann::solver selected, unitiger_reconstru
         << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)).\n"
         << "Relative errors divide by the corresponding exact norm on the same grid.\n"
         << "Orders p = log2(coarse error / fine error).\n";
-    if (mms) unitiger_mms::run_study(selected, reconstruction, out);
-    else unitiger_sod::run_study(selected, reconstruction, out);
+    if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out);
+    else unitiger_sod::run_study(info.experiment, selected, reconstruction, integrator, out);
     out << "\nStudy complete.\n";
     out.close();
 }

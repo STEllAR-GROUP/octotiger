@@ -38,24 +38,36 @@ def check_evolution(directory, problem):
             raise RuntimeError(f"Empty snapshot {name}")
 
 
-def check_sod_convergence(binary, directory):
-    subprocess.run([binary, "sod-convergence"], cwd=directory, check=True)
-    report_path, = directory.glob("unitiger-sod-convergence-*.txt")
+def check_planar_convergence(binary, directory, problem):
+    # Exercise both spellings of the study command and an independent RK choice.
+    command = [binary, problem]
+    spatial, temporal = "weno3", "rk3"
+    if problem == "contact-discontinuity":
+        spatial, temporal = "weno2", "rk2"
+        command = [binary, "--" + problem, "--reconstruction=" + spatial, "--time_integrator=" + temporal]
+    subprocess.run(command, cwd=directory, check=True)
+    report_path, = directory.glob(f"unitiger-{problem}-*.txt")
     report = report_path.read_text()
-    if ("Reconstruction: weno3" not in report or "Riemann solver: hllc" not in report
+    if (f"Reconstruction: {spatial}" not in report or f"Time integrator: {temporal}" not in report
+            or "Riemann solver: hllc" not in report
             or not report.rstrip().endswith("Study complete.")):
-        raise RuntimeError("Incomplete Sod study or incorrect default solver")
+        raise RuntimeError(f"Incomplete {problem} study or incorrect scheme")
 
     grids = (16, 32, 64, 128, 256, 512)
     blocks = report.split("\nGrid ")[1:]
     if len(blocks) != len(grids):
-        raise RuntimeError("Expected six Sod grid measurements")
+        raise RuntimeError("Expected six planar grid measurements")
     errors = {}
     for cells, block in zip(grids, blocks):
         header, rows = block.split("\n", 1)
         info = re.fullmatch(r"(\d+) cells, ([1-9]\d*) steps, final time (\S+)", header)
         if not info or int(info[1]) != cells or float(info[3]) != 0.2:
-            raise RuntimeError(f"Unexpected Sod grid or final time in {header!r}")
+            raise RuntimeError(f"Unexpected planar grid or final time in {header!r}")
+        if problem != "sod-convergence":
+            equilibrium = re.search(r"^Contact equilibrium: max \|p-1\| (\S+), max \|u-0\.5\| (\S+)$",
+                                    rows, re.MULTILINE)
+            if not equilibrium or not all(0 <= float(v) < 2e-11 for v in equilibrium.groups()):
+                raise RuntimeError(f"{problem} disturbed the constant pressure or velocity at {cells} cells")
         for field in ("density", "momentum x", "total gas energy"):
             row = re.search(rf"^{field}\s+(.+)$", rows, re.MULTILINE)
             if not row:
@@ -70,14 +82,19 @@ def check_sod_convergence(binary, directory):
     for field in ("density", "momentum x", "total gas energy"):
         coarse, fine = errors[32, field], errors[512, field]
         if not (fine[0] < coarse[0]/4 and fine[1] < coarse[1]):
-            raise RuntimeError(f"Sod {field} errors failed to converge: {coarse} -> {fine}")
+            raise RuntimeError(f"{problem} {field} errors failed to converge: {coarse} -> {fine}")
+        if problem == "contact-wave":
+            for norm in (0, 1):
+                order = math.log2(errors[256, field][norm] / fine[norm])
+                if not 2.8 < order < 3.2:
+                    raise RuntimeError(f"{problem} {field} failed smooth third order ({order:.2f})")
 
 
 def main(binary, problem):
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
-        if problem == "sod-convergence":
-            check_sod_convergence(binary, directory)
+        if problem in ("sod-convergence", "contact-discontinuity", "contact-wave"):
+            check_planar_convergence(binary, directory, problem)
             return
         if problem != "sod":
             run(binary, directory, problem)
@@ -95,20 +112,38 @@ def main(binary, problem):
         run(binary, directory, "--problem", "unknown-case", error="unknown-case")
         run(binary, directory, "sod", "--riemann=other", error="Unknown Riemann solver")
         run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
+        run(binary, directory, "sod", "--time_integrator=other", error="Unknown time integrator")
+        for suite in ("convergence", "--convergence"):
+            run(binary, directory, suite, error="sets its own final time")
+        run(binary, directory, "contact-wave", "--convergence", error="single problem")
         run(binary, directory, "sod", "-C")
         check_evolution(directory, problem)
         run(binary, directory, "--problem", "sod", "--compare")
-        run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3", "--compare")
+        run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3",
+            "--time_integrator=rk3", "--compare")
         run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")
         # Four shared Gauss points on each 3D face, with traces from both donors.
         q_reference = directory / "SOD_Q_test_final.data"
         if q_reference.stat().st_size != 15 * 3 * 4 * 2 * (9 * 8 * 8) * 8:
             raise RuntimeError("WENO reference did not record both traces at all face quadrature points")
         run(binary, directory, "sod", "--riemann=legacy", "--compare", error="reference")
+        for spatial, temporal, alternate in (("weno1", "rk1", "rk2"), ("weno2", "rk3", "rk1")):
+            center = directory / spatial
+            center.mkdir()
+            options = ("sod", f"--reconstruction={spatial}")
+            run(binary, center, *options, f"--time_integrator={temporal}", "-C")
+            check_evolution(center, problem)
+            if (center / q_reference.name).stat().st_size != q_reference.stat().st_size // 4:
+                raise RuntimeError(f"{spatial} did not use one quadrature point per face")
+            run(binary, center, *options, f"--time_integrator={temporal}", "--compare")
+            run(binary, center, *options, f"--time_integrator={alternate}", "--compare", error="reference")
+            if temporal == "rk3":
+                run(binary, center, *options, "--compare")  # default is independent of reconstruction
         legacy = directory / "legacy"
         legacy.mkdir()
-        run(binary, legacy, "sod", "--riemann=legacy", "--reconstruction=legacy", "-C")
-        run(binary, legacy, "sod", "--riemann=legacy", "--reconstruction=legacy", "--compare")
+        legacy_options = ("sod", "--riemann=legacy", "--reconstruction=legacy", "--time_integrator=rk2")
+        run(binary, legacy, *legacy_options, "-C")
+        run(binary, legacy, *legacy_options, "--compare")
         first_state = directory / "SOD_U_test_1.data"
         saved_state = first_state.rename(first_state.with_suffix(".saved"))
         run(binary, directory, "sod", "--compare", error="reference")

@@ -25,6 +25,131 @@ struct stage_capture {
 
 namespace detail {
 
+template<int D, int N, int points>
+void prepare_capture(stage_capture<D>& capture, int nf) {
+    // face order matches geo.get_indexes() for each normal. Store only
+    // traces actually submitted to the Riemann solver, without padding.
+    constexpr int faces = (N+1) * (D == 3 ? N*N : D == 2 ? N : 1);
+    capture.gauss.resize(nf);
+    for (auto& field : capture.gauss) {
+        field.resize(2*D*points);
+        for (auto& trace : field) {
+            trace.clear();
+            trace.reserve(faces);
+        }
+    }
+    capture.traces = &capture.gauss;
+}
+
+// All pointwise solvers see the same rotating frame and reduce CFL bounds
+// at the position where their left and right states were sampled.
+template<int D, class Solve, class Output>
+void solve_point(const std::vector<double>& left, const std::vector<double>& right,
+        int dim, std::array<double,D>& point, double omega, Output& output,
+        Solve& solve, timestep_t& timestep) {
+    std::array<double,D> grid_velocity{};
+    if constexpr (D >= 2) {
+        grid_velocity[0] = -omega*point[1];
+        grid_velocity[1] = omega*point[0];
+    }
+    double am, ap;
+    solve(left, right, dim, point, grid_velocity, output, am, ap);
+    const double speed = std::max(-am, ap);
+    if (speed > timestep.a) {
+        timestep.a = speed;
+        timestep.dim = dim;
+        timestep.x = point[0];
+        if constexpr (D > 1) timestep.y = point[1];
+        if constexpr (D > 2) timestep.z = point[2];
+        timestep.ul = left;
+        timestep.ur = right;
+    }
+}
+
+// Give the scalar Riemann solver direct access to the field entries of
+// one face. A one-point quadrature needs no intermediate flux vector.
+template<class Flux>
+struct face_output {
+    Flux& flux;
+    int dim, cell;
+    std::size_t fields;
+    std::size_t size() const { return fields; }
+    double& operator[](std::size_t field) const { return flux[dim][field][cell]; }
+};
+
+// Limiting each conserved slope independently can overshoot the kinetic
+// energy or break sum(rho_s) = rho. Recover an inadmissible face from its
+// own mean, which may itself rely on the dual-energy entropy tracer.
+template<int D, class Physics>
+void protect_linear_trace(std::vector<double>& trace, const hydro::state_type& u, int cell) {
+    const double rho = trace[Physics::rho_i], energy = trace[Physics::egas_i];
+    const double inv_rho = 1.0/rho;
+    double kinetic = 0.0;
+    for (int d = 0; d < D; ++d) {
+        const double m = trace[Physics::sx_i+d];
+        kinetic += (0.5*m)*(m*inv_rho);
+    }
+    const double internal = energy-kinetic;
+    if (!(rho > 0.0 && std::isfinite(internal) && internal > 0.0 &&
+          (internal > Physics::de_switch_1*energy || trace[Physics::tau_i] > 0.0))) {
+        for (std::size_t f = 0; f < trace.size(); ++f) trace[f] = u[f][cell];
+    }
+    double species_mass = 0.0;
+    for (std::size_t f = Physics::spc_i; f < trace.size(); ++f) species_mass += trace[f];
+    if (species_mass > 0.0 && species_mass != trace[Physics::rho_i]) {
+        const double scale = trace[Physics::rho_i]/species_mass;
+        for (std::size_t f = Physics::spc_i; f < trace.size(); ++f) trace[f] *= scale;
+    }
+}
+
+template<bool linear, int D, int N, class Physics, class Flux, class Solve>
+timestep_t midpoint_flux(const cell_geometry<D,N>& geo, const hydro::state_type& u,
+        Flux& flux, const hydro::x_type& x, double omega, stage_capture<D>* capture, Solve solve) {
+    static_assert(cell_geometry<D,N>::H_BW >= (linear ? 2 : 1));
+    const int nf = static_cast<int>(u.size());
+    const double half_dx = 0.5*(x[0][geo.H_DNX] - x[0][0]);
+    if (capture) prepare_capture<D,N,1>(*capture, nf);
+    std::vector<double> left, right;
+    left.reserve(nf);
+    right.reserve(nf);
+    timestep_t timestep{};
+    for (int dim = 0; dim < D; ++dim) {
+        const int stride = geo.H_DN[dim];
+        const auto& faces = geo.get_indexes(geo.H_BW, geo.face_pts()[dim][0]);
+        for (const int cell : faces) {
+            left.clear();
+            right.clear();
+            for (const auto& field : u) {
+                double ul = field[cell-stride], ur = field[cell];
+                if constexpr (linear) {
+                    constexpr double theta = 4.0/3.0;
+                    const double across = ur-ul;
+                    ul += 0.5*minmod_theta(ul-field[cell-2*stride], across, theta);
+                    ur -= 0.5*minmod_theta(across, field[cell+stride]-ur, theta);
+                }
+                left.push_back(ul);
+                right.push_back(ur);
+            }
+            if constexpr (linear) {
+                protect_linear_trace<D,Physics>(left, u, cell-stride);
+                protect_linear_trace<D,Physics>(right, u, cell);
+            }
+            std::array<double,D> point;
+            for (int d = 0; d < D; ++d) point[d] = x[d][cell];
+            point[dim] -= half_dx;
+            face_output<Flux> output{flux, dim, cell, u.size()};
+            solve_point<D>(left, right, dim, point, omega, output, solve, timestep);
+            if (capture) {
+                for (int f = 0; f < nf; ++f) {
+                    capture->gauss[f][2*dim].push_back(left[f]);
+                    capture->gauss[f][2*dim+1].push_back(right[f]);
+                }
+            }
+        }
+    }
+    return timestep;
+}
+
 // Positive face traces wait until the next cell in that direction is reached.
 // In xyz scan order this requires one yz plane, one z line, and one face.
 template<int D, int N>
@@ -103,20 +228,7 @@ timestep_t weno_flux(const hydro::state_type& u, Flux& flux, const hydro::x_type
 #endif
     double* cell_traces = storage.get() + offsets[D]*face_size;
 
-    if (capture) {
-        // face order matches geo.get_indexes() for each normal. Store only
-        // traces actually submitted to the Riemann solver, without padding.
-        constexpr int faces = (N+1) * (D == 3 ? N*N : D == 2 ? N : 1);
-        capture->gauss.resize(nf);
-        for (auto& field : capture->gauss) {
-            field.resize(2*D*points);
-            for (auto& trace : field) {
-                trace.clear();
-                trace.reserve(faces);
-            }
-        }
-        capture->traces = &capture->gauss;
-    }
+    if (capture) prepare_capture<D,N,points>(*capture, nf);
 
     std::vector<double> left, right, point_flux;
     if constexpr (!face4) {
@@ -155,25 +267,10 @@ timestep_t weno_flux(const hydro::state_type& u, Flux& flux, const hydro::x_type
                             for (int q = 0; q < points; ++q) {
                                 left.assign(waiting+q*nf, waiting+(q+1)*nf);
                                 right.assign(lower+q*nf, lower+(q+1)*nf);
-                                std::array<double,D> point, grid_velocity{};
+                                std::array<double,D> point;
                                 for (int d = 0; d < D; ++d)
                                     point[d] = x[d][cell] + dx*unitiger_weno::gauss_coordinate<D>(dim,0,q,d);
-                                if constexpr (D >= 2) {
-                                    grid_velocity[0] = -omega*point[1];
-                                    grid_velocity[1] = omega*point[0];
-                                }
-                                double am, ap;
-                                solve(left, right, dim, point, grid_velocity, point_flux, am, ap);
-                                const double speed = std::max(-am, ap);
-                                if (speed > timestep.a) {
-                                    timestep.a = speed;
-                                    timestep.dim = dim;
-                                    timestep.x = point[0];
-                                    if constexpr (D > 1) timestep.y = point[1];
-                                    if constexpr (D > 2) timestep.z = point[2];
-                                    timestep.ul = left;
-                                    timestep.ur = right;
-                                }
+                                solve_point<D>(left, right, dim, point, omega, point_flux, solve, timestep);
                                 for (int f = 0; f < nf; ++f) {
                                     const double weighted = point_flux[f] / points;
                                     if (q == 0) flux[dim][f][cell] = weighted;
@@ -214,16 +311,23 @@ timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
         if (capture) capture->traces = &q;
         return unitiger_riemann::flux(riemann, computer, u, q, f, x, omega, counts);
     }
-    if (riemann == unitiger_riemann::solver::legacy) {
-        auto solve = [](auto&... args) { hydro::legacy_face_flux<N,Physics>(args...); };
-        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, solve);
+    auto legacy = [](auto&... args) { hydro::legacy_face_flux<N,Physics>(args...); };
+    auto hllc = [counts](auto&... args) { unitiger_riemann::hllc_point<D,Physics>(args..., counts); };
+    if (reconstruction == scheme::weno1 || reconstruction == scheme::weno2) {
+        const auto midpoint = [&](auto solve) {
+            if (reconstruction == scheme::weno1)
+                return detail::midpoint_flux<false,D,N,Physics>(computer, u, f, x, omega, capture, solve);
+            return detail::midpoint_flux<true,D,N,Physics>(computer, u, f, x, omega, capture, solve);
+        };
+        return riemann == unitiger_riemann::solver::legacy ? midpoint(legacy) : midpoint(hllc);
     }
+    if (riemann == unitiger_riemann::solver::legacy)
+        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, legacy);
     if constexpr (D == 3 && std::is_same_v<Physics, physics<3>>) {
         auto solve = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
         return detail::weno_flux<D,N,Physics,true>(u, f, x, omega, capture, solve);
     } else {
-        auto solve = [counts](auto&... args) { unitiger_riemann::hllc_point<D,Physics>(args..., counts); };
-        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, solve);
+        return detail::weno_flux<D,N,Physics>(u, f, x, omega, capture, hllc);
     }
 }
 

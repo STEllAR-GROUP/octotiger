@@ -29,7 +29,8 @@ namespace {
 
 template<int D, int N>
 void run_test(typename physics<D>::test_type problem, double stop_time, bool create, bool compare,
-        unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction) {
+        unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator) {
     using phys = physics<D>;
     using geo = cell_geometry<D, N>;
     hydro_computer<D, N, phys> computer;
@@ -58,17 +59,17 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     }
 
     const auto name = phys::get_test_type_string(problem);
-    const bool weno = reconstruction == unitiger_reconstruction::scheme::weno3;
+    const bool packed_faces = reconstruction != unitiger_reconstruction::scheme::legacy;
     unitiger_reconstruction::stage_capture<D> captured;
     auto reference = [&](int step) {
         const auto& q = *captured.traces;
         if (create) {
             computer.outputU(U, step, name);
-            if (weno) unitiger_io::reference<'Q', true>(computer, q, nf, step, name, true);
+            if (packed_faces) unitiger_io::reference<'Q', true>(computer, q, nf, step, name, true);
             else computer.outputQ(q, step, name);
             computer.outputF(F, step, name);
         } else {
-            const bool matches_q = weno
+            const bool matches_q = packed_faces
                 ? unitiger_io::reference<'Q', true>(computer, q, nf, step, name, false) == 1
                 : computer.compareQ(q, step, name) == 1;
             if (!matches_q || computer.compareU(U, step, name) != 1 || computer.compareF(F, step, name) != 1) {
@@ -85,12 +86,9 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     double t = 0.0;
     int iter = 0, output = 0;
     computer.output(U, X, output++, t);
-    // CWENO uses SSPRK3. Legacy snapshots retain their SSPRK2 update.
-    constexpr double rk2[] = {1.0, 0.5}, rk3[] = {1.0, 0.25, 2.0/3.0};
-    const double* beta = weno ? rk3 : rk2;
-    const int stages = weno ? 3 : 2;
+    const int stages = unitiger_time::stages(integrator);
     while (t < stop_time) {
-        U0 = U;
+        if (stages > 1) U0 = U;
         double dt = 0.0;
         for (int stage = 0; stage < stages; ++stage) {
             auto* capture = (create || compare) && stage == stages-1 ? &captured : nullptr;
@@ -103,7 +101,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
                 dt = std::min(cfl * dx / speed, stop_time - t);
                 if (!(t + dt > t)) throw std::runtime_error("Hydro timestep does not advance time");
             }
-            computer.advance(U0, U, F, X, dx, dt, beta[stage], omega);
+            computer.advance(U0, U, F, X, dx, dt, unitiger_time::beta(integrator, stage), omega);
             computer.boundaries(U, X);
         }
         computer.post_process(U, X, dx);
@@ -142,14 +140,18 @@ int main(int argc, char* argv[]) {
 
     try {
         namespace po = boost::program_options;
-        std::string problem, riemann, reconstruction_name;
+        std::string problem, riemann, reconstruction_name, integrator_name;
         double stop_time;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
-            ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "Reconstruction: weno3 (CWENO3) or legacy (PPM)")
+            ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
+            ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
+            ("convergence", "Run all four convergence studies (also: unitiger convergence)")
+            ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
+            ("contact-wave", "Measure convergence of a smooth subsonic density wave")
             ("sod-convergence", "Measure 1D shock tube convergence against exact Sod cell averages (also: unitiger sod-convergence)")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
@@ -167,10 +169,19 @@ int main(int argc, char* argv[]) {
         }
         po::notify(args);
         using unitiger_reconstruction::scheme;
-        if (reconstruction_name != "weno3" && reconstruction_name != "legacy") {
-            throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno3 or legacy)");
-        }
-        const auto reconstruction = reconstruction_name == "weno3" ? scheme::weno3 : scheme::legacy;
+        scheme reconstruction;
+        if (reconstruction_name == "weno3") reconstruction = scheme::weno3;
+        else if (reconstruction_name == "weno2") reconstruction = scheme::weno2;
+        else if (reconstruction_name == "weno1") reconstruction = scheme::weno1;
+        else if (reconstruction_name == "legacy") reconstruction = scheme::legacy;
+        else throw std::invalid_argument("Unknown reconstruction: " + reconstruction_name + " (use weno3, weno2, weno1 or legacy)");
+
+        using unitiger_time::integrator;
+        integrator time_method;
+        if (integrator_name == "rk3") time_method = integrator::rk3;
+        else if (integrator_name == "rk2") time_method = integrator::rk2;
+        else if (integrator_name == "rk1") time_method = integrator::rk1;
+        else throw std::invalid_argument("Unknown time integrator: " + integrator_name + " (use rk3, rk2 or rk1)");
         using unitiger_riemann::solver;
         if (riemann != "hllc" && riemann != "legacy") {
             throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc or legacy)");
@@ -183,23 +194,30 @@ int main(int argc, char* argv[]) {
         if (create && compare) {
             throw std::invalid_argument("Choose one of --create and --compare");
         }
-        const bool mms = args.count("mms") || problem == "mms";
-        const bool sod_study = args.count("sod-convergence") || problem == "sod-convergence";
-        if (mms || sod_study) {
-            const std::string study_name = mms ? "mms" : "sod-convergence";
-            if ((mms && sod_study) || (!args["problem"].defaulted() && problem != study_name)) {
+        // Study flags are aliases for the positional problem names.
+        bool selected_by_name = !args["problem"].defaulted();
+        const auto select_study = [&](const char* command) {
+            if (!args.count(command)) return;
+            if (selected_by_name && problem != command)
                 throw std::invalid_argument("Choose a single problem or convergence study");
-            }
-            if (create || compare || !args["stop-time"].defaulted()) {
-                throw std::invalid_argument(study_name + " sets its own final time and uses an analytic reference");
-            }
-            using unitiger_convergence::study;
-            unitiger_convergence::run(mms ? study::mms : study::sod, selected, reconstruction);
-            return EXIT_SUCCESS;
+            problem = command;
+            selected_by_name = true;
+        };
+        select_study("convergence");
+        for (const auto& study : unitiger_convergence::studies) select_study(study.command);
+        const bool suite = problem == "convergence";
+        bool ran_study = false;
+        for (const auto& study : unitiger_convergence::studies) {
+            if (!suite && problem != study.command) continue;
+            if (create || compare || !args["stop-time"].defaulted())
+                throw std::invalid_argument(problem + " sets its own final time and uses an analytic reference");
+            unitiger_convergence::run(study, selected, reconstruction, time_method);
+            ran_study = true;
         }
+        if (ran_study) return EXIT_SUCCESS;
         std::srand(123);
         if (problem == "sod") {
-            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction);
+            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction, time_method);
         } else {
             using phys = physics<2>;
             phys::test_type test;
@@ -208,7 +226,7 @@ int main(int argc, char* argv[]) {
             else if (problem == "kh") test = phys::KH;
             else if (problem == "blast") test = phys::BLAST;
             else throw std::invalid_argument("Unknown Unitiger problem: " + problem + " (see --help for supported names)");
-            run_test<2, 64>(test, stop_time, create, compare, selected, reconstruction);
+            run_test<2, 64>(test, stop_time, create, compare, selected, reconstruction, time_method);
         }
     } catch (const std::exception& e) {
         std::cerr << "unitiger: " << e.what() << '\n';

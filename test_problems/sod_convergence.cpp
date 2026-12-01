@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/sod_reference.hpp"
+#include "octotiger/unitiger/contact_reference.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -12,7 +13,7 @@ namespace {
 void near(const char* name, double value, double expected) {
     if (!(std::abs(value - expected) < 2e-12)) {
         std::fprintf(stderr, "%s: got %.17g, expected %.17g\n", name, value, expected);
-        throw std::runtime_error("Sod reference check failed");
+        throw std::runtime_error("Planar hydro reference check failed");
     }
 }
 
@@ -80,10 +81,36 @@ void check_integrals() {
     }
 }
 
+void check_contacts() {
+    using unitiger_contact::discontinuity_average;
+    using unitiger_contact::wave_average;
+    // Velocity and pressure are uniform. Every conserved cell average is
+    // fixed by the mean density, including a cell that straddles the jump.
+    const auto check_contact=[](const auto& u, double rho) {
+        check_state(u,rho,0.5*rho,2.5+0.125*rho);
+    };
+    for (double time : {0.0,0.2}) {
+        const double shift=0.5*time;
+        check_contact(discontinuity_average(shift-0.2,shift,time),1.0);
+        check_contact(discontinuity_average(shift,shift+0.2,time),0.5);
+        check_contact(discontinuity_average(shift-0.025,shift+0.075,time),0.625);
+    }
+    const double pi=std::acos(-1.0);
+    for (double time : {0.0,0.2,2.5}) {
+        const double shift=0.5*time;
+        // The average of the positive half-cycle of a sine is 2/pi.
+        // Moving that interval an extra period checks wraparound as well.
+        check_contact(wave_average(shift-1.0,shift-0.5,time),1.0+0.2/pi);
+        check_contact(wave_average(shift-0.5,shift,time),1.0-0.2/pi);
+        check_contact(wave_average(0.17,1.17,time),1.0);
+    }
+}
+
 } // namespace
 
 int main() {
     check_waves();
     check_cell_averages();
     check_integrals();
+    check_contacts();
 }

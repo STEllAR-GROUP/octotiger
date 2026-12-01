@@ -280,9 +280,138 @@ void check_face_quadrature() {
     }
 }
 
+// The periodic profile contains both one-sided limiter choices, a centered
+// slope, and a local extremum. Values and slopes are in cell units.
+void check_face_center_schemes() {
+    constexpr int n=5;
+    using g=cell_geometry<3,n>;
+    using unitiger_reconstruction::scheme;
+    const g geometry;
+    constexpr double h=1.0/n, omega=0.375;
+    constexpr std::array<double,8> values{0,1,5,6,5,3,1,-2};
+    constexpr std::array<double,8> slopes{4.0/3,4.0/3,4.0/3,0,-4.0/3,-2,-2.5,0};
+    const auto index=[&](int cell, int axis) {
+        return ((cell/g::H_DN[axis])%g::H_NX + 2*axis)%values.size();
+    };
+    const auto expected=[&](int cell, int axis, double fraction) {
+        double signal=0.0;
+        for (int d=0; d<3; ++d) signal+=0.02*(d+1)*values[index(cell,d)];
+        signal+=fraction*0.02*(axis+1)*slopes[index(cell,axis)];
+        return affine({signal,-0.25*signal,0.75*signal});
+    };
+
+    const int nf=phys::field_count();
+    hydro::state_type u(nf);
+    hydro::x_type x(3);
+    for (auto& field : u) field.reserve(g::H_N3);
+    for (auto& coord : x) coord.reserve(g::H_N3);
+    for (int cell=0; cell<g::H_N3; ++cell) {
+        const auto mean=expected(cell,0,0.0);
+        for (int f=0; f<nf; ++f) u[f].push_back(mean[f]);
+        for (int d=0; d<3; ++d)
+            x[d].push_back(((cell/g::H_DN[d])%g::H_NX-g::H_BW+0.5)*h);
+    }
+    hydro_computer<3,n,phys> computer;
+    std::array<std::array<std::array<double,g::H_N3>,phys::spc_i+5>,3> flux;
+#ifndef NDEBUG
+    for (auto& axis : flux) for (auto& field : axis)
+        field.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    state point_flux;
+#ifndef NDEBUG
+    point_flux.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    std::vector<double> ul,ur;
+    ul.reserve(nf);
+    ur.reserve(nf);
+    for (auto reconstruction : {scheme::weno1,scheme::weno2}) {
+        const double half_slope=reconstruction==scheme::weno2 ? 0.5 : 0.0;
+        unitiger_reconstruction::stage_capture<3> capture;
+        const auto step=unitiger_reconstruction::stage_flux(reconstruction,unitiger_riemann::solver::hllc,
+            computer,u,flux,x,omega,nullptr,&capture);
+        if (capture.gauss.at(0).size()!=6) throw std::runtime_error("Expected two traces per axis");
+        double fastest=0.0;
+        for (int axis=0; axis<3; ++axis) {
+            const auto& cells=geometry.get_indexes(g::H_BW,g::face_pts()[axis][0]);
+            for (std::size_t face=0; face<cells.size(); ++face) {
+                const int cell=cells[face];
+                const auto left=expected(cell-g::H_DN[axis],axis,half_slope);
+                const auto right=expected(cell,axis,-half_slope);
+                point center{x[0][cell],x[1][cell],x[2][cell]};
+                center[axis]-=h/2;
+                const double velocity=axis==0 ? -omega*center[1] : axis==1 ? omega*center[0] : 0.0;
+                double sl,sr;
+                ul.assign(left.begin(),left.end());
+                ur.assign(right.begin(),right.end());
+                unitiger_riemann::face_flux<3,phys>(ul,ur,axis,center,velocity,point_flux,sl,sr);
+                fastest=std::max({fastest,-sl,sr});
+                for (int f=0; f<nf; ++f) {
+                    near("left face-center trace",capture.gauss.at(f).at(2*axis).at(face),left[f],2e-14);
+                    near("right face-center trace",capture.gauss.at(f).at(2*axis+1).at(face),right[f],2e-14);
+                    near("face-center ALE flux",flux[axis][f][cell],point_flux[f],2e-13);
+                }
+            }
+        }
+        near("largest face-center signal speed",step.a,fastest,2e-13);
+    }
+}
+
+void check_minmod_admissibility() {
+    constexpr int n=4;
+    using g=cell_geometry<1,n>;
+    using ph=physics<1>;
+    constexpr double fractions[][3]={{0.1,0.4,0.5},{0.2,0.3,0.5},{0.5,0.2,0.3}};
+    hydro::state_type u(ph::field_count());
+    hydro::x_type x(1);
+    for (auto& field : u) field.reserve(g::H_N3);
+    x[0].reserve(g::H_N3);
+    for (int i=0; i<g::H_N3; ++i) {
+        const int v=std::clamp(i-g::H_BW,0,2);
+        x[0].push_back((i-g::H_BW+0.5)/n);
+        for (int f=0; f<ph::field_count(); ++f) {
+            double value=0.0;
+            if (f==ph::rho_i) value=1.0;
+            if (f==ph::egas_i) value=0.05+0.5*v*v;
+            if (f==ph::sx_i) value=v;
+            if (f>=ph::spc_i && f<ph::spc_i+3) value=fractions[v][f-ph::spc_i];
+            u[f].push_back(value);
+        }
+    }
+
+    hydro_computer<1,n,ph> computer;
+    std::array<std::array<std::array<double,g::H_N3>,ph::spc_i+5>,1> flux;
+#ifndef NDEBUG
+    for (auto& field : flux[0]) field.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    for (bool cold : {true,false}) {
+        if (!cold) for (auto& energy : u[ph::egas_i]) energy+=4.0;
+        unitiger_reconstruction::stage_capture<1> capture;
+        unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno2,unitiger_riemann::solver::hllc,
+            computer,u,flux,x,0.0,nullptr,&capture);
+        // The unconstrained v=1 cell's right trace has v=1.5 and E=0.8833...
+        // In the cold case it needs its admissible cell average.
+        if (cold) {
+            near("cold minmod momentum",capture.gauss[ph::sx_i][0].at(2),1.0,1e-14);
+            near("cold minmod energy",capture.gauss[ph::egas_i][0].at(2),0.55,1e-14);
+        }
+        for (int side=0; side<2; ++side) for (int face=0; face<=n; ++face) {
+            const double rho=capture.gauss[ph::rho_i][side][face];
+            double sum=0.0;
+            for (int f=ph::spc_i; f<ph::field_count(); ++f) {
+                const double fraction=capture.gauss[f][side][face];
+                if (fraction<0.0) throw std::runtime_error("Negative minmod species density");
+                sum+=fraction;
+            }
+            near("minmod species closure",sum,rho,2e-14);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
+    check_face_center_schemes();
+    check_minmod_admissibility();
     check_handoff_table();
     check_frozen_jacobian();
     check_zero_mean_quadratic();

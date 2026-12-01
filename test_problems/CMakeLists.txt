@@ -27,7 +27,7 @@ set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    set(unitiger_problems kepler sod contact kh sod-convergence)
+    set(unitiger_problems kepler sod contact kh sod-convergence contact-discontinuity contact-wave)
     if(OCTOTIGER_WITH_BLAST_TEST)
         list(APPEND unitiger_problems blast)
     endif()

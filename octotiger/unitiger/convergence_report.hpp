@@ -4,15 +4,31 @@
 #include "octotiger/unitiger/convergence_norms.hpp"
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
+#include <array>
 #include <cstddef>
 #include <iosfwd>
 
 namespace unitiger_convergence {
 
-enum class study { mms, sod };
+enum class study { mms, sod, contact_discontinuity, contact_wave };
 
-void run(study experiment, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction);
+struct study_info {
+    study experiment;
+    const char* command;
+    const char* title;
+};
+
+inline constexpr std::array<study_info,4> studies{{
+    {study::mms, "mms", "manufactured-solution"},
+    {study::sod, "sod-convergence", "Sod shock tube"},
+    {study::contact_discontinuity, "contact-discontinuity", "moving contact discontinuity"},
+    {study::contact_wave, "contact-wave", "sinusoidal contact wave"},
+}};
+
+void run(const study_info& study, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
+        unitiger_time::integrator integrator);
 void write_error_table(std::ostream& out, const char* const* labels, const error_norms* errors,
         const error_norms* previous, std::size_t count);
 
