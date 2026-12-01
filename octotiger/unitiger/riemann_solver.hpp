@@ -5,7 +5,7 @@
 
 namespace unitiger_riemann {
 
-enum class solver { hllc, legacy };
+enum class solver { hllc, legacy, hllc_shock };
 enum class energy_flux { gas_only, gas_plus_potential };
 
 struct fallback_counts {
@@ -14,6 +14,7 @@ struct fallback_counts {
 };
 
 constexpr const char* name(solver selected) {
+    if (selected == solver::hllc_shock) return "hllc-shock";
     return selected == solver::hllc ? "hllc" : "legacy";
 }
 

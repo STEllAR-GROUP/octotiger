@@ -124,7 +124,7 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
 	("hydro_reconstruction", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy or ideal-gas CPU weno1, weno2, weno3, weno4")
-	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, or legacy")
+	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, hllc-shock, or legacy")
 	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO donor width: 0 for native, or 1, 2, 4, 8")
 	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
@@ -240,8 +240,8 @@ bool options::process_options(int argc, char *argv[]) {
 	unitiger_reconstruction::parse_layout(hydro_hllc_layout);
 	if (hydro_simd_width != 0 && hydro_simd_width != 1 && hydro_simd_width != 2 && hydro_simd_width != 4 && hydro_simd_width != 8)
 		throw std::invalid_argument("hydro_simd_width must be 0 (auto), 1, 2, 4 or 8");
-	if (hydro_riemann != "auto" && hydro_riemann != "hllc" && hydro_riemann != "legacy")
-		throw std::invalid_argument("hydro_riemann must be auto, hllc or legacy");
+	if (hydro_riemann != "auto" && hydro_riemann != "hllc" && hydro_riemann != "hllc-shock" && hydro_riemann != "legacy")
+		throw std::invalid_argument("hydro_riemann must be auto, hllc, hllc-shock or legacy");
 	if (reconstruction != unitiger_reconstruction::scheme::legacy) {
 		if (n_species < 1)
 			throw std::invalid_argument("WENO hydro computes mass flux from its species and requires n_species >= 1");
@@ -253,8 +253,8 @@ bool options::process_options(int argc, char *argv[]) {
 			throw std::invalid_argument("WENO hydro requires the ideal-gas EOS");
 		if (hydro_device_kernel_type != OFF || hydro_host_kernel_type == DEVICE_ONLY)
 			throw std::invalid_argument("WENO hydro requires a CPU host and hydro_device_kernel_type=OFF");
-	} else if (hydro_riemann == "hllc") {
-		throw std::invalid_argument("hydro_riemann=hllc requires a WENO hydro_reconstruction");
+	} else if (hydro_riemann == "hllc" || hydro_riemann == "hllc-shock") {
+		throw std::invalid_argument("hydro_riemann=" + hydro_riemann + " requires a WENO hydro_reconstruction");
 	}
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;

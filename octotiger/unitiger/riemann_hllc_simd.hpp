@@ -18,6 +18,13 @@ OCTOTIGER_LIBRARY_EXPORT void hllc_face4(const double* left, const double* right
         std::array<double,4>& speed, fallback_counts* counts = nullptr,
         energy_flux energy = energy_flux::gas_plus_potential);
 
+// Checked two-wave solve at all four quadrature points of a shock-selected face.
+OCTOTIGER_LIBRARY_EXPORT void hll_face4(const double* left, const double* right, int nf, int dim,
+        const std::array<std::array<double,4>,3>& point,
+        const std::array<double,4>& face_speed, double* flux,
+        std::array<double,4>& speed, fallback_counts* counts = nullptr,
+        energy_flux energy = energy_flux::gas_plus_potential);
+
 // Two four-point faces sharing a normal axis. Coordinates and speeds use
 // lanes 0..3 for the first face, 4..7 for the second. Each face retains its
 // own field-major input and output buffers, requiring no staging copies.

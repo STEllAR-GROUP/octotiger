@@ -170,6 +170,14 @@ def main(binary, problem, browser=None):
                 fourth.mkdir()
                 check_planar_convergence(binary, fourth, problem, "weno4", "rk4")
             return
+        if problem == "carbuncle":
+            for solver in ("hllc", "hllc-shock"):
+                run_dir = directory / solver
+                run_dir.mkdir()
+                run(binary, run_dir, "--problem", problem, "--riemann=" + solver, "--create")
+                check_evolution(run_dir, problem)
+                run(binary, run_dir, problem, "--riemann=" + solver, "--compare")
+            return
         if problem != "sod":
             run(binary, directory, problem)
             if problem == "kepler":

@@ -691,6 +691,7 @@ add_hpx_executable(
     Silo::silo hydrolib octolib Boost::program_options FFTW3::fftw3
   SOURCES
     src/unitiger/main.cpp
+    src/unitiger/carbuncle.cpp
     src/unitiger/mms_profile.cpp
     src/unitiger/mms_solver.cpp
     src/unitiger/mms_study.cpp

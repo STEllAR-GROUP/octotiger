@@ -131,7 +131,7 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << "Full-step CFL = " << std::setprecision(17) << unitiger_time::full_step_cfl(integrator, rk3_cfl)
         << " (RK3 baseline 1/6, SSP coefficient " << unitiger_time::ssp_coefficient(integrator) << ").\n"
         << "Riemann solver: " << unitiger_riemann::name(selected)
-        << (selected == unitiger_riemann::solver::hllc
+        << (selected != unitiger_riemann::solver::legacy
             ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
             : " (original two-wave flux).\n")
         << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.\n"

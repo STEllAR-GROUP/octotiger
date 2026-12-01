@@ -46,8 +46,9 @@ timestep_t grid::compute_weno_fluxes() {
     static const settings config = [] {
         const auto& o = opts();
         const auto method = parse_scheme(o.hydro_reconstruction);
-        const auto solver = o.hydro_riemann == "legacy" ? unitiger_riemann::solver::legacy
-                                                        : unitiger_riemann::solver::hllc;
+        auto solver = unitiger_riemann::solver::hllc;
+        if (o.hydro_riemann == "legacy") solver = unitiger_riemann::solver::legacy;
+        else if (o.hydro_riemann == "hllc-shock") solver = unitiger_riemann::solver::hllc_shock;
         return settings{method, solver, resolve_simd(method, o.hydro_simd_width, parse_layout(o.hydro_hllc_layout)),
                         static_cast<int>(o.n_species)};
     }();

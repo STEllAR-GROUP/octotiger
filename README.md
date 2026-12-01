@@ -74,9 +74,23 @@ CWENO3 and CWENO4 default to the native double SIMD width of the compiler target
 
 Choose the Riemann solver independently. Unitiger defaults to `--riemann=hllc`. Its HLLC solver uses full Davis wave speeds from both reconstructed states. It falls back to HLL and then to the exact ideal-gas Riemann solution if the approximate result is inadmissible. The entropy flux is the mass flux times the upwind specific entropy tracer, `tau/rho`. The gravitational energy flux is the mass flux times the upwind potential, `phi`, and is included once in the energy flux. Select `--riemann=legacy` to reproduce the original two-wave flux and energy equation. The HLLC implementation is adapted from [MathLib](https://github.com/dmarce1/mathlib/tree/4bbad342cd6c5d8a223c4f17c4b950663de1f50b/include/mathlib/riemann).
 
-Octo-Tiger exposes the same ideal-gas CPU kernels on AMR blocks. For example, `octotiger --config_file=sod.ini --hydro_reconstruction=weno3` selects CWENO3 and HLLC. The other reconstructions are `weno1`, `weno2`, and `weno4`. The executable defaults to its original `legacy` hydro method. For WENO, use `--hydro_riemann=legacy` for the two-wave flux or `--hydro_riemann=hllc` for the full-Davis solver. Override automatic SIMD selection with `--hydro_simd_width=1|2|4|8` or `--hydro_hllc_layout=face4|faces`. Production runs use Octo-Tiger's AMR time stepping, ghost exchange, and flux correction. Restarts recover the saved reconstruction and Riemann method unless the command line or configuration file selects another.
+Octo-Tiger exposes the same ideal-gas CPU kernels on AMR blocks. For example, `octotiger --config_file=sod.ini --hydro_reconstruction=weno3` selects CWENO3 and HLLC. The other reconstructions are `weno1`, `weno2`, and `weno4`. The executable defaults to its original `legacy` hydro method. For WENO, use `--hydro_riemann=legacy` for the two-wave flux, `--hydro_riemann=hllc` for the full-Davis solver, or `--hydro_riemann=hllc-shock` for the transverse shock correction. Override automatic SIMD selection with `--hydro_simd_width=1|2|4|8` or `--hydro_hllc_layout=face4|faces`. Production runs use Octo-Tiger's AMR time stepping, ghost exchange, and flux correction. Restarts recover the saved reconstruction and Riemann method unless the command line or configuration file selects another.
 
 For a regression experiment, run once with `-C` to write references, then repeat the same problem, reconstruction, time integrator, Riemann solver, and stop time with `--compare`. Unitiger checks the conserved fields, reconstructed face states, and fluxes after every step and at the final time. A missing or differing reference makes the comparison exit with a failure. Generate fresh references with this version because older files stored incomplete fields. A short stop time keeps per-step reference files small.
+
+### Running the carbuncle problem
+
+`unitiger carbuncle` evolves a stationary Mach 8 ideal-gas shock on a 16 × 16 unit square. The central shock column starts with a downstream volume fraction of 0.7. A displacement alternating by 0.001 cell widths from row to row seeds odd–even decoupling, with a smaller four-row perturbation to excite transverse velocity. The problem holds the upstream and downstream Rankine–Hugoniot states fixed and wraps the transverse direction periodically. Run each solver in its own directory to keep both sets of snapshots.
+
+```sh
+mkdir -p baseline corrected
+(cd baseline && unitiger carbuncle --riemann=hllc)
+(cd corrected && unitiger carbuncle --riemann=hllc-shock)
+```
+
+Both commands use CWENO3 and SSPRK3 by default. Add `--reconstruction=weno4` to both commands to compare CWENO4. The default stop time is 0.375, three upstream crossing times. Use `--stop-time` to sample a different evolution time. Each run writes the initial and final states to `Y.0.silo` and `Y.1.silo`. The final diagnostics report the largest alternating density amplitude across rows, normalized by the shock density jump, and the largest absolute transverse velocity, normalized by the upstream speed.
+
+The `hllc-shock` solver checks the two cells adjoining each face. If either cell borders a compressive pressure jump of at least a factor of two along a transverse axis, it selects the two-wave HLL flux at every quadrature point of that face. The detector uses cell-average pressures with the hydro EOS. The flux uses the CWENO left and right traces at their original Gauss points. HLLC handles the other faces, including the faces normal to the propagation of a planar shock. The sensor uses the existing ghost cells and needs no additional grid field. [Correction equations, face stencil and measured Mach 8 results](doc/content/unitiger-carbuncle.md)
 
 ### Measuring hydro convergence
 

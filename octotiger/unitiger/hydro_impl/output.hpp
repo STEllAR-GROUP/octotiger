@@ -265,3 +265,26 @@ template<class Flux>
 int hydro_computer<NDIM, INX, PHYS>::compareF(const Flux& fields, int num, std::string test_type) {
     return unitiger_io::reference<'F'>(*this, fields, nf_, num, test_type, false);
 }
+
+namespace unitiger_io {
+
+// Save or verify the U/Q/F reference for a completed RK step.
+template<class Computer, class State, class Traces, class Flux>
+void stage_reference(Computer& computer, const State& u, const Traces& q, const Flux& flux, int nf,
+        int step, const std::string& name, bool packed_faces, bool write) {
+    if (write) {
+        computer.outputU(u, step, name);
+        if (packed_faces) reference<'Q', true>(computer, q, nf, step, name, true);
+        else computer.outputQ(q, step, name);
+        computer.outputF(flux, step, name);
+    } else {
+        const bool matches_q = packed_faces
+            ? reference<'Q', true>(computer, q, nf, step, name, false) == 1
+            : computer.compareQ(q, step, name) == 1;
+        if (!matches_q || computer.compareU(u, step, name) != 1 || computer.compareF(flux, step, name) != 1)
+            throw std::runtime_error("Missing or mismatched " + name + " reference at " +
+                (step < 0 ? std::string("final state") : "step " + std::to_string(step)));
+    }
+}
+
+} // namespace unitiger_io

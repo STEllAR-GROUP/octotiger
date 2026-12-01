@@ -845,6 +845,7 @@ INPUT                  = ../../src \
 			 ../../octotiger \
 			 ../../tools \
 			 ../../frontend \
+			 "@PROJECT_SOURCE_DIR@/doc/content/unitiger-carbuncle.md" \
 			 ../../README.md \
 			 ../../content/cmake-options.md  \  
 			 ../../content/install-instructions.md \

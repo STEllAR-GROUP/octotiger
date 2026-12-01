@@ -1,10 +1,13 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/grid.hpp"
+#include "octotiger/unitiger/cweno3.hpp"
+#include "octotiger/unitiger/riemann.hpp"
 #include <hpx/hpx_init.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -22,7 +25,7 @@ double frame_speed(int dim, const std::array<double,3>& x) {
     return dim == 0 ? -omega*x[1] : dim == 1 ? omega*x[0] : 0.0;
 }
 
-void check_block(const std::string& scheme) {
+void check_block(const std::string& scheme, bool shock) {
     constexpr int species = 3;
     auto& o = opts();
     o.n_species = species;
@@ -31,7 +34,7 @@ void check_block(const std::string& scheme) {
     o.radiation = false;
     o.eos = IDEAL;
     o.hydro_reconstruction = scheme;
-    o.hydro_riemann = "hllc";
+    o.hydro_riemann = shock ? "hllc-shock" : "hllc";
     o.dual_energy_sw1 = 1e-3;
     o.dual_energy_sw2 = 1e-2;
     physics<3>::set_n_species(species);
@@ -123,17 +126,88 @@ void check_planar_translation() {
         for (int i = 1; i < faces; ++i) near(flux[f*faces+i],first,"planar Euler flux");
     }
 }
+
+// Outside the lower x boundary both sides of a z compression lie in the
+// halo. Only the x faces at k=0 touch that jump; their neighbors at k=1
+// belong to the same coarse face and should still resolve the density contact.
+void check_transverse_shock() {
+    using ph = physics<3>;
+    using unitiger_riemann::method;
+    constexpr int nf = spc_i+3;
+    constexpr double phi = -7.0;
+    grid::set_omega(0.0,false);
+    grid block(dx,origin);
+    for (int i=0; i<H_NX; ++i) for (int j=0; j<H_NX; ++j) for (int k=0; k<H_NX; ++k) {
+        const bool left = i < H_BW;
+        const bool upper_pressure = left && k < H_BW;
+        const double r = left ? 2.0 : 1.0, p = upper_pressure ? 4.0 : 1.0;
+        const double vx = 0.25, vz = upper_pressure ? 0.75 : -0.25;
+        const double a = left ? 0.25 : 0.375, b = left ? 0.5 : 0.125;
+        const std::array<double,nf> state{r,p/(gamma_gas-1)+0.5*r*(vx*vx+vz*vz),r,r*phi,
+            r*vx,0.0,r*vz,0.0,0.0,0.0,r*a,r*b,r*(1.0-a-b)};
+        const int cell = hindex(i,j,k);
+        for (int f=0; f<nf; ++f) block.get_field(f)[cell] = state[f];
+    }
+    block.compute_fluxes();
+
+    // Rebuild both donor polynomials with the single-cell scalar implementation.
+    // The known shock position picks a solver independently of production dispatch.
+    std::array<const safe_real*,nf> fields;
+    for (int f=0; f<nf; ++f) fields[f] = block.get_field(f).data();
+    const std::array<int,3> strides{H_DNX,H_DNY,1};
+    for (int first_k=0; first_k<INX; first_k+=2) {
+        const auto restricted = block.get_flux_restrict({0,0,first_k},{1,2,first_k+2},geo::dimension(0));
+        std::array<double,nf> expected{};
+        for (int j=0; j<2; ++j) for (int k=first_k; k<first_k+2; ++k) {
+            const int cell = hindex(H_BW,H_BW+j,H_BW+k);
+            std::array<std::array<std::vector<double>,4>,2> traces;
+            for (int donor=0; donor<2; ++donor) {
+                for (auto& trace : traces[donor]) trace.reserve(nf);
+                unitiger_weno::reconstruct_cell<3,ph>(fields,cell-(1-donor)*H_DNX,strides,dx,
+                    [&](int axis, int side, int q, int, double v) {
+                        if (axis==0 && side==1-donor) traces[donor][q].push_back(v);
+                    });
+            }
+            for (int q=0; q<4; ++q) {
+                const std::array<double,3> point{origin[0],
+                    origin[1]+dx*(j+0.5+unitiger_weno::gauss_coordinate<3>(0,0,q,1)),
+                    origin[2]+dx*(k+0.5+unitiger_weno::gauss_coordinate<3>(0,0,q,2))};
+                std::array<double,nf> flux;
+#ifndef NDEBUG
+                flux.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+                double sl,sr;
+                const auto used = k==0 ?
+                    unitiger_riemann::face_flux<3,ph,decltype(flux),method::hll>(
+                        traces[0][q],traces[1][q],0,point,0.0,flux,sl,sr) :
+                    unitiger_riemann::face_flux<3,ph>(traces[0][q],traces[1][q],0,point,0.0,flux,sl,sr);
+                if (used!=(k==0 ? method::hll : method::hllc))
+                    throw std::runtime_error("Unexpected Riemann fallback in the AMR shock fixture");
+                // Standalone Unitiger includes the potential flux; production
+                // evolves it separately through reflux. The mass flux is nonzero.
+                flux[egas_i] -= flux[pot_i];
+                for (int f=0; f<nf; ++f) expected[f] += flux[f]/16;
+            }
+        }
+        for (int f=0; f<nf; ++f) near(restricted.at(f),expected[f],"restricted shock flux");
+        near(restricted[rho_i],restricted[spc_i]+restricted[spc_i+1]+restricted[spc_i+2],"species mass flux");
+    }
+}
 } // namespace
 
 int hpx_main(hpx::program_options::variables_map& args) {
-    check_block(args["scheme"].as<std::string>());
-    check_planar_translation();
+    const bool shock = args.count("check-shock") != 0;
+    check_block(shock ? "weno3" : args["scheme"].as<std::string>(),shock);
+    if (shock) check_transverse_shock();
+    else check_planar_translation();
     return hpx::finalize();
 }
 
 int main(int argc, char** argv) {
     hpx::program_options::options_description commands("AMR WENO block flux");
-    commands.add_options()("scheme",hpx::program_options::value<std::string>()->default_value("weno4"));
+    commands.add_options()
+        ("scheme",hpx::program_options::value<std::string>()->default_value("weno4"))
+        ("check-shock","Check transverse HLL selection on a CWENO3 block boundary");
     hpx::init_params params;
     params.desc_cmdline = commands;
     params.cfg = {"hpx.os_threads=1"};

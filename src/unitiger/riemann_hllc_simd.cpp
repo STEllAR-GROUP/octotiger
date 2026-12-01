@@ -25,7 +25,7 @@ struct lane_flux {
 
 // The scalar path owns the widened primitive retry, HLL and exact tests.
 // Most faces finish in SIMD and never allocate these temporary vectors.
-template<std::size_t faces>
+template<method preferred = method::hllc, std::size_t faces>
 void recover(unsigned failed, const std::array<const double*,faces>& left,
         const std::array<const double*,faces>& right, int nf, int dim,
         const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
@@ -44,9 +44,9 @@ void recover(unsigned failed, const std::array<const double*,faces>& left,
         const std::array<double,3> x{point[0][q], point[1][q], point[2][q]};
         double sl, sr;
         lane_flux result{flux[q/4]+q%4, static_cast<std::size_t>(nf)};
-        const auto used = face_flux<3,Phys>(ul, ur, dim, x, face_speed[q], result, sl, sr, energy_form);
+        const auto used = face_flux<3,Phys,lane_flux,preferred>(ul, ur, dim, x, face_speed[q], result, sl, sr, energy_form);
         speed[q] = std::max(-sl, sr);
-        if (counts && used != method::hllc) {
+        if (counts && used != preferred) {
             if (used == method::hll) ++counts->hll;
             else ++counts->exact;
         }
@@ -258,6 +258,12 @@ void hllc_face4(const double* left, const double* right, int nf, int dim,
         const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
         double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
     hllc_faces<1>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
+}
+
+void hll_face4(const double* left, const double* right, int nf, int dim,
+        const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
+        double* flux, std::array<double,4>& speed, fallback_counts* counts, energy_flux energy_form) {
+    recover<method::hll,1>(0xfu, {left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts, energy_form);
 }
 
 void hllc_face8(const std::array<const double*,2>& left, const std::array<const double*,2>& right,

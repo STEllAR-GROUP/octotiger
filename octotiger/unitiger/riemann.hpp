@@ -108,16 +108,16 @@ bool star(const side& a, double face_speed, double wave,
 }
 
 template<int D, class Phys>
+void physical_flux(const side& a, int dim, double face_speed, euler_flux<D>& f) {
+    f.mass = a.velocity * a.rho;
+    for (int d = 0; d < D; ++d) f.momentum[d] = a.velocity * a.u[Phys::sx_i+d];
+    f.momentum[dim] += a.pressure;
+    f.energy = a.velocity * a.u[Phys::egas_i] + (a.velocity + face_speed)*a.pressure;
+}
+
+template<int D, class Phys>
 bool hllc(const side& l, const side& r, int dim, double face_speed,
           double sl, double sr, euler_flux<D>& f) {
-    if (sl >= 0.0 || sr <= 0.0) {
-        const side& a = sl >= 0.0 ? l : r;
-        f.mass = a.velocity * a.rho;
-        for (int d = 0; d < D; ++d) f.momentum[d] = a.velocity * a.u[Phys::sx_i+d];
-        f.momentum[dim] += a.pressure;
-        f.energy = a.velocity * a.u[Phys::egas_i] + (a.velocity + face_speed)*a.pressure;
-        return true;
-    }
     const double ql = l.rho * (sl-l.velocity);
     const double qr = r.rho * (sr-r.velocity);
     const double denominator = ql - qr;
@@ -225,11 +225,12 @@ bool store(const side& l, const side& r, const std::array<double,D>& x,
 
 } // namespace detail
 
-template<int D, class Phys, class Output>
+template<int D, class Phys, class Output, method preferred = method::hllc>
 method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, int dim,
                  const std::array<double,D>& x, double face_speed, Output& flux,
                  double& sl, double& sr, energy_flux energy = energy_flux::gas_plus_potential) {
     static_assert(D >= 1 && D <= 3);
+    static_assert(preferred == method::hllc || preferred == method::hll);
     if (dim < 0 || dim >= D) throw std::out_of_range("Unitiger Riemann axis is out of range");
     const auto l = detail::primitive<D,Phys>(ul, dim, face_speed);
     const auto r = detail::primitive<D,Phys>(ur, dim, face_speed);
@@ -240,10 +241,17 @@ method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, i
     }
     detail::euler_flux<D> f;
     if (sl < sr) {
-        if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-            && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hllc;
-        if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-            && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hll;
+        if (sl >= 0.0 || sr <= 0.0) {
+            detail::physical_flux<D,Phys>(sl >= 0.0 ? l : r, dim, face_speed, f);
+            if (detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return preferred;
+        } else {
+            if constexpr (preferred == method::hllc) {
+                if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+                    && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hllc;
+            }
+            if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+                && detail::store<double,D,Phys>(l, r, x, f, flux, energy)) return method::hll;
+        }
     }
     detail::exact<D,Phys>(l, r, dim, face_speed, f);
     if (!detail::store<long double,D,Phys>(l, r, x, f, flux, energy)) {

@@ -247,7 +247,7 @@ profile::implementation::implementation(int grid_size, unitiger_riemann::solver 
                 if (f == 1) flux += pressure[i] * velocity[d][i];
                 // pot stores rho*phi. The HLLC energy equation also transports
                 // this potential energy across the face with the mass flux.
-                if (f == 1 && selected == unitiger_riemann::solver::hllc)
+                if (f == 1 && selected != unitiger_riemann::solver::legacy)
                     flux += u[3][i] * velocity[d][i];
                 if (f == 4+d) flux += pressure[i];
                 write(work[i], flux);
