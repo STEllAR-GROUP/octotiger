@@ -330,7 +330,7 @@ void integrate_face4(const double* left, const double* right, int nf, int dim, i
 
 template<int D, int N, class Physics, bool face4 = false, class Flux, class Solve>
 timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux, const hydro::x_type& x,
-        double omega, stage_capture<D>* capture, Solve solve) {
+        double omega, stage_capture<D>* capture, Solve solve, bool batch_cells = true) {
     using geo = cell_geometry<D,N>;
     static_assert(geo::H_BW >= 3, "CWENO4 boundary face traces need three ghost layers");
     constexpr int points = 1 << (D-1);
@@ -348,7 +348,7 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
         if constexpr (face4) return 4*f+q;
         else return q*nf+f;
     };
-    constexpr int batch = face4 && N >= 4 ? 4 : 1;
+    const int batch = face4 && N >= 4 && batch_cells ? 4 : 1;
     const int trace_size = 2*D*face_size;
     const auto count = (offsets[D] + batch*2*D + (face4 ? 1 : 0))*face_size;
     std::unique_ptr<double[]> storage(new double[count]);
@@ -384,7 +384,7 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
                     // Physical k cells form independent contiguous rows, even
                     // when i or j denotes a boundary donor. Handle k ghosts
                     // and any short tail with the single-cell kernel.
-                    if (k >= 0 && k < N-N%4) {
+                    if (batch == 4 && k >= 0 && k < N-N%4) {
                         const int lane = k%4;
                         if (lane == 0)
                             reconstruct_four_cells(reconstruction, u, cell, strides, dx, batch_traces);
@@ -577,7 +577,7 @@ timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
             return detail::paired_weno_flux<N>(reconstruction,u,f,x,omega,counts,capture,simd.layout);
         const auto face4 = simd.layout == hllc_layout::sides ? unitiger_riemann::hllc_face4_sides8 : unitiger_riemann::hllc_face4;
         auto solve = [=](auto&... args) { face4(args..., counts); };
-        return detail::weno_flux<D,N,Physics,true>(reconstruction, u, f, x, omega, capture, solve);
+        return detail::weno_flux<D,N,Physics,true>(reconstruction, u, f, x, omega, capture, solve, simd.width != 1);
     } else {
         return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, hllc);
     }

@@ -151,7 +151,7 @@ int main(int argc, char* argv[]) {
             ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
             ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
             ("hllc-layout", po::value(&layout_name)->default_value("faces"), "3D HLLC SIMD layout: faces, or sides (four left and four right states)")
-            ("simd-width", po::value(&simd_width)->default_value(4), "3D CWENO/HLLC SIMD lanes (4 or 8)")
+            ("simd-width", po::value(&simd_width)->default_value(4), "3D CWENO donor cells per batch (1, 4 or 8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
@@ -172,7 +172,7 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
-        if (simd_width != 4 && simd_width != 8) throw std::invalid_argument("SIMD width must be 4 or 8");
+        if (simd_width != 1 && simd_width != 4 && simd_width != 8) throw std::invalid_argument("SIMD width must be 1, 4 or 8");
         using unitiger_reconstruction::hllc_layout;
         if (layout_name != "faces" && layout_name != "sides")
             throw std::invalid_argument("HLLC layout must be faces or sides");
