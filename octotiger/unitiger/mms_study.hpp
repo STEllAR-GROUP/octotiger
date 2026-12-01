@@ -9,5 +9,5 @@
 
 namespace unitiger_mms {
 void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator, std::ostream& out);
+        unitiger_time::integrator integrator, std::ostream& out, int simd_width = 4);
 }

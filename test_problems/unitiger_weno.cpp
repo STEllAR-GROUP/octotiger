@@ -230,23 +230,22 @@ void check_sharp_shear() {
     }
 }
 
-// Compare all lanes of four consecutive donors to independently reconstructed
-// single cells. The two-cell halo in every direction covers the CWENO4 stencil.
-void check_four_donors() {
+// Compare eight donors to two four-cell batches and independent single cells. The two-cell halo in every direction covers the CWENO4 stencil.
+void check_packed_donors() {
     using unitiger_reconstruction::scheme;
     constexpr int nf=phys::spc_i+5;
     constexpr int trace_size=6*nf*4;
-    constexpr std::array<int,3> strides{40,8,1};
+    constexpr std::array<int,3> strides{60,12,1};
     constexpr int first=2*strides[0]+2*strides[1]+2;
-    enum class fixture { smooth, dual_energy, positivity };
-    for (auto kind : {fixture::smooth, fixture::dual_energy, fixture::positivity}) {
+    enum class fixture { smooth, dual_low, dual_high, positivity };
+    for (auto kind : {fixture::smooth, fixture::dual_low, fixture::dual_high, fixture::positivity}) {
         hydro::state_type u(nf);
-        for (auto& field : u) field.reserve(5*5*8);
-        for (int x=-2; x<=2; ++x) for (int y=-2; y<=2; ++y) for (int z=-2; z<=5; ++z) {
+        for (auto& field : u) field.reserve(5*5*12);
+        for (int x=-2; x<=2; ++x) for (int y=-2; y<=2; ++y) for (int z=-2; z<=9; ++z) {
             // Nonlinear, asymmetric data distinguishes lanes, axes and all Gauss signs.
             state v=affine({0.3*x+0.04*y*z, 0.22*y+0.031*z*z, 0.3*z+0.06*x*y});
-            if (kind==fixture::dual_energy && x==0 && y==0 && z==1) {
-                // Only one of the four donors switches to entropy-based pressure.
+            if (x==0 && y==0 && ((kind==fixture::dual_low && z==1) || (kind==fixture::dual_high && z==6))) {
+                // Exercise a single entropy-pressure donor in either four-lane half.
                 const double rho=v[phys::rho_i];
                 v[phys::sx_i]=128*rho;
                 v[phys::sx_i+1]=v[phys::sx_i+2]=0.0;
@@ -267,26 +266,32 @@ void check_four_donors() {
             for (int f=0; f<nf; ++f) u[f].push_back(v[f]);
         }
         for (auto method : {scheme::weno3,scheme::weno4}) {
-            std::array<double,4*trace_size> batch;
+            std::array<double,8*trace_size> wide;
+            std::array<double,4*trace_size> half;
             std::array<double,trace_size> scalar;
 #ifndef NDEBUG
-            batch.fill(std::numeric_limits<double>::signaling_NaN());
+            wide.fill(std::numeric_limits<double>::signaling_NaN());
+            half.fill(std::numeric_limits<double>::signaling_NaN());
             scalar.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
-            unitiger_reconstruction::reconstruct_four_cells(method,u,first,strides,0.1,batch.data());
-            for (int lane=0; lane<4; ++lane) {
+            unitiger_reconstruction::reconstruct_eight_cells(method,u,first,strides,0.1,wide.data());
+            for (int lane=0; lane<8; ++lane) {
+                if (lane%4==0)
+                    unitiger_reconstruction::reconstruct_four_cells(method,u,first+lane,strides,0.1,half.data());
                 unitiger_reconstruction::reconstruct_face4(method,u,first+lane,strides,0.1,scalar.data());
-                for (int i=0; i<trace_size; ++i)
-                    near("four donor face states",batch[lane*trace_size+i],scalar[i],
-                        2e-14*std::max(1.0,std::abs(scalar[i])));
+                for (int i=0; i<trace_size; ++i) {
+                    const double tolerance=2e-14*std::max(1.0,std::abs(scalar[i]));
+                    near("four donor face states",half[(lane%4)*trace_size+i],scalar[i],tolerance);
+                    near("eight donor face states",wide[lane*trace_size+i],scalar[i],tolerance);
+                }
                 if (kind!=fixture::positivity) continue;
                 for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
-                    const auto v=[&](int f) {return batch[lane*trace_size+4*(face*nf+f)+q];};
+                    const auto v=[&](int f) {return wide[lane*trace_size+4*(face*nf+f)+q];};
                     const double rho=v(phys::rho_i);
                     double kinetic=0.0;
                     for (int d=0; d<3; ++d) kinetic+=0.5*v(phys::sx_i+d)*v(phys::sx_i+d)/rho;
                     if (!(rho>0.0 && v(phys::egas_i)>kinetic && v(phys::spc_i+1)>=0.0))
-                        throw std::runtime_error("Inadmissible four-donor face state");
+                        throw std::runtime_error("Inadmissible packed face state");
                 }
             }
         }
@@ -298,8 +303,8 @@ void check_four_donors() {
 // Its analytic face integral tests tangential quadrature, matching of both
 // traces at one physical point, and indexing of every shared and boundary face.
 template<int D>
-void check_face_quadrature(unitiger_reconstruction::scheme scheme) {
-    constexpr int n=D==3 ? 5 : 4; // Exercise the scalar tail of a four-cell batch.
+void check_face_quadrature(unitiger_reconstruction::scheme scheme, int width=4) {
+    constexpr int n=D==3 ? 9 : 4; // Each packed width leaves a tail in the 3D row.
     using g=cell_geometry<D,n>;
     using ph=physics<D>;
     constexpr double h=1.0/n, energy=4.0;
@@ -330,8 +335,8 @@ void check_face_quadrature(unitiger_reconstruction::scheme scheme) {
         field.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
     for (auto solver : {unitiger_riemann::solver::hllc, unitiger_riemann::solver::legacy}) {
-        unitiger_reconstruction::stage_flux(scheme,
-            solver, computer, u, f, x, 0.0);
+        unitiger_reconstruction::stage_flux<D,n,ph>(scheme,
+            solver, computer, u, f, x, 0.0, nullptr, nullptr, width);
         for (int axis=0; axis<D; ++axis) for (int i=0; i<g::H_N3; ++i) {
             bool active=true;
             for (int d=0; d<D; ++d) {
@@ -357,7 +362,7 @@ void check_face_quadrature(unitiger_reconstruction::scheme scheme) {
         constexpr double omega=0.375;
         unitiger_reconstruction::stage_capture<D> capture;
         const auto timestep=unitiger_reconstruction::stage_flux(scheme,
-            unitiger_riemann::solver::hllc, computer, u, f, x, omega, nullptr, &capture);
+            unitiger_riemann::solver::hllc, computer, u, f, x, omega, nullptr, &capture, width);
         const g geometry;
         double max_speed=0.0;
         std::vector<double> trace(nf), scalar_flux(nf);
@@ -573,10 +578,11 @@ int main() {
     check_frozen_jacobian<4>();
     check_zero_mean_quadratic();
     check_sharp_shear();
-    check_four_donors();
+    check_packed_donors();
     for (auto scheme : {unitiger_reconstruction::scheme::weno3, unitiger_reconstruction::scheme::weno4}) {
         check_face_quadrature<1>(scheme);
         check_face_quadrature<2>(scheme);
-        check_face_quadrature<3>(scheme);
+        check_face_quadrature<3>(scheme,4);
+        check_face_quadrature<3>(scheme,8);
     }
 }

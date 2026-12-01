@@ -6,13 +6,15 @@
 
 namespace unitiger_weno::detail {
 
-// Every lane represents one of four adjacent target cells on the fastest
+// Every lane represents one of the adjacent target cells on the fastest
 // grid axis. Stencil, indicators and face evaluation retain the scalar
 // operation order within each lane.
+template<int Width>
 inline void compute_cweno3_batch(const hydro::state_type& u, int first,
-        const std::array<int,3>& stride, double h, batch_context& ctx) {
+        const std::array<int,3>& stride, double h, batch_context<Width>& ctx) {
+    using cell_pack = typename batch_context<Width>::cell_pack;
     constexpr int planes = 8, nodes = 24, modes = coefficients<3>;
-    scratch<std::array<cell_pack,nodes>,batch_context::max_fields> q;
+    scratch<std::array<cell_pack,nodes>,batch_context<Width>::max_fields> q;
     scratch<int,planes> corner;
     for (int s = 0; s < planes; ++s) {
         int offset = first;
@@ -23,13 +25,13 @@ inline void compute_cweno3_batch(const hydro::state_type& u, int first,
         const double* field = u[f].data();
         const cell_pack mean = ctx.mean[f];
         for (int d = 0; d < 3; ++d) {
-            const cell_pack lo = mean-load_cells(field+first-stride[d]);
-            const cell_pack hi = load_cells(field+first+stride[d])-mean;
+            const cell_pack lo = mean-load_cells<cell_pack>(field+first-stride[d]);
+            const cell_pack hi = load_cells<cell_pack>(field+first+stride[d])-mean;
             q[f][d] = 0.5*(hi+lo);
             q[f][3+d] = 0.5*(hi-lo);
         }
         scratch<cell_pack,planes> delta;
-        for (int s = 0; s < planes; ++s) delta[s] = load_cells(field+corner[s])-mean;
+        for (int s = 0; s < planes; ++s) delta[s] = load_cells<cell_pack>(field+corner[s])-mean;
         for (int i = 0; i < 3; ++i) {
             for (int j = i+1; j < 3; ++j) {
                 cell_pack sum(0.0);

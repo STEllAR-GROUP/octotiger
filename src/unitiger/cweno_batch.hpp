@@ -13,13 +13,15 @@
 namespace unitiger_weno::detail {
 
 namespace sx = std::experimental;
-using cell_pack = sx::fixed_size_simd<double,4>;
-
-inline cell_pack load_cells(const double* pointer) {
-    return cell_pack(pointer, sx::element_aligned);
+template<class Pack>
+inline Pack load_cells(const double* pointer) {
+    return Pack(pointer, sx::element_aligned);
 }
 
+template<int Width>
 struct batch_context {
+    static_assert(Width == 4 || Width == 8);
+    using cell_pack = sx::fixed_size_simd<double,Width>;
     using Phys = physics<3>;
 #ifdef OCTOTIGER_MAX_NUMBER_FIELDS
     static constexpr int max_fields = std::max(Phys::spc_i+5, OCTOTIGER_MAX_NUMBER_FIELDS);
@@ -39,7 +41,7 @@ struct batch_context {
     bool prepare(const hydro::state_type& u, int first) {
         if (nf < Phys::spc_i || nf > max_fields || Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
             return false;
-        for (int f = 0; f < nf; ++f) mean[f] = load_cells(u[f].data()+first);
+        for (int f = 0; f < nf; ++f) mean[f] = load_cells<cell_pack>(u[f].data()+first);
         const cell_pack rho = mean[Phys::rho_i], energy = mean[Phys::egas_i];
         if (!sx::all_of((rho > 0.0) && sx::isfinite(rho))) return false;
         inv_rho = 1.0/rho;
@@ -69,7 +71,7 @@ struct batch_context {
     template<class Rows>
     void finish(const Rows& q, int offset) const {
         const cell_pack rho = mean[Phys::rho_i], tau = mean[Phys::tau_i];
-        cell_pack::mask_type valid(true);
+        typename cell_pack::mask_type valid(true);
         for (int p = offset; p < offset+nodes; ++p) {
             const cell_pack t = tau+q[Phys::tau_i][p];
             valid &= (rho+q[Phys::rho_i][p] > 0.0) && ((t > 0.0) || ((tau == 0.0) && (t == 0.0)));
@@ -90,7 +92,7 @@ struct batch_context {
         }
         if (!sx::all_of(valid)) {
             // Reuse the fitted polynomials, including on the rare limited cells.
-            for (int lane = 0; lane < 4; ++lane) {
+            for (int lane = 0; lane < Width; ++lane) {
                 scratch<double,max_fields> lane_mean;
                 for (int f = 0; f < nf; ++f) lane_mean[f] = mean[f][lane];
                 store_admissible_points<3,Phys>(lane_mean,
@@ -101,14 +103,14 @@ struct batch_context {
             }
             return;
         }
-        // Transpose four cell lanes into the four Gauss lanes consumed by HLLC.
+        // Transpose the cell lanes into the four Gauss lanes consumed by HLLC.
         for (int face = 0; face < 6; ++face) {
             for (int f = 0; f < nf; ++f) {
                 const int p = offset+4*face;
                 const std::array<cell_pack,4> value = {mean[f]+q[f][p], mean[f]+q[f][p+1],
                     mean[f]+q[f][p+2], mean[f]+q[f][p+3]};
-                for (int lane = 0; lane < 4; ++lane) {
-                    cell_pack gauss([&](auto point) { return double(value[point][lane]); });
+                for (int lane = 0; lane < Width; ++lane) {
+                    sx::fixed_size_simd<double,4> gauss([&](auto point) { return double(value[point][lane]); });
                     gauss.copy_to(traces+(lane*nodes+4*face)*nf+4*f, sx::element_aligned);
                 }
             }

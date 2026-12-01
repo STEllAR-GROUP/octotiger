@@ -68,7 +68,7 @@ void fill_periodic(hydro::state_type& u) {
 
 template<int N>
 grid_result evolve(double stop_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator) {
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator, int simd_width) {
     using geo = cell_geometry<3, N>;
     using clock = std::chrono::steady_clock;
     constexpr int cells = N*N*N, b = geo::H_BW, h = geo::H_NX;
@@ -128,8 +128,8 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
         double dt = 0.0;
         for (int stage = 0; stage < stages; ++stage) {
             const auto hydro_start = clock::now();
-            const double speed = unitiger_reconstruction::stage_flux(
-                reconstruction, selected, hydro, u, flux, x, 0.0, &fallbacks).a;
+            const double speed = unitiger_reconstruction::stage_flux<dimensions>(
+                reconstruction, selected, hydro, u, flux, x, 0.0, &fallbacks, nullptr, simd_width).a;
             hydro_elapsed += clock::now() - hydro_start;
             if (!(speed > 0.0) || !std::isfinite(speed)) {
                 throw std::runtime_error("Invalid MMS hydro wave speed");
@@ -219,14 +219,14 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
 } // namespace
 
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator) {
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator, int simd_width) {
     if (!(final_time > 0.0) || !std::isfinite(final_time)) {
         throw std::invalid_argument("MMS final time must be positive and finite");
     }
     switch (n) {
-    case 8:  return evolve<8>(final_time, selected, reconstruction, integrator);
-    case 16: return evolve<16>(final_time, selected, reconstruction, integrator);
-    case 32: return evolve<32>(final_time, selected, reconstruction, integrator);
+    case 8:  return evolve<8>(final_time, selected, reconstruction, integrator, simd_width);
+    case 16: return evolve<16>(final_time, selected, reconstruction, integrator, simd_width);
+    case 32: return evolve<32>(final_time, selected, reconstruction, integrator, simd_width);
     default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }

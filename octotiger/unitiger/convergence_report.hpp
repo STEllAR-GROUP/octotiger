@@ -31,7 +31,7 @@ inline constexpr std::array<study_info,4> studies{{
 }};
 
 void run(const study_info& study, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator);
+        unitiger_time::integrator integrator, int simd_width = 4);
 void write_error_table(std::ostream& out, const char* const* labels, const error_norms* errors,
         const error_norms* previous, std::size_t count);
 

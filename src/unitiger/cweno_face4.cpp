@@ -25,11 +25,14 @@ void reconstruct_face4(scheme reconstruction, const hydro::state_type& u,
         unitiger_weno::reconstruct_cell<3,physics<3>>(u, cell, strides, dx, store);
 }
 
-void reconstruct_four_cells(scheme reconstruction, const hydro::state_type& u,
+namespace {
+
+template<int Width>
+void reconstruct_cells(scheme reconstruction, const hydro::state_type& u,
         int first, const std::array<int,3>& strides, double dx, double* traces) {
     const int nf = static_cast<int>(u.size());
 #if __has_include(<experimental/simd>)
-    unitiger_weno::detail::batch_context context(nf, traces);
+    unitiger_weno::detail::batch_context<Width> context(nf, traces);
     if (context.prepare(u, first)) {
         if (reconstruction == scheme::weno4)
             unitiger_weno::detail::compute_cweno4_batch(u, first, strides, dx, context);
@@ -38,8 +41,26 @@ void reconstruct_four_cells(scheme reconstruction, const hydro::state_type& u,
         return;
     }
 #endif
-    for (int lane = 0; lane < 4; ++lane)
-        reconstruct_face4(reconstruction, u, first+lane, strides, dx, traces+lane*24*nf);
+    if constexpr (Width == 8) {
+        // One half can still use SIMD if only the other half needs dual energy.
+        for (int offset : {0,4})
+            reconstruct_cells<4>(reconstruction, u, first+offset, strides, dx, traces+offset*24*nf);
+    } else {
+        for (int lane = 0; lane < Width; ++lane)
+            reconstruct_face4(reconstruction, u, first+lane, strides, dx, traces+lane*24*nf);
+    }
+}
+
+} // namespace
+
+void reconstruct_four_cells(scheme reconstruction, const hydro::state_type& u,
+        int first, const std::array<int,3>& strides, double dx, double* traces) {
+    reconstruct_cells<4>(reconstruction, u, first, strides, dx, traces);
+}
+
+void reconstruct_eight_cells(scheme reconstruction, const hydro::state_type& u,
+        int first, const std::array<int,3>& strides, double dx, double* traces) {
+    reconstruct_cells<8>(reconstruction, u, first, strides, dx, traces);
 }
 
 } // namespace unitiger_reconstruction

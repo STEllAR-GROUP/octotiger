@@ -30,6 +30,6 @@ struct grid_result {
 
 // Each resolution clips its final CFL step to the specified final time.
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3);
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3, int simd_width = 4);
 
 } // namespace unitiger_mms

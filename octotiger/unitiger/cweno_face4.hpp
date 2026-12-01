@@ -13,9 +13,12 @@ namespace unitiger_reconstruction {
 void reconstruct_face4(scheme reconstruction, const std::vector<std::vector<double>>& u,
         int cell, const std::array<int,3>& strides, double dx, double* traces);
 
-// Reconstruct four consecutive cells along the unit-stride axis. Each cell
+// Reconstruct consecutive cells along the unit-stride axis. Each cell
 // occupies its own 24 * field_count entries in the single-cell trace layout.
 void reconstruct_four_cells(scheme reconstruction, const std::vector<std::vector<double>>& u,
+        int first, const std::array<int,3>& strides, double dx, double* traces);
+
+void reconstruct_eight_cells(scheme reconstruction, const std::vector<std::vector<double>>& u,
         int first, const std::array<int,3>& strides, double dx, double* traces);
 
 } // namespace unitiger_reconstruction

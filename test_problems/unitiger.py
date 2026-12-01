@@ -148,12 +148,13 @@ def main(binary, problem):
         run(binary, directory, "sod", "--riemann=other", error="Unknown Riemann solver")
         run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
         run(binary, directory, "sod", "--time_integrator=other", error="Unknown time integrator")
+        run(binary, directory, "sod", "--simd-width=3", error="4 or 8")
         for suite in ("convergence", "--convergence"):
             run(binary, directory, suite, error="sets its own final time")
         run(binary, directory, "contact-wave", "--convergence", error="single problem")
-        run(binary, directory, "sod", "-C")
+        run(binary, directory, "sod", "--simd-width=4", "-C")
         check_evolution(directory, problem)
-        run(binary, directory, "--problem", "sod", "--compare")
+        run(binary, directory, "--problem", "sod", "--simd-width=8", "--compare")
         run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3",
             "--time_integrator=rk3", "--compare")
         run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")

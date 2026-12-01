@@ -6,15 +6,18 @@
 
 namespace unitiger_weno::detail {
 
-// The four centers are consecutive in z. Applying a stencil offset to the
-// first center gives four contiguous values, including on either outer axis.
+// The centers are consecutive in z. Applying any stencil offset to the
+// first center gives a contiguous load across the batch.
+template<class Pack>
 struct cubic_batch_field {
     const double* data;
-    cell_pack operator[](int index) const { return load_cells(data + index); }
+    Pack operator[](int index) const { return load_cells<Pack>(data + index); }
 };
 
+template<int Width>
 inline void compute_cweno4_batch(const hydro::state_type& u, int first,
-        const std::array<int,3>& strides, double h, batch_context& ctx) {
+        const std::array<int,3>& strides, double h, batch_context<Width>& ctx) {
+    using cell_pack = typename batch_context<Width>::cell_pack;
     using L = cubic_layout<3>;
     scratch<int,L::cube> cells;
     cells[0] = first;
@@ -27,9 +30,9 @@ inline void compute_cweno4_batch(const hydro::state_type& u, int first,
         }
     });
 
-    scratch<std::array<cell_pack,L::columns>,batch_context::max_fields> q;
+    scratch<std::array<cell_pack,L::columns>,batch_context<Width>::max_fields> q;
     for (int f = 0; f < ctx.nf; ++f) {
-        cubic_candidates<3>(cubic_batch_field{u[f].data()}, first, ctx.mean[f], strides, cells, q[f]);
+        cubic_candidates<3>(cubic_batch_field<cell_pack>{u[f].data()}, first, ctx.mean[f], strides, cells, q[f]);
     }
     scratch<cell_pack,L::columns> norm;
     norm.fill(cell_pack(0.0));

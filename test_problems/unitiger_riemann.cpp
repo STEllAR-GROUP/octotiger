@@ -41,7 +41,7 @@ state make_state(double rho, double p, const vec& v, double entropy, double phi)
 
 // The physical ALE flux for one uniform primitive state is independent of
 // both the HLLC star-state construction and the numerical fallback logic.
-state physical_flux(const state& u, double p, int dim, double face_speed) {
+state physical_flux(const state& u, double p, int dim, double face_speed, const vec& point=x) {
     const double v = u[phys::sx_i+dim]/u[phys::rho_i];
     state f = u;
     for (double& field : f) field *= v - face_speed;
@@ -49,8 +49,8 @@ state physical_flux(const state& u, double p, int dim, double face_speed) {
     f[phys::egas_i] += p*v + f[phys::pot_i];
     for (int axis = 0; axis < 3; ++axis) {
         const int j = (axis+1)%3, k = (axis+2)%3;
-        if (dim == k) f[phys::lx_i+axis] += x[j]*p;
-        if (dim == j) f[phys::lx_i+axis] -= x[k]*p;
+        if (dim == k) f[phys::lx_i+axis] += point[j]*p;
+        if (dim == j) f[phys::lx_i+axis] -= point[k]*p;
     }
     return f;
 }
@@ -180,46 +180,72 @@ void check_collapsed_wave_speeds() {
     compare_four_lanes({fast,fast,fast,face_case{u,u,method::exact}}, 0);
 }
 
-void compare_four_lanes(const std::array<face_case,4>& face, int dim) {
+template<int Lanes>
+void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
+    static_assert(Lanes==4 || Lanes==8);
     constexpr int fields = phys::spc_i+5;
-    std::array<double,4*fields> left, right, flux;
-    std::array<double,4> face_speed, max_speed;
-    std::array<std::array<double,4>,3> points;
+    // Extra padding separates faces, just as distinct rolling face slots can
+    // lie anywhere in memory. Each face has a different physical center.
+    std::array<std::array<double,4*fields+1>,Lanes/4> left, right, flux;
+    std::array<double,Lanes> face_speed, max_speed;
+    std::array<std::array<double,Lanes>,3> points;
 #ifndef NDEBUG
-    flux.fill(std::numeric_limits<double>::signaling_NaN());
+    for (auto& values : flux) values.fill(std::numeric_limits<double>::signaling_NaN());
     max_speed.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
-    for (int lane=0; lane<4; ++lane) {
+    for (int lane=0; lane<Lanes; ++lane) {
+        const int slot=lane/4, q=lane%4;
         int tangent=0;
         for (int d=0; d<3; ++d) {
-            points[d][lane]=x[d];
+            points[d][lane]=x[d] + slot*0.03125*(d+1);
             if (d!=dim)
-                points[d][lane] += (lane & (1 << tangent++) ? 1.0 : -1.0)/(4*std::sqrt(3.0));
+                points[d][lane] += (q & (1 << tangent++) ? 1.0 : -1.0)/(4*std::sqrt(3.0));
         }
         constexpr double omega=0.125;
         face_speed[lane]=dim==0 ? -omega*points[1][lane] : dim==1 ? omega*points[0][lane] : 0.0;
         for (int f=0; f<fields; ++f) {
-            left[4*f+lane]=face[lane].left[f];
-            right[4*f+lane]=face[lane].right[f];
+            left[slot][4*f+q]=face[lane].left[f];
+            right[slot][4*f+q]=face[lane].right[f];
         }
     }
     unitiger_riemann::fallback_counts counts{7,11}, expected_counts=counts;
-    unitiger_riemann::hllc_face4(left.data(), right.data(), fields, dim, points, face_speed,
-        flux.data(), max_speed, &counts);
-    for (int lane=0; lane<4; ++lane) {
+    if constexpr (Lanes==4) {
+        unitiger_riemann::hllc_face4(left[0].data(),right[0].data(),fields,dim,points,face_speed,
+            flux[0].data(),max_speed,&counts);
+    } else {
+        unitiger_riemann::hllc_face8({left[0].data(),left[1].data()},{right[0].data(),right[1].data()},
+            fields,dim,points,face_speed,{flux[0].data(),flux[1].data()},max_speed,&counts);
+    }
+    for (int lane=0; lane<Lanes; ++lane) {
         const auto& [ul,ur,expected_method]=face[lane];
         const vec point{points[0][lane],points[1][lane],points[2][lane]};
+        const auto& packed=flux[lane/4];
         auto scalar=ul;
         double sl,sr;
         const auto used=unitiger_riemann::face_flux<3,phys>(ul, ur, dim, point, face_speed[lane], scalar, sl, sr);
         if (used!=expected_method) throw std::runtime_error("Incorrect scalar branch in SIMD test fixture");
         expected_counts.hll += used==method::hll;
         expected_counts.exact += used==method::exact;
-        near("SIMD point CFL speed", max_speed[lane], std::max(-sl,sr));
-        for (int f=0; f<fields; ++f) near("SIMD point flux", flux[4*f+lane], scalar[f]);
+        near("SIMD point CFL speed",max_speed[lane],std::max(-sl,sr));
+        for (int f=0; f<fields; ++f) near("SIMD point flux",packed[4*f+lane%4],scalar[f]);
+        if (ul==ur && used==method::hllc) {
+            double kinetic=0.0;
+            for (int d=0; d<3; ++d) kinetic+=0.5*ul[phys::sx_i+d]*ul[phys::sx_i+d]/ul[phys::rho_i];
+            const auto expected=physical_flux(ul,(phys::fgamma_-1)*(ul[phys::egas_i]-kinetic),
+                dim,face_speed[lane],point);
+            for (int f=0; f<fields; ++f) near("SIMD uniform ALE flux",packed[4*f+lane%4],expected[f]);
+        }
     }
     if (counts.hll!=expected_counts.hll || counts.exact!=expected_counts.exact)
         throw std::runtime_error("SIMD face counted the wrong fallback lanes");
+}
+
+void compare_four_lanes(const std::array<face_case,4>& face, int dim) {
+    compare_lanes<4>(face,dim);
+}
+
+void compare_two_faces(const std::array<face_case,4>& a, const std::array<face_case,4>& b, int dim) {
+    compare_lanes<8>({a[0],a[1],a[2],a[3], b[0],b[1],b[2],b[3]},dim);
 }
 
 void check_four_point_faces() {
@@ -241,6 +267,12 @@ void check_four_point_faces() {
             {sod_left, sod_right, method::hllc},
             {sod_right, sod_left, method::hllc}
         }};
+        std::array<face_case,4> uniform;
+        for (int q=0; q<4; ++q) {
+            auto v=fluid(1+0.1*q,0.7+0.05*q,0.4-0.3*q,0.2*q,-1.7+0.5*q);
+            uniform[q]={v,v,method::hllc};
+        }
+        compare_two_faces(face,uniform,dim);
         compare_four_lanes(face, dim);
 
         // Turn just one lane into an expansion requiring HLL, then another
@@ -251,6 +283,11 @@ void check_four_point_faces() {
         face[1].left[phys::egas_i]=face[1].right[phys::egas_i]=0.5;
         for (int i=0; i<4; ++i) {
             compare_four_lanes(face, dim);
+            compare_two_faces(face,uniform,dim);
+            compare_two_faces(uniform,face,dim);
+            auto swapped=face;
+            std::rotate(swapped.begin(),swapped.begin()+2,swapped.end());
+            compare_two_faces(face,swapped,dim);
             std::rotate(face.begin(),face.begin()+1,face.end());
         }
     }

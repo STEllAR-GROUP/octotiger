@@ -30,7 +30,7 @@ namespace {
 template<int D, int N>
 void run_test(typename physics<D>::test_type problem, double stop_time, bool create, bool compare,
         unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator) {
+        unitiger_time::integrator integrator, int simd_width) {
     using phys = physics<D>;
     using geo = cell_geometry<D, N>;
     hydro_computer<D, N, phys> computer;
@@ -93,7 +93,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         for (int stage = 0; stage < stages; ++stage) {
             auto* capture = (create || compare) && stage == stages-1 ? &captured : nullptr;
             const double speed = unitiger_reconstruction::stage_flux(
-                reconstruction, selected, computer, U, F, X, omega, nullptr, capture).a;
+                reconstruction, selected, computer, U, F, X, omega, nullptr, capture, simd_width).a;
             if (!(speed > 0.0) || !std::isfinite(speed)) {
                 throw std::runtime_error("Invalid maximum hydro wave speed");
             }
@@ -142,12 +142,14 @@ int main(int argc, char* argv[]) {
         namespace po = boost::program_options;
         std::string problem, riemann, reconstruction_name, integrator_name;
         double stop_time;
+        int simd_width;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
             ("reconstruction", po::value(&reconstruction_name)->default_value("weno3"), "weno4 (CWENO4), weno3 (CWENO3), weno2 (minmod), weno1 (piecewise constant), or legacy (PPM)")
             ("time_integrator", po::value(&integrator_name)->default_value("rk3"), "rk4 (ten-stage SSP), rk3 or rk2 (Shu-Osher TVD), or rk1 (forward Euler)")
+            ("simd-width", po::value(&simd_width)->default_value(4), "3D CWENO/HLLC SIMD lanes (4 or 8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
@@ -168,6 +170,7 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
+        if (simd_width != 4 && simd_width != 8) throw std::invalid_argument("SIMD width must be 4 or 8");
         using unitiger_reconstruction::scheme;
         scheme reconstruction;
         if (reconstruction_name == "weno4") reconstruction = scheme::weno4;
@@ -213,13 +216,13 @@ int main(int argc, char* argv[]) {
             if (!suite && problem != study.command) continue;
             if (create || compare || !args["stop-time"].defaulted())
                 throw std::invalid_argument(problem + " sets its own final time and uses an analytic reference");
-            unitiger_convergence::run(study, selected, reconstruction, time_method);
+            unitiger_convergence::run(study, selected, reconstruction, time_method, simd_width);
             ran_study = true;
         }
         if (ran_study) return EXIT_SUCCESS;
         std::srand(123);
         if (problem == "sod") {
-            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction, time_method);
+            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected, reconstruction, time_method, simd_width);
         } else {
             using phys = physics<2>;
             phys::test_type test;
@@ -228,7 +231,7 @@ int main(int argc, char* argv[]) {
             else if (problem == "kh") test = phys::KH;
             else if (problem == "blast") test = phys::BLAST;
             else throw std::invalid_argument("Unknown Unitiger problem: " + problem + " (see --help for supported names)");
-            run_test<2, 64>(test, stop_time, create, compare, selected, reconstruction, time_method);
+            run_test<2, 64>(test, stop_time, create, compare, selected, reconstruction, time_method, simd_width);
         }
     } catch (const std::exception& e) {
         std::cerr << "unitiger: " << e.what() << '\n';

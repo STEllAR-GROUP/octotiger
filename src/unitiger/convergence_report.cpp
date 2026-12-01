@@ -105,7 +105,7 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
 }
 
 void run(const study_info& info, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator) {
+        unitiger_time::integrator integrator, int simd_width) {
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
     const bool mms = info.experiment == study::mms;
@@ -125,6 +125,7 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << " (" << reconstruction_description(reconstruction, mms) << ")\n"
         << "Time integrator: " << unitiger_time::name(integrator) << " ("
         << unitiger_time::description(integrator) << ")\n"
+        << "3D CWENO/HLLC SIMD width: " << simd_width << "\n"
         << "Full-step CFL = " << std::setprecision(17) << unitiger_time::full_step_cfl(integrator, rk3_cfl)
         << " (RK3 baseline 1/6, SSP coefficient " << unitiger_time::ssp_coefficient(integrator) << ").\n"
         << "Riemann solver: " << unitiger_riemann::name(selected)
@@ -134,7 +135,7 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.\n"
         << "Relative errors divide by the corresponding exact norm on the same grid.\n"
         << "Orders p = log2(coarse error / fine error).\n";
-    if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out);
+    if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out, simd_width);
     else unitiger_sod::run_study(info.experiment, selected, reconstruction, integrator, out);
     out << "\nStudy complete.\n";
     out.close();

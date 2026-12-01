@@ -279,11 +279,42 @@ constexpr std::array<int,D+1> slab_offsets() {
     return offset;
 }
 
+// Pair scheduling can change the visit order between dimensions. Resolve
+// equal speeds by the original cell/axis order, then the first Gauss point.
+template<class Point, class Flux>
+inline void finish_face4(const double* left, const double* right, int nf, int dim, int cell,
+        const Point& point, int first, const double* point_flux, const double* speed,
+        Flux& flux, timestep_t& timestep, int* best_face) {
+    for (int f = 0; f < nf; ++f) {
+        const double* v = point_flux + 4*f;
+        flux[dim][f][cell] = 0.25*v[0] + 0.25*v[1] + 0.25*v[2] + 0.25*v[3];
+    }
+    // Keep the first maximizing Gauss point, as in the pointwise scan.
+    const int q = std::max_element(speed,speed+4) - speed;
+    const int face = cell*3+dim;
+    if (speed[q] > timestep.a || (best_face && speed[q] == timestep.a && face < *best_face)) {
+        if (best_face) *best_face = face;
+        timestep.a = speed[q];
+        timestep.dim = dim;
+        timestep.x = point[0][first+q];
+        timestep.y = point[1][first+q];
+        timestep.z = point[2][first+q];
+        timestep.ul.clear();
+        timestep.ur.clear();
+        timestep.ul.reserve(nf);
+        timestep.ur.reserve(nf);
+        for (int f = 0; f < nf; ++f) {
+            timestep.ul.push_back(left[4*f+q]);
+            timestep.ur.push_back(right[4*f+q]);
+        }
+    }
+}
+
 // Each field occupies four consecutive lanes in the trace slabs and flux scratch.
 template<class Flux, class Solve>
 void integrate_face4(const double* left, const double* right, int nf, int dim, int cell,
         const hydro::x_type& x, double dx, double omega, double* point_flux,
-        Flux& flux, timestep_t& timestep, Solve& solve) {
+        Flux& flux, timestep_t& timestep, Solve& solve, int* best_face = nullptr) {
     unitiger_weno::detail::scratch<std::array<double,4>,3> point;
     unitiger_weno::detail::scratch<double,4> face_speed, speed;
     for (int d = 0; d < 3; ++d) {
@@ -294,27 +325,7 @@ void integrate_face4(const double* left, const double* right, int nf, int dim, i
     for (int q = 0; q < 4; ++q)
         face_speed[q] = dim == 0 ? -omega*point[1][q] : dim == 1 ? omega*point[0][q] : 0.0;
     solve(left, right, nf, dim, point, face_speed, point_flux, speed);
-    for (int f = 0; f < nf; ++f) {
-        const double* v = point_flux + 4*f;
-        flux[dim][f][cell] = 0.25*v[0] + 0.25*v[1] + 0.25*v[2] + 0.25*v[3];
-    }
-    // Keep the first maximizing Gauss point, as in the pointwise scan.
-    const int q = std::max_element(speed.begin(),speed.end()) - speed.begin();
-    if (speed[q] > timestep.a) {
-        timestep.a = speed[q];
-        timestep.dim = dim;
-        timestep.x = point[0][q];
-        timestep.y = point[1][q];
-        timestep.z = point[2][q];
-        timestep.ul.clear();
-        timestep.ur.clear();
-        timestep.ul.reserve(nf);
-        timestep.ur.reserve(nf);
-        for (int f = 0; f < nf; ++f) {
-            timestep.ul.push_back(left[4*f+q]);
-            timestep.ur.push_back(right[4*f+q]);
-        }
-    }
+    finish_face4(left,right,nf,dim,cell,point,0,point_flux,speed.data(),flux,timestep,best_face);
 }
 
 template<int D, int N, class Physics, bool face4 = false, class Flux, class Solve>
@@ -435,13 +446,112 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
     return timestep;
 }
 
+// Stream consecutive k cells as pairs. A transverse pair reads distinct slab
+// slots. Along k, the second left trace comes directly from the first cell.
+template<int N, class Flux>
+timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux,
+        const hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts,
+        stage_capture<3>* capture) {
+    using geo = cell_geometry<3,N>;
+    using unitiger_weno::detail::scratch;
+    static_assert(geo::H_BW >= 3 && geo::H_DNZ == 1);
+    constexpr auto offsets = slab_offsets<3,N>();
+    constexpr std::array<int,3> strides = {geo::H_DNX,geo::H_DNY,geo::H_DNZ};
+    constexpr int cells_per_batch = N < 8 ? N : 8;
+    const int nf = static_cast<int>(u.size()), face_size = 4*nf, trace_size = 6*face_size;
+    const auto size = (offsets[3]+6*cells_per_batch+2)*face_size;
+    std::unique_ptr<double[]> storage(new double[size]);
+#ifndef NDEBUG
+    std::fill_n(storage.get(), size, std::numeric_limits<double>::signaling_NaN());
+#endif
+    double* const traces = storage.get()+offsets[3]*face_size;
+    double* const point_flux = traces+cells_per_batch*trace_size;
+    const double dx = x[0][strides[0]]-x[0][0];
+    auto solve4 = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
+    timestep_t timestep{};
+    int best_face = std::numeric_limits<int>::max();
+    if (capture) prepare_capture<3,N,4>(*capture, nf);
+
+    for (int i = -1; i <= N; ++i) for (int j = -1; j <= N; ++j) {
+        const bool ghost_i = i < 0 || i == N, ghost_j = j < 0 || j == N;
+        if (ghost_i && ghost_j) continue;
+        const int row = geo::to_index(i+geo::H_BW,j+geo::H_BW,geo::H_BW);
+        const auto group = [&](int k, int length, int normal) {
+            if (length == 8) reconstruct_eight_cells(reconstruction,u,row+k,strides,dx,traces);
+            else if (length == 4) reconstruct_four_cells(reconstruction,u,row+k,strides,dx,traces);
+            else for (int lane = 0; lane < length; ++lane)
+                reconstruct_face4(reconstruction,u,row+k+lane,strides,dx,traces+lane*trace_size);
+            for (int b = 0; b < length; b += 2) {
+                const bool pair = b+1 < length;
+                const int cell = row+k+b;
+                for (int dim = 0; dim < 3; ++dim) {
+                    if (normal >= 0 && dim != normal) continue;
+                    const int pos = dim == 0 ? i : dim == 1 ? j : k+b;
+                    const int slot = dim == 0 ? j*N+k+b : dim == 1 ? k+b : 0;
+                    double* const waiting = storage.get()+(offsets[dim]+slot)*face_size;
+                    const double* const lower = traces+b*trace_size+2*dim*face_size;
+                    const double* const upper = lower+face_size;
+                    const std::array<const double*,2> left = {waiting, dim == 2 ? upper : waiting+face_size};
+                    const std::array<const double*,2> right = {lower, pair ? lower+trace_size : nullptr};
+                    if (pos >= 0) {
+                        if (pair) {
+                            scratch<std::array<double,8>,3> point;
+                            scratch<double,8> frame_speed, speed;
+                            for (int d = 0; d < 3; ++d) for (int q = 0; q < 4; ++q) {
+                                const double offset = dx*unitiger_weno::gauss_coordinate<3>(dim,0,q,d);
+                                point[d][q] = x[d][cell]+offset;
+                                point[d][4+q] = x[d][cell+1]+offset;
+                            }
+                            for (int q = 0; q < 8; ++q)
+                                frame_speed[q] = dim == 0 ? -omega*point[1][q] : dim == 1 ? omega*point[0][q] : 0.0;
+                            const std::array<double*,2> out = {point_flux,point_flux+face_size};
+                            unitiger_riemann::hllc_face8(left,right,nf,dim,point,frame_speed,out,speed,counts);
+                            for (int p = 0; p < 2; ++p)
+                                finish_face4(left[p],right[p],nf,dim,cell+p,point,4*p,out[p],
+                                    speed.data()+4*p,flux,timestep,&best_face);
+                        } else {
+                            integrate_face4(waiting,lower,nf,dim,cell,x,dx,omega,point_flux,flux,timestep,solve4,&best_face);
+                        }
+                        if (capture) {
+                            for (int p = 0; p < (pair ? 2 : 1); ++p) for (int q = 0; q < 4; ++q) {
+                                const int trace = 2*(4*dim+q);
+                                for (int f = 0; f < nf; ++f) {
+                                    capture->gauss[f][trace].push_back(left[p][4*f+q]);
+                                    capture->gauss[f][trace+1].push_back(right[p][4*f+q]);
+                                }
+                            }
+                        }
+                    }
+                    if (pos < N) {
+                        if (pair && dim == 2) std::copy_n(upper+trace_size,face_size,waiting);
+                        else {
+                            std::copy_n(upper,face_size,waiting);
+                            if (pair) std::copy_n(upper+trace_size,face_size,waiting+face_size);
+                        }
+                    }
+                }
+            }
+        };
+        const int normal = ghost_i ? 0 : ghost_j ? 1 : -1;
+        if (normal < 0) group(-1,1,2);
+        for (int k = 0; k < N;) {
+            const int remaining = N-k;
+            const int length = remaining >= 8 ? 8 : remaining >= 4 ? 4 : remaining;
+            group(k,length,normal);
+            k += length;
+        }
+        if (normal < 0) group(N,1,2);
+    }
+    return timestep;
+}
+
 } // namespace detail
 
 template<int D, int N, class Physics, class Flux>
 timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
         hydro_computer<D,N,Physics>& computer, const hydro::state_type& u, Flux& f,
         hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts = nullptr,
-        stage_capture<D>* capture = nullptr) {
+        stage_capture<D>* capture = nullptr, int simd_width = 4) {
     if (reconstruction == scheme::legacy) {
         const auto& q = computer.reconstruct(u, x, omega);
         if (capture) capture->traces = &q;
@@ -460,6 +570,8 @@ timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
     if (riemann == unitiger_riemann::solver::legacy)
         return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, legacy);
     if constexpr (D == 3 && std::is_same_v<Physics, physics<3>>) {
+        if (simd_width == 8)
+            return detail::paired_weno_flux<N>(reconstruction,u,f,x,omega,counts,capture);
         auto solve = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
         return detail::weno_flux<D,N,Physics,true>(reconstruction, u, f, x, omega, capture, solve);
     } else {
