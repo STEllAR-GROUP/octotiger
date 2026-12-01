@@ -110,7 +110,8 @@ def run_test(directory, name, droplet_id, repository, sha):
 
     # GitHub credentials and the provisioning token stay on the hosted runner.
     checkout = """set -eu
-sudo cloud-init status --wait
+# Ubuntu cloud-init returns 2 when initialization finished with recoverable warnings.
+sudo cloud-init status --wait --long || test "$?" -eq 2
 git init --quiet octotiger
 cd octotiger
 git fetch --quiet --depth=1 "$1" "$2"

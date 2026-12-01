@@ -28,11 +28,17 @@ cuda=OFF
 cuda_args=()
 if [[ $backend == cuda ]]; then
     cuda=ON
-    export PATH="/usr/local/cuda/bin:$PATH"
+    # HPX 2.0's stdexec headers fail in the CUDA 13.1 host pass with GCC 13.
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y \
+        --no-install-recommends cuda-nvcc-12-8 libcublas-dev-12-8
+    cuda_root=/usr/local/cuda-12.8
+    export CUDACXX="$cuda_root/bin/nvcc"
+    export PATH="$cuda_root/bin:$PATH"
+    export LD_LIBRARY_PATH="$cuda_root/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     nvidia-smi -L
     nvcc --version
     cuda_args=(-DCMAKE_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_STANDARD=20
-               "-DCMAKE_CUDA_HOST_COMPILER=$CXX")
+               "-DCMAKE_CUDA_HOST_COMPILER=$CXX" "-DCUDAToolkit_ROOT=$cuda_root")
 fi
 
 # Use Ubuntu's matching cmake/ctest on both runners, including when Actions
