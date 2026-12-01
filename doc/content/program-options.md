@@ -23,8 +23,10 @@ at a given `--theta`. With `--correct_am_grav=true`, the correction contracts th
 highest-degree mutual moment with one higher derivative of the potential.
 At degree five this includes the quadrupole–octupole terms and requires
 sixth derivatives to conserve angular momentum.
-The [degree comparison on MrCharlie](../../test_problems/sphere/benchmarks/gravity_expansion_degree_mrcharlie.json)
-includes direct-sum and analytic-sphere errors at θ = 0.5 and 0.34.
+The [gravity expansion benchmark](gravity-expansion/index.html) compares both
+degree-three layouts and compact degrees four and five against direct
+summation and analytic uniform-sphere and polytrope forces. It also includes
+CPU and native CUDA solve timings at θ = 0.50 and 0.34.
 
 Set `--gravity_stf=true` to store and exchange five quadrupole and seven
 octupole components per source cell. The default, `--gravity_stf=false`,

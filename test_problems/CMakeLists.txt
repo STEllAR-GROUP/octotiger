@@ -25,6 +25,15 @@ add_executable(fmm_stf_kernel_test fmm_stf_kernel_test.cpp)
 target_link_libraries(fmm_stf_kernel_test PRIVATE octolib)
 add_test(NAME fmm.stf_kernel COMMAND fmm_stf_kernel_test)
 
+# Offline all-pairs reference for the n=1.5 STAR comparison.
+add_executable(polytrope_gravity_comparison EXCLUDE_FROM_ALL star/compare_gravity.cpp)
+target_compile_features(polytrope_gravity_comparison PRIVATE cxx_std_17)
+target_link_libraries(polytrope_gravity_comparison PRIVATE Silo::silo)
+find_package(OpenMP QUIET COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(polytrope_gravity_comparison PRIVATE OpenMP::OpenMP_CXX)
+endif()
+
 add_executable(gravity_stf_test gravity_stf_test.cpp)
 target_link_libraries(gravity_stf_test PRIVATE Silo::silo)
 add_test(NAME fmm.stf_force_and_torque COMMAND ${CMAKE_COMMAND}
