@@ -1,7 +1,13 @@
 {
   "host": "MrCharlie, Intel Xeon Gold 5118, NVIDIA Quadro P400 (sm_61, 2048 MiB), one HPX locality unless noted.",
-  "baseline": "5+7 / Cartesian implementation before the AMR pair-selection change",
-  "scope": "All pairs of numbers are [before, after]. All errors are fractions. Raw is the default Cartesian source layout, STF is direct 5+7. On/off indicates the gravity angular-momentum correction.",
+  "baseline": "6e40928059cd78219a1a372d9b09c8e32b1c52df, Cartesian and STF source moments before the AMR pair-selection change.",
+  "library_sha256": {
+    "kokkos_before": "8317131a9d63dc200ce91f37f671a4f7a9844454cfd9bb4e2ae8ea935eef489f",
+    "kokkos_final": "2f4d1b48fae39314a12e459987b9f3919c932de4af87bcfc732cb1d07f082fc2",
+    "native_cuda_before": "09316952ed63785a1939639d12c043d88821c1c5550acb73eb7a60f84030885e",
+    "native_cuda_final": "c03bf0a6aaa85385cb90968fdeb84e0d8a0df90290518ac9aac452c820a0f0b2"
+  },
+  "scope": "In the error tables, pairs of numbers are [before, after]. All errors are fractions. Raw is the default Cartesian source layout, STF is direct 5+7. On/off indicates the gravity angular-momentum correction. Each simulation evaluates static gravity with hydrodynamics disabled. Net torque measures the instantaneous gravitational contribution to angular momentum.",
   "solver_arguments": {
     "common": [
       "--problem=solid_sphere",
@@ -41,11 +47,7 @@
   },
   "fixtures": {
     "standard": {
-      "center": [
-        0.197,
-        -0.123,
-        0.261
-      ],
+      "center": [0.197, -0.123, 0.261],
       "radius": 0.3333333333333333,
       "density_floor": 1e-12,
       "mesh": "32 coarse blocks (dx=1/16), 256 fine blocks (dx=1/32), 512 cells per block",
@@ -73,11 +75,7 @@
       }
     },
     "cross": {
-      "center": [
-        0.543,
-        0.517,
-        0.213
-      ],
+      "center": [0.543, 0.517, 0.213],
       "radius": 0.3333333333333333,
       "density_floor": 1e-12,
       "mesh": "32 coarse blocks (dx=1/16), 256 fine blocks (dx=1/32), 512 cells per block",
@@ -105,11 +103,7 @@
       }
     },
     "probe": {
-      "center": [
-        0.476,
-        0.65,
-        0.159
-      ],
+      "center": [0.476, 0.65, 0.159],
       "radius": 0.018,
       "density_floor": 1e-24,
       "mesh": "32 coarse blocks (dx=1/16), 256 fine blocks (dx=1/32), 512 cells per block",
@@ -135,12 +129,14 @@
           "mass": 0.78575845384995
         }
       },
-      "probe_position": [
-        0.53125,
-        0.65625,
-        0.15625
-      ],
+      "probe_position": [0.53125, 0.65625, 0.15625],
       "note": "A compact source with eight unequally populated fine cells beside an otherwise nearly massless coarse target. The Cartesian and STF before fields for this Kokkos table came from CPU VC on the same verified mesh/density cache; the dedicated on-card comparison below uses CUDA for both before and after."
+    },
+    "uniform": {
+      "center": [0.197, -0.123, 0.261],
+      "radius": 0.3333333333333333,
+      "density_floor": 1e-12,
+      "mesh": "64 level-2 blocks (dx=1/16), 512 cells per block"
     }
   },
   "default_theta_kokkos": {
@@ -148,496 +144,184 @@
       "raw-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0054049219776004,
-              0.0054049219776004
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018419837411698,
-              0.018419824026817
-            ],
-            "acceleration_relative_peak": [
-              0.078754853796265,
-              0.078754853796263
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015194699880293,
-              0.0015194700133827
-            ]
+            "acceleration_relative_l2_mass": [0.0054049219776004, 0.0054049219776004],
+            "acceleration_relative_l2_volume": [0.018419837411698, 0.018419824026817],
+            "acceleration_relative_peak": [0.078754853796265, 0.078754853796263],
+            "specific_potential_relative_l2_volume": [0.0015194699880293, 0.0015194700133827]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0074876758656813,
-              0.0074867895460016
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0074876758656813,
-              0.0074867895460016
-            ],
-            "acceleration_relative_peak": [
-              0.013988521262764,
-              0.013988521262764
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00023355575106606,
-              0.00023355834339635
-            ]
+            "acceleration_relative_l2_mass": [0.0074876758656813, 0.0074867895460016],
+            "acceleration_relative_l2_volume": [0.0074876758656813, 0.0074867895460016],
+            "acceleration_relative_peak": [0.013988521262764, 0.013988521262764],
+            "specific_potential_relative_l2_volume": [0.00023355575106606, 0.00023355834339635]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.042490975286966,
-              0.042490975286965
-            ],
-            "acceleration_relative_l2_volume": [
-              0.042490975286966,
-              0.042490975286965
-            ],
-            "acceleration_relative_peak": [
-              0.099361976366643,
-              0.099361976366641
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0037104121792547,
-              0.0037104121792547
-            ]
+            "acceleration_relative_l2_mass": [0.042490975286966, 0.042490975286965],
+            "acceleration_relative_l2_volume": [0.042490975286966, 0.042490975286965],
+            "acceleration_relative_peak": [0.099361976366643, 0.099361976366641],
+            "specific_potential_relative_l2_volume": [0.0037104121792547, 0.0037104121792547]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.027425905471716,
-              0.027425759787808
-            ],
-            "acceleration_relative_l2_volume": [
-              0.027425905471716,
-              0.027425759787808
-            ],
-            "acceleration_relative_peak": [
-              0.099361976366643,
-              0.099361976366641
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0022431968416355,
-              0.0022431970135727
-            ]
+            "acceleration_relative_l2_mass": [0.027425905471716, 0.027425759787808],
+            "acceleration_relative_l2_volume": [0.027425905471716, 0.027425759787808],
+            "acceleration_relative_peak": [0.099361976366643, 0.099361976366641],
+            "specific_potential_relative_l2_volume": [0.0022431968416355, 0.0022431970135727]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0054049219775975,
-              0.0054049219775975
-            ],
-            "acceleration_relative_l2_volume": [
-              0.01766739982872,
-              0.01766739982872
-            ],
-            "acceleration_relative_peak": [
-              0.072708410735437,
-              0.072708410735437
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014165493775555,
-              0.0014165493775555
-            ]
+            "acceleration_relative_l2_mass": [0.0054049219775975, 0.0054049219775975],
+            "acceleration_relative_l2_volume": [0.01766739982872, 0.01766739982872],
+            "acceleration_relative_peak": [0.072708410735437, 0.072708410735437],
+            "specific_potential_relative_l2_volume": [0.0014165493775555, 0.0014165493775555]
           }
         },
-        "normalized_net_force": [
-          1.5439293921115e-16,
-          1.5440059722757e-16
-        ],
-        "normalized_net_torque": [
-          1.3644432094908e-16,
-          1.3634695094058e-16
-        ],
+        "normalized_net_force": [1.5439293921115e-16, 1.5440059722757e-16],
+        "normalized_net_torque": [1.3644432094908e-16, 1.3634695094058e-16],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.021222115042056,
-              0.021222103510853
-            ],
-            "mass": [
-              0.016736065581185,
-              0.016736065581185
-            ]
+            "volume": [0.021222115042056, 0.021222103510853],
+            "mass": [0.016736065581185, 0.016736065581185]
           },
           "interface": {
-            "volume": [
-              0.027425785456894,
-              0.02742563991147
-            ],
-            "mass": [
-              0.027425785456894,
-              0.02742563991147
-            ]
+            "volume": [0.027425785456894, 0.02742563991147],
+            "mass": [0.027425785456894, 0.02742563991147]
           }
         }
       },
       "stf-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.00525012003044,
-              0.00525012003044
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018519193229497,
-              0.018519210009582
-            ],
-            "acceleration_relative_peak": [
-              0.078707542837024,
-              0.078707542837023
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.001519469988029,
-              0.0015194700133824
-            ]
+            "acceleration_relative_l2_mass": [0.00525012003044, 0.00525012003044],
+            "acceleration_relative_l2_volume": [0.018519193229497, 0.018519210009582],
+            "acceleration_relative_peak": [0.078707542837024, 0.078707542837023],
+            "specific_potential_relative_l2_volume": [0.001519469988029, 0.0015194700133824]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0074719351020131,
-              0.0074730544429788
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0074719351020131,
-              0.0074730544429788
-            ],
-            "acceleration_relative_peak": [
-              0.013916033053419,
-              0.013916033053419
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00023355575106641,
-              0.00023355834339671
-            ]
+            "acceleration_relative_l2_mass": [0.0074719351020131, 0.0074730544429788],
+            "acceleration_relative_l2_volume": [0.0074719351020131, 0.0074730544429788],
+            "acceleration_relative_peak": [0.013916033053419, 0.013916033053419],
+            "specific_potential_relative_l2_volume": [0.00023355575106641, 0.00023355834339671]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.042569362664804,
-              0.042569362664804
-            ],
-            "acceleration_relative_l2_volume": [
-              0.042569362664804,
-              0.042569362664804
-            ],
-            "acceleration_relative_peak": [
-              0.099302285945198,
-              0.099302285945196
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0037104121792542,
-              0.0037104121792542
-            ]
+            "acceleration_relative_l2_mass": [0.042569362664804, 0.042569362664804],
+            "acceleration_relative_l2_volume": [0.042569362664804, 0.042569362664804],
+            "acceleration_relative_peak": [0.099302285945198, 0.099302285945196],
+            "specific_potential_relative_l2_volume": [0.0037104121792542, 0.0037104121792542]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.027471651885522,
-              0.027471835201986
-            ],
-            "acceleration_relative_l2_volume": [
-              0.027471651885522,
-              0.027471835201986
-            ],
-            "acceleration_relative_peak": [
-              0.099302285945198,
-              0.099302285945196
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0022431968416352,
-              0.0022431970135725
-            ]
+            "acceleration_relative_l2_mass": [0.027471651885522, 0.027471835201986],
+            "acceleration_relative_l2_volume": [0.027471651885522, 0.027471835201986],
+            "acceleration_relative_peak": [0.099302285945198, 0.099302285945196],
+            "specific_potential_relative_l2_volume": [0.0022431968416352, 0.0022431970135725]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0052501200304369,
-              0.0052501200304369
-            ],
-            "acceleration_relative_l2_volume": [
-              0.017773106876795,
-              0.017773106876795
-            ],
-            "acceleration_relative_peak": [
-              0.072631356038941,
-              0.072631356038941
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014165493775553,
-              0.0014165493775553
-            ]
+            "acceleration_relative_l2_mass": [0.0052501200304369, 0.0052501200304369],
+            "acceleration_relative_l2_volume": [0.017773106876795, 0.017773106876795],
+            "acceleration_relative_peak": [0.072631356038941, 0.072631356038941],
+            "specific_potential_relative_l2_volume": [0.0014165493775553, 0.0014165493775553]
           }
         },
-        "normalized_net_force": [
-          1.1508048605617e-16,
-          1.1640185974509e-16
-        ],
-        "normalized_net_torque": [
-          1.4486947222232e-16,
-          1.4638927202333e-16
-        ],
+        "normalized_net_force": [1.1508048605617e-16, 1.1640185974509e-16],
+        "normalized_net_torque": [1.4486947222232e-16, 1.4638927202333e-16],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.021562494571424,
-              0.02156250887587
-            ],
-            "mass": [
-              0.017379677281103,
-              0.017379677281103
-            ]
+            "volume": [0.021562494571424, 0.02156250887587],
+            "mass": [0.017379677281103, 0.017379677281103]
           },
           "interface": {
-            "volume": [
-              0.027471490206455,
-              0.027471673345013
-            ],
-            "mass": [
-              0.027471490206455,
-              0.027471673345013
-            ]
+            "volume": [0.027471490206455, 0.027471673345013],
+            "mass": [0.027471490206455, 0.027471673345013]
           }
         }
       },
       "raw-off": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0051342606330097,
-              0.0051342606330097
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018632190134835,
-              0.018632197605516
-            ],
-            "acceleration_relative_peak": [
-              0.078960821018754,
-              0.078960821018753
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015194699880293,
-              0.0015194700133827
-            ]
+            "acceleration_relative_l2_mass": [0.0051342606330097, 0.0051342606330097],
+            "acceleration_relative_l2_volume": [0.018632190134835, 0.018632197605516],
+            "acceleration_relative_peak": [0.078960821018754, 0.078960821018753],
+            "specific_potential_relative_l2_volume": [0.0015194699880293, 0.0015194700133827]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0074721320844486,
-              0.0074726334756328
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0074721320844486,
-              0.0074726334756328
-            ],
-            "acceleration_relative_peak": [
-              0.014008257616943,
-              0.014008257616944
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00023355575106606,
-              0.00023355834339635
-            ]
+            "acceleration_relative_l2_mass": [0.0074721320844486, 0.0074726334756328],
+            "acceleration_relative_l2_volume": [0.0074721320844486, 0.0074726334756328],
+            "acceleration_relative_peak": [0.014008257616943, 0.014008257616944],
+            "specific_potential_relative_l2_volume": [0.00023355575106606, 0.00023355834339635]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0428740577221,
-              0.042874057722099
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0428740577221,
-              0.042874057722099
-            ],
-            "acceleration_relative_peak": [
-              0.099621837306087,
-              0.099621837306086
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0037104121792547,
-              0.0037104121792547
-            ]
+            "acceleration_relative_l2_mass": [0.0428740577221, 0.042874057722099],
+            "acceleration_relative_l2_volume": [0.0428740577221, 0.042874057722099],
+            "acceleration_relative_peak": [0.099621837306087, 0.099621837306086],
+            "specific_potential_relative_l2_volume": [0.0037104121792547, 0.0037104121792547]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.027659587054187,
-              0.027659668608916
-            ],
-            "acceleration_relative_l2_volume": [
-              0.027659587054187,
-              0.027659668608916
-            ],
-            "acceleration_relative_peak": [
-              0.099621837306087,
-              0.099621837306086
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0022431968416355,
-              0.0022431970135727
-            ]
+            "acceleration_relative_l2_mass": [0.027659587054187, 0.027659668608916],
+            "acceleration_relative_l2_volume": [0.027659587054187, 0.027659668608916],
+            "acceleration_relative_peak": [0.099621837306087, 0.099621837306086],
+            "specific_potential_relative_l2_volume": [0.0022431968416355, 0.0022431970135727]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0051342606330065,
-              0.0051342606330065
-            ],
-            "acceleration_relative_l2_volume": [
-              0.017879485654456,
-              0.017879485654456
-            ],
-            "acceleration_relative_peak": [
-              0.072971719766901,
-              0.072971719766901
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014165493775555,
-              0.0014165493775555
-            ]
+            "acceleration_relative_l2_mass": [0.0051342606330065, 0.0051342606330065],
+            "acceleration_relative_l2_volume": [0.017879485654456, 0.017879485654456],
+            "acceleration_relative_peak": [0.072971719766901, 0.072971719766901],
+            "specific_potential_relative_l2_volume": [0.0014165493775555, 0.0014165493775555]
           }
         },
-        "normalized_net_force": [
-          1.5440187549552e-16,
-          1.5443596874039e-16
-        ],
-        "normalized_net_torque": [
-          9.3206526930817e-07,
-          9.3206526930811e-07
-        ],
+        "normalized_net_force": [1.5440187549552e-16, 1.5443596874039e-16],
+        "normalized_net_torque": [9.3206526930817e-07, 9.3206526930811e-07],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.021674204492018,
-              0.02167421086791
-            ],
-            "mass": [
-              0.017386794965807,
-              0.017386794965807
-            ]
+            "volume": [0.021674204492018, 0.02167421086791],
+            "mass": [0.017386794965807, 0.017386794965807]
           },
           "interface": {
-            "volume": [
-              0.027659385436372,
-              0.027659466931995
-            ],
-            "mass": [
-              0.027659385436372,
-              0.027659466931995
-            ]
+            "volume": [0.027659385436372, 0.027659466931995],
+            "mass": [0.027659385436372, 0.027659466931995]
           }
         }
       },
       "stf-off": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0051342606330096,
-              0.0051342606330096
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018632190134835,
-              0.018632197605516
-            ],
-            "acceleration_relative_peak": [
-              0.078960821018754,
-              0.078960821018753
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.001519469988029,
-              0.0015194700133824
-            ]
+            "acceleration_relative_l2_mass": [0.0051342606330096, 0.0051342606330096],
+            "acceleration_relative_l2_volume": [0.018632190134835, 0.018632197605516],
+            "acceleration_relative_peak": [0.078960821018754, 0.078960821018753],
+            "specific_potential_relative_l2_volume": [0.001519469988029, 0.0015194700133824]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0074721320844486,
-              0.0074726334756329
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0074721320844486,
-              0.0074726334756329
-            ],
-            "acceleration_relative_peak": [
-              0.014008257616943,
-              0.014008257616943
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00023355575106641,
-              0.00023355834339671
-            ]
+            "acceleration_relative_l2_mass": [0.0074721320844486, 0.0074726334756329],
+            "acceleration_relative_l2_volume": [0.0074721320844486, 0.0074726334756329],
+            "acceleration_relative_peak": [0.014008257616943, 0.014008257616943],
+            "specific_potential_relative_l2_volume": [0.00023355575106641, 0.00023355834339671]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0428740577221,
-              0.042874057722099
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0428740577221,
-              0.042874057722099
-            ],
-            "acceleration_relative_peak": [
-              0.099621837306087,
-              0.099621837306086
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0037104121792542,
-              0.0037104121792542
-            ]
+            "acceleration_relative_l2_mass": [0.0428740577221, 0.042874057722099],
+            "acceleration_relative_l2_volume": [0.0428740577221, 0.042874057722099],
+            "acceleration_relative_peak": [0.099621837306087, 0.099621837306086],
+            "specific_potential_relative_l2_volume": [0.0037104121792542, 0.0037104121792542]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.027659587054187,
-              0.027659668608916
-            ],
-            "acceleration_relative_l2_volume": [
-              0.027659587054187,
-              0.027659668608916
-            ],
-            "acceleration_relative_peak": [
-              0.099621837306087,
-              0.099621837306086
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0022431968416352,
-              0.0022431970135725
-            ]
+            "acceleration_relative_l2_mass": [0.027659587054187, 0.027659668608916],
+            "acceleration_relative_l2_volume": [0.027659587054187, 0.027659668608916],
+            "acceleration_relative_peak": [0.099621837306087, 0.099621837306086],
+            "specific_potential_relative_l2_volume": [0.0022431968416352, 0.0022431970135725]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0051342606330065,
-              0.0051342606330065
-            ],
-            "acceleration_relative_l2_volume": [
-              0.017879485654456,
-              0.017879485654456
-            ],
-            "acceleration_relative_peak": [
-              0.072971719766901,
-              0.072971719766901
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014165493775553,
-              0.0014165493775553
-            ]
+            "acceleration_relative_l2_mass": [0.0051342606330065, 0.0051342606330065],
+            "acceleration_relative_l2_volume": [0.017879485654456, 0.017879485654456],
+            "acceleration_relative_peak": [0.072971719766901, 0.072971719766901],
+            "specific_potential_relative_l2_volume": [0.0014165493775553, 0.0014165493775553]
           }
         },
-        "normalized_net_force": [
-          1.1498483186107e-16,
-          1.1652764775036e-16
-        ],
-        "normalized_net_torque": [
-          9.320652691048e-07,
-          9.3206526910199e-07
-        ],
+        "normalized_net_force": [1.1498483186107e-16, 1.1652764775036e-16],
+        "normalized_net_torque": [9.320652691048e-07, 9.3206526910199e-07],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.021674204492018,
-              0.02167421086791
-            ],
-            "mass": [
-              0.017386794965807,
-              0.017386794965807
-            ]
+            "volume": [0.021674204492018, 0.02167421086791],
+            "mass": [0.017386794965807, 0.017386794965807]
           },
           "interface": {
-            "volume": [
-              0.027659385436372,
-              0.027659466931995
-            ],
-            "mass": [
-              0.027659385436372,
-              0.027659466931995
-            ]
+            "volume": [0.027659385436372, 0.027659466931995],
+            "mass": [0.027659385436372, 0.027659466931995]
           }
         }
       }
@@ -646,496 +330,184 @@
       "raw-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0054503167789082,
-              0.0044092711473786
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018245957029639,
-              0.018157275394969
-            ],
-            "acceleration_relative_peak": [
-              0.082498178913571,
-              0.082498178913571
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014467859129325,
-              0.0014465873407194
-            ]
+            "acceleration_relative_l2_mass": [0.0054503167789082, 0.0044092711473786],
+            "acceleration_relative_l2_volume": [0.018245957029639, 0.018157275394969],
+            "acceleration_relative_peak": [0.082498178913571, 0.082498178913571],
+            "specific_potential_relative_l2_volume": [0.0014467859129325, 0.0014465873407194]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.005944361076434,
-              0.0049342209211553
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010318935800928,
-              0.010118082799056
-            ],
-            "acceleration_relative_peak": [
-              0.023879153501813,
-              0.023879153501813
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00058924989791813,
-              0.00058711459677293
-            ]
+            "acceleration_relative_l2_mass": [0.005944361076434, 0.0049342209211553],
+            "acceleration_relative_l2_volume": [0.010318935800928, 0.010118082799056],
+            "acceleration_relative_peak": [0.023879153501813, 0.023879153501813],
+            "specific_potential_relative_l2_volume": [0.00058924989791813, 0.00058711459677293]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.012497568676939,
-              0.0067988821205349
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021246783056865,
-              0.020204716800465
-            ],
-            "acceleration_relative_peak": [
-              0.078474448717227,
-              0.078474448717226
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0016273573790299,
-              0.0016259730693279
-            ]
+            "acceleration_relative_l2_mass": [0.012497568676939, 0.0067988821205349],
+            "acceleration_relative_l2_volume": [0.021246783056865, 0.020204716800465],
+            "acceleration_relative_peak": [0.078474448717227, 0.078474448717226],
+            "specific_potential_relative_l2_volume": [0.0016273573790299, 0.0016259730693279]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.009053620352456,
-              0.0057261222872111
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015191012693658,
-              0.014580036761833
-            ],
-            "acceleration_relative_peak": [
-              0.078474448717227,
-              0.078474448717226
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0010787371913169,
-              0.0010772443269944
-            ]
+            "acceleration_relative_l2_mass": [0.009053620352456, 0.0057261222872111],
+            "acceleration_relative_l2_volume": [0.015191012693658, 0.014580036761833],
+            "acceleration_relative_peak": [0.078474448717227, 0.078474448717226],
+            "specific_potential_relative_l2_volume": [0.0010787371913169, 0.0010772443269944]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.004150146992455,
-              0.0040316166234531
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018739061169723,
-              0.018724189216061
-            ],
-            "acceleration_relative_peak": [
-              0.082498178913571,
-              0.082498178913571
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015025162771655,
-              0.0015024806702311
-            ]
+            "acceleration_relative_l2_mass": [0.004150146992455, 0.0040316166234531],
+            "acceleration_relative_l2_volume": [0.018739061169723, 0.018724189216061],
+            "acceleration_relative_peak": [0.082498178913571, 0.082498178913571],
+            "specific_potential_relative_l2_volume": [0.0015025162771655, 0.0015024806702311]
           }
         },
-        "normalized_net_force": [
-          7.1171626208503e-17,
-          6.3192298714336e-17
-        ],
-        "normalized_net_torque": [
-          1.2402942431503e-17,
-          1.7092996555242e-17
-        ],
+        "normalized_net_force": [7.1171626208503e-17, 6.3192298714336e-17],
+        "normalized_net_torque": [1.2402942431503e-17, 1.7092996555242e-17],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.027463267524879,
-              0.027469858983436
-            ],
-            "mass": [
-              0.029565049418971,
-              0.029588589364965
-            ]
+            "volume": [0.027463267524879, 0.027469858983436],
+            "mass": [0.029565049418971, 0.029588589364965]
           },
           "interface": {
-            "volume": [
-              0.031661691240399,
-              0.031819253890549
-            ],
-            "mass": [
-              0.036447033680706,
-              0.036760892332992
-            ]
+            "volume": [0.031661691240399, 0.031819253890549],
+            "mass": [0.036447033680706, 0.036760892332992]
           }
         }
       },
       "stf-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0051011328774857,
-              0.004030027680253
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018341418266972,
-              0.018259430374465
-            ],
-            "acceleration_relative_peak": [
-              0.08301104442673,
-              0.08301104442673
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014467859129324,
-              0.0014465873407193
-            ]
+            "acceleration_relative_l2_mass": [0.0051011328774857, 0.004030027680253],
+            "acceleration_relative_l2_volume": [0.018341418266972, 0.018259430374465],
+            "acceleration_relative_peak": [0.08301104442673, 0.08301104442673],
+            "specific_potential_relative_l2_volume": [0.0014467859129324, 0.0014465873407193]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0055887700037062,
-              0.0044611367116088
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010227993690368,
-              0.010050832605804
-            ],
-            "acceleration_relative_peak": [
-              0.023543235539135,
-              0.023543235539135
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00058924989791803,
-              0.00058711459677284
-            ]
+            "acceleration_relative_l2_mass": [0.0055887700037062, 0.0044611367116088],
+            "acceleration_relative_l2_volume": [0.010227993690368, 0.010050832605804],
+            "acceleration_relative_peak": [0.023543235539135, 0.023543235539135],
+            "specific_potential_relative_l2_volume": [0.00058924989791803, 0.00058711459677284]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.012015162131277,
-              0.0065218514816365
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021246481849669,
-              0.020316798189721
-            ],
-            "acceleration_relative_peak": [
-              0.079155763559715,
-              0.079155763559714
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0016273573790297,
-              0.0016259730693277
-            ]
+            "acceleration_relative_l2_mass": [0.012015162131277, 0.0065218514816365],
+            "acceleration_relative_l2_volume": [0.021246481849669, 0.020316798189721],
+            "acceleration_relative_peak": [0.079155763559715, 0.079155763559714],
+            "specific_potential_relative_l2_volume": [0.0016273573790297, 0.0016259730693277]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0086537028746523,
-              0.0053511521428131
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015151466523767,
-              0.014606376290636
-            ],
-            "acceleration_relative_peak": [
-              0.079155763559715,
-              0.079155763559714
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0010787371913168,
-              0.0010772443269943
-            ]
+            "acceleration_relative_l2_mass": [0.0086537028746523, 0.0053511521428131],
+            "acceleration_relative_l2_volume": [0.015151466523767, 0.014606376290636],
+            "acceleration_relative_peak": [0.079155763559715, 0.079155763559714],
+            "specific_potential_relative_l2_volume": [0.0010787371913168, 0.0010772443269943]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0037882287979298,
-              0.003644313492036
-            ],
-            "acceleration_relative_l2_volume": [
-              0.01885425429182,
-              0.018837259607901
-            ],
-            "acceleration_relative_peak": [
-              0.08301104442673,
-              0.08301104442673
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015025162771654,
-              0.0015024806702309
-            ]
+            "acceleration_relative_l2_mass": [0.0037882287979298, 0.003644313492036],
+            "acceleration_relative_l2_volume": [0.01885425429182, 0.018837259607901],
+            "acceleration_relative_peak": [0.08301104442673, 0.08301104442673],
+            "specific_potential_relative_l2_volume": [0.0015025162771654, 0.0015024806702309]
           }
         },
-        "normalized_net_force": [
-          5.8213496536147e-17,
-          5.0744659790836e-17
-        ],
-        "normalized_net_torque": [
-          3.0449788477818e-17,
-          3.7094687459301e-17
-        ],
+        "normalized_net_force": [5.8213496536147e-17, 5.0744659790836e-17],
+        "normalized_net_torque": [3.0449788477818e-17, 3.7094687459301e-17],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.028043974281851,
-              0.028044419366435
-            ],
-            "mass": [
-              0.030445963760337,
-              0.030445398933351
-            ]
+            "volume": [0.028043974281851, 0.028044419366435],
+            "mass": [0.030445963760337, 0.030445398933351]
           },
           "interface": {
-            "volume": [
-              0.032270526175662,
-              0.032433758886434
-            ],
-            "mass": [
-              0.037263330589429,
-              0.037527233679026
-            ]
+            "volume": [0.032270526175662, 0.032433758886434],
+            "mass": [0.037263330589429, 0.037527233679026]
           }
         }
       },
       "raw-off": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0050170261839304,
-              0.0039191772672979
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018431678576669,
-              0.018350833590494
-            ],
-            "acceleration_relative_peak": [
-              0.083739749097041,
-              0.083739749097041
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014467859129325,
-              0.0014465873407194
-            ]
+            "acceleration_relative_l2_mass": [0.0050170261839304, 0.0039191772672979],
+            "acceleration_relative_l2_volume": [0.018431678576669, 0.018350833590494],
+            "acceleration_relative_peak": [0.083739749097041, 0.083739749097041],
+            "specific_potential_relative_l2_volume": [0.0014467859129325, 0.0014465873407194]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0055010098033675,
-              0.004216610927566
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010260152704826,
-              0.010084755392659
-            ],
-            "acceleration_relative_peak": [
-              0.023737316596647,
-              0.023737316596647
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00058924989791813,
-              0.00058711459677293
-            ]
+            "acceleration_relative_l2_mass": [0.0055010098033675, 0.004216610927566],
+            "acceleration_relative_l2_volume": [0.010260152704826, 0.010084755392659],
+            "acceleration_relative_peak": [0.023737316596647, 0.023737316596647],
+            "specific_potential_relative_l2_volume": [0.00058924989791813, 0.00058711459677293]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.011784351636991,
-              0.0062991194444503
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021288057511175,
-              0.020384497435278
-            ],
-            "acceleration_relative_peak": [
-              0.079854777403313,
-              0.079854777403313
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0016273573790299,
-              0.0016259730693279
-            ]
+            "acceleration_relative_l2_mass": [0.011784351636991, 0.0062991194444503],
+            "acceleration_relative_l2_volume": [0.021288057511175, 0.020384497435278],
+            "acceleration_relative_peak": [0.079854777403313, 0.079854777403313],
+            "specific_potential_relative_l2_volume": [0.0016273573790299, 0.0016259730693279]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0084952498933712,
-              0.0051215025006867
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015186361841624,
-              0.014655237360327
-            ],
-            "acceleration_relative_peak": [
-              0.079854777403313,
-              0.079854777403313
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0010787371913169,
-              0.0010772443269944
-            ]
+            "acceleration_relative_l2_mass": [0.0084952498933712, 0.0051215025006867],
+            "acceleration_relative_l2_volume": [0.015186361841624, 0.014655237360327],
+            "acceleration_relative_peak": [0.079854777403313, 0.079854777403313],
+            "specific_potential_relative_l2_volume": [0.0010787371913169, 0.0010772443269944]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0037343563708218,
-              0.00357264715522
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018952721309536,
-              0.018934910188346
-            ],
-            "acceleration_relative_peak": [
-              0.083739749097041,
-              0.083739749097041
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015025162771655,
-              0.0015024806702311
-            ]
+            "acceleration_relative_l2_mass": [0.0037343563708218, 0.00357264715522],
+            "acceleration_relative_l2_volume": [0.018952721309536, 0.018934910188346],
+            "acceleration_relative_peak": [0.083739749097041, 0.083739749097041],
+            "specific_potential_relative_l2_volume": [0.0015025162771655, 0.0015024806702311]
           }
         },
-        "normalized_net_force": [
-          7.3105897790897e-17,
-          6.4954763771563e-17
-        ],
-        "normalized_net_torque": [
-          2.9693295076235e-06,
-          2.9061035915441e-06
-        ],
+        "normalized_net_force": [7.3105897790897e-17, 6.4954763771563e-17],
+        "normalized_net_torque": [2.9693295076235e-06, 2.9061035915441e-06],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.028125441560272,
-              0.028130323214216
-            ],
-            "mass": [
-              0.030493854773017,
-              0.030489245506182
-            ]
+            "volume": [0.028125441560272, 0.028130323214216],
+            "mass": [0.030493854773017, 0.030489245506182]
           },
           "interface": {
-            "volume": [
-              0.03234129748583,
-              0.032517883545327
-            ],
-            "mass": [
-              0.03738010655915,
-              0.037614805878288
-            ]
+            "volume": [0.03234129748583, 0.032517883545327],
+            "mass": [0.03738010655915, 0.037614805878288]
           }
         }
       },
       "stf-off": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0050170261839303,
-              0.0039191772672979
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018431678576669,
-              0.018350833590494
-            ],
-            "acceleration_relative_peak": [
-              0.083739749097042,
-              0.083739749097042
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0014467859129324,
-              0.0014465873407193
-            ]
+            "acceleration_relative_l2_mass": [0.0050170261839303, 0.0039191772672979],
+            "acceleration_relative_l2_volume": [0.018431678576669, 0.018350833590494],
+            "acceleration_relative_peak": [0.083739749097042, 0.083739749097042],
+            "specific_potential_relative_l2_volume": [0.0014467859129324, 0.0014465873407193]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0055010098033675,
-              0.004216610927566
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010260152704826,
-              0.010084755392659
-            ],
-            "acceleration_relative_peak": [
-              0.023737316596647,
-              0.023737316596647
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00058924989791803,
-              0.00058711459677284
-            ]
+            "acceleration_relative_l2_mass": [0.0055010098033675, 0.004216610927566],
+            "acceleration_relative_l2_volume": [0.010260152704826, 0.010084755392659],
+            "acceleration_relative_peak": [0.023737316596647, 0.023737316596647],
+            "specific_potential_relative_l2_volume": [0.00058924989791803, 0.00058711459677284]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.011784351636991,
-              0.0062991194444503
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021288057511175,
-              0.020384497435278
-            ],
-            "acceleration_relative_peak": [
-              0.079854777403313,
-              0.079854777403313
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0016273573790297,
-              0.0016259730693277
-            ]
+            "acceleration_relative_l2_mass": [0.011784351636991, 0.0062991194444503],
+            "acceleration_relative_l2_volume": [0.021288057511175, 0.020384497435278],
+            "acceleration_relative_peak": [0.079854777403313, 0.079854777403313],
+            "specific_potential_relative_l2_volume": [0.0016273573790297, 0.0016259730693277]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0084952498933711,
-              0.0051215025006867
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015186361841624,
-              0.014655237360327
-            ],
-            "acceleration_relative_peak": [
-              0.079854777403313,
-              0.079854777403313
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0010787371913168,
-              0.0010772443269943
-            ]
+            "acceleration_relative_l2_mass": [0.0084952498933711, 0.0051215025006867],
+            "acceleration_relative_l2_volume": [0.015186361841624, 0.014655237360327],
+            "acceleration_relative_peak": [0.079854777403313, 0.079854777403313],
+            "specific_potential_relative_l2_volume": [0.0010787371913168, 0.0010772443269943]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0037343563708218,
-              0.00357264715522
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018952721309536,
-              0.018934910188346
-            ],
-            "acceleration_relative_peak": [
-              0.083739749097042,
-              0.083739749097042
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0015025162771654,
-              0.0015024806702309
-            ]
+            "acceleration_relative_l2_mass": [0.0037343563708218, 0.00357264715522],
+            "acceleration_relative_l2_volume": [0.018952721309536, 0.018934910188346],
+            "acceleration_relative_peak": [0.083739749097042, 0.083739749097042],
+            "specific_potential_relative_l2_volume": [0.0015025162771654, 0.0015024806702309]
           }
         },
-        "normalized_net_force": [
-          6.0112775707108e-17,
-          5.2198431464472e-17
-        ],
-        "normalized_net_torque": [
-          2.969329507638e-06,
-          2.9061035915615e-06
-        ],
+        "normalized_net_force": [6.0112775707108e-17, 5.2198431464472e-17],
+        "normalized_net_torque": [2.969329507638e-06, 2.9061035915615e-06],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.028125441560272,
-              0.028130323214216
-            ],
-            "mass": [
-              0.030493854773017,
-              0.030489245506182
-            ]
+            "volume": [0.028125441560272, 0.028130323214216],
+            "mass": [0.030493854773017, 0.030489245506182]
           },
           "interface": {
-            "volume": [
-              0.03234129748583,
-              0.032517883545327
-            ],
-            "mass": [
-              0.03738010655915,
-              0.037614805878288
-            ]
+            "volume": [0.03234129748583, 0.032517883545327],
+            "mass": [0.03738010655915, 0.037614805878288]
           }
         }
       }
@@ -1144,266 +516,98 @@
       "raw-on": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.33741225810118,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.33741225810118,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_peak": [
-              0.33741225810118,
-              3.3821305182914e-16
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0025628164425064,
-              1.7821365244514e-16
-            ]
+            "acceleration_relative_l2_mass": [0.33741225810118, 3.3821305182914e-16],
+            "acceleration_relative_l2_volume": [0.33741225810118, 3.3821305182914e-16],
+            "acceleration_relative_peak": [0.33741225810118, 3.3821305182914e-16],
+            "specific_potential_relative_l2_volume": [0.0025628164425064, 1.7821365244514e-16]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              3.4977443456554e-15,
-              4.6337638405127e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.087732938684539,
-              0.010521730223792
-            ],
-            "acceleration_relative_peak": [
-              0.18079234489872,
-              0.0080999556386816
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00086160942703409,
-              0.00083207497273392
-            ]
+            "acceleration_relative_l2_mass": [3.4977443456554e-15, 4.6337638405127e-16],
+            "acceleration_relative_l2_volume": [0.087732938684539, 0.010521730223792],
+            "acceleration_relative_peak": [0.18079234489872, 0.0080999556386816],
+            "specific_potential_relative_l2_volume": [0.00086160942703409, 0.00083207497273392]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              4.0527443549865e-15,
-              3.3437597468222e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.12368616374667,
-              0.0078504801797089
-            ],
-            "acceleration_relative_peak": [
-              0.18079234489872,
-              0.0076480072685998
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0011358507168941,
-              0.0010147434863491
-            ]
+            "acceleration_relative_l2_mass": [4.0527443549865e-15, 3.3437597468222e-16],
+            "acceleration_relative_l2_volume": [0.12368616374667, 0.0078504801797089],
+            "acceleration_relative_peak": [0.18079234489872, 0.0076480072685998],
+            "specific_potential_relative_l2_volume": [0.0011358507168941, 0.0010147434863491]
           }
         },
-        "normalized_net_force": [
-          3.9642863957105e-17,
-          4.8302132904173e-17
-        ],
-        "normalized_net_torque": [
-          4.641038013507e-17,
-          3.0707678786616e-17
-        ]
+        "normalized_net_force": [3.9642863957105e-17, 4.8302132904173e-17],
+        "normalized_net_torque": [4.641038013507e-17, 3.0707678786616e-17]
       },
       "stf-on": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.16900554359578,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.16900554359578,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_peak": [
-              0.16900554359578,
-              3.3821305182914e-16
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0025628164425062,
-              1.7821365244514e-16
-            ]
+            "acceleration_relative_l2_mass": [0.16900554359578, 3.3821305182914e-16],
+            "acceleration_relative_l2_volume": [0.16900554359578, 3.3821305182914e-16],
+            "acceleration_relative_peak": [0.16900554359578, 3.3821305182914e-16],
+            "specific_potential_relative_l2_volume": [0.0025628164425062, 1.7821365244514e-16]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              1.7712895615968e-15,
-              4.3415740778793e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.044344382020352,
-              0.0097049436626485
-            ],
-            "acceleration_relative_peak": [
-              0.090556604847478,
-              0.006099224129759
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00086160942703409,
-              0.00083207497273392
-            ]
+            "acceleration_relative_l2_mass": [1.7712895615968e-15, 4.3415740778793e-16],
+            "acceleration_relative_l2_volume": [0.044344382020352, 0.0097049436626485],
+            "acceleration_relative_peak": [0.090556604847478, 0.006099224129759],
+            "specific_potential_relative_l2_volume": [0.00086160942703409, 0.00083207497273392]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              2.0248054686239e-15,
-              3.1675346858958e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.061734798379815,
-              0.0071369123826847
-            ],
-            "acceleration_relative_peak": [
-              0.090556604847478,
-              0.0056239568911796
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0011358507168941,
-              0.0010147434863491
-            ]
+            "acceleration_relative_l2_mass": [2.0248054686239e-15, 3.1675346858958e-16],
+            "acceleration_relative_l2_volume": [0.061734798379815, 0.0071369123826847],
+            "acceleration_relative_peak": [0.090556604847478, 0.0056239568911796],
+            "specific_potential_relative_l2_volume": [0.0011358507168941, 0.0010147434863491]
           }
         },
-        "normalized_net_force": [
-          3.9642863957083e-17,
-          4.8302132904169e-17
-        ],
-        "normalized_net_torque": [
-          4.6410380135042e-17,
-          3.0707678786606e-17
-        ]
+        "normalized_net_force": [3.9642863957083e-17, 4.8302132904169e-17],
+        "normalized_net_torque": [4.6410380135042e-17, 3.0707678786606e-17]
       },
       "raw-off": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.09119955706301,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.09119955706301,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_peak": [
-              0.09119955706301,
-              3.3821305182914e-16
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0025628164425064,
-              1.7821365244514e-16
-            ]
+            "acceleration_relative_l2_mass": [0.09119955706301, 3.3821305182914e-16],
+            "acceleration_relative_l2_volume": [0.09119955706301, 3.3821305182914e-16],
+            "acceleration_relative_peak": [0.09119955706301, 3.3821305182914e-16],
+            "specific_potential_relative_l2_volume": [0.0025628164425064, 1.7821365244514e-16]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              1.0189341538548e-15,
-              4.3007940775266e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.025376643271523,
-              0.009589875140523
-            ],
-            "acceleration_relative_peak": [
-              0.048866576063167,
-              0.0052305784662654
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00086160942703409,
-              0.00083207497273392
-            ]
+            "acceleration_relative_l2_mass": [1.0189341538548e-15, 4.3007940775266e-16],
+            "acceleration_relative_l2_volume": [0.025376643271523, 0.009589875140523],
+            "acceleration_relative_peak": [0.048866576063167, 0.0052305784662654],
+            "specific_potential_relative_l2_volume": [0.00086160942703409, 0.00083207497273392]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              1.1193113853168e-15,
-              3.1357787422202e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.034025536151027,
-              0.0070049918625202
-            ],
-            "acceleration_relative_peak": [
-              0.048866576063167,
-              0.0047891985744626
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0011358507168941,
-              0.0010147434863491
-            ]
+            "acceleration_relative_l2_mass": [1.1193113853168e-15, 3.1357787422202e-16],
+            "acceleration_relative_l2_volume": [0.034025536151027, 0.0070049918625202],
+            "acceleration_relative_peak": [0.048866576063167, 0.0047891985744626],
+            "specific_potential_relative_l2_volume": [0.0011358507168941, 0.0010147434863491]
           }
         },
-        "normalized_net_force": [
-          3.9642863957085e-17,
-          4.8302132904169e-17
-        ],
-        "normalized_net_torque": [
-          4.6410380135042e-17,
-          3.0707678786606e-17
-        ]
+        "normalized_net_force": [3.9642863957085e-17, 4.8302132904169e-17],
+        "normalized_net_torque": [4.6410380135042e-17, 3.0707678786606e-17]
       },
       "stf-off": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.091199557063009,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.091199557063009,
-              3.3821305182914e-16
-            ],
-            "acceleration_relative_peak": [
-              0.091199557063009,
-              3.3821305182914e-16
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0025628164425062,
-              1.7821365244514e-16
-            ]
+            "acceleration_relative_l2_mass": [0.091199557063009, 3.3821305182914e-16],
+            "acceleration_relative_l2_volume": [0.091199557063009, 3.3821305182914e-16],
+            "acceleration_relative_peak": [0.091199557063009, 3.3821305182914e-16],
+            "specific_potential_relative_l2_volume": [0.0025628164425062, 1.7821365244514e-16]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              1.0189341538548e-15,
-              4.3007940775266e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.025376643271523,
-              0.009589875140523
-            ],
-            "acceleration_relative_peak": [
-              0.048866576063167,
-              0.0052305784662653
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00086160942703409,
-              0.00083207497273392
-            ]
+            "acceleration_relative_l2_mass": [1.0189341538548e-15, 4.3007940775266e-16],
+            "acceleration_relative_l2_volume": [0.025376643271523, 0.009589875140523],
+            "acceleration_relative_peak": [0.048866576063167, 0.0052305784662653],
+            "specific_potential_relative_l2_volume": [0.00086160942703409, 0.00083207497273392]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              1.1193113853168e-15,
-              3.1357787422202e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.034025536151026,
-              0.0070049918625202
-            ],
-            "acceleration_relative_peak": [
-              0.048866576063167,
-              0.0047891985744626
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0011358507168941,
-              0.0010147434863491
-            ]
+            "acceleration_relative_l2_mass": [1.1193113853168e-15, 3.1357787422202e-16],
+            "acceleration_relative_l2_volume": [0.034025536151026, 0.0070049918625202],
+            "acceleration_relative_peak": [0.048866576063167, 0.0047891985744626],
+            "specific_potential_relative_l2_volume": [0.0011358507168941, 0.0010147434863491]
           }
         },
-        "normalized_net_force": [
-          3.9642863957085e-17,
-          4.8302132904169e-17
-        ],
-        "normalized_net_torque": [
-          4.6410380135042e-17,
-          3.0707678786606e-17
-        ]
+        "normalized_net_force": [3.9642863957085e-17, 4.8302132904169e-17],
+        "normalized_net_torque": [4.6410380135042e-17, 3.0707678786606e-17]
       }
     }
   },
@@ -1412,248 +616,92 @@
       "raw-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0029987500728601,
-              0.00072115461229379
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0043767463190152,
-              0.0040461760332023
-            ],
-            "acceleration_relative_peak": [
-              0.030536057741107,
-              0.030536057741107
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00027782725612522,
-              0.00027734665663421
-            ]
+            "acceleration_relative_l2_mass": [0.0029987500728601, 0.00072115461229379],
+            "acceleration_relative_l2_volume": [0.0043767463190152, 0.0040461760332023],
+            "acceleration_relative_peak": [0.030536057741107, 0.030536057741107],
+            "specific_potential_relative_l2_volume": [0.00027782725612522, 0.00027734665663421]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0037374085556875,
-              0.00077686277212226
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0036375733459354,
-              0.0028930607192107
-            ],
-            "acceleration_relative_peak": [
-              0.013584649357513,
-              0.013584649357513
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00018300859404725,
-              0.00018017304239218
-            ]
+            "acceleration_relative_l2_mass": [0.0037374085556875, 0.00077686277212226],
+            "acceleration_relative_l2_volume": [0.0036375733459354, 0.0028930607192107],
+            "acceleration_relative_peak": [0.013584649357513, 0.013584649357513],
+            "specific_potential_relative_l2_volume": [0.00018300859404725, 0.00018017304239218]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0088540917537702,
-              0.00083546571388913
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0070971470602104,
-              0.0042716038290622
-            ],
-            "acceleration_relative_peak": [
-              0.020262882986142,
-              0.020262882986142
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0002828732862547,
-              0.00028051991405806
-            ]
+            "acceleration_relative_l2_mass": [0.0088540917537702, 0.00083546571388913],
+            "acceleration_relative_l2_volume": [0.0070971470602104, 0.0042716038290622],
+            "acceleration_relative_peak": [0.020262882986142, 0.020262882986142],
+            "specific_potential_relative_l2_volume": [0.0002828732862547, 0.00028051991405806]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0062312036559811,
-              0.00079998410585117
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0051587676328216,
-              0.0034537640320521
-            ],
-            "acceleration_relative_peak": [
-              0.020262882986142,
-              0.020262882986142
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00022360681361503,
-              0.00022105461381562
-            ]
+            "acceleration_relative_l2_mass": [0.0062312036559811, 0.00079998410585117],
+            "acceleration_relative_l2_volume": [0.0051587676328216, 0.0034537640320521],
+            "acceleration_relative_peak": [0.020262882986142, 0.020262882986142],
+            "specific_potential_relative_l2_volume": [0.00022360681361503, 0.00022105461381562]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0013662507312725,
-              0.00070101685427854
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0042219123457288,
-              0.0041430424985085
-            ],
-            "acceleration_relative_peak": [
-              0.030536057741107,
-              0.030536057741107
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00028634877016628,
-              0.00028615083152088
-            ]
+            "acceleration_relative_l2_mass": [0.0013662507312725, 0.00070101685427854],
+            "acceleration_relative_l2_volume": [0.0042219123457288, 0.0041430424985085],
+            "acceleration_relative_peak": [0.030536057741107, 0.030536057741107],
+            "specific_potential_relative_l2_volume": [0.00028634877016628, 0.00028615083152088]
           }
         },
-        "normalized_net_force": [
-          1.1899699048269e-16,
-          1.328849673663e-16
-        ],
-        "normalized_net_torque": [
-          1.2920795640467e-16,
-          1.1691413013745e-16
-        ],
+        "normalized_net_force": [1.1899699048269e-16, 1.328849673663e-16],
+        "normalized_net_torque": [1.2920795640467e-16, 1.1691413013745e-16],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.02140315609303,
-              0.021436186772217
-            ],
-            "mass": [
-              0.029766257150432,
-              0.029843745064097
-            ]
+            "volume": [0.02140315609303, 0.021436186772217],
+            "mass": [0.029766257150432, 0.029843745064097]
           },
           "interface": {
-            "volume": [
-              0.028682726965616,
-              0.028953413468724
-            ],
-            "mass": [
-              0.036441760416182,
-              0.036964069652851
-            ]
+            "volume": [0.028682726965616, 0.028953413468724],
+            "mass": [0.036441760416182, 0.036964069652851]
           }
         }
       },
       "stf-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0028301316114467,
-              0.00054512384277759
-            ],
-            "acceleration_relative_l2_volume": [
-              0.004356175975253,
-              0.0040620455230802
-            ],
-            "acceleration_relative_peak": [
-              0.030512339117158,
-              0.030512339117158
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00027782725612524,
-              0.00027734665663424
-            ]
+            "acceleration_relative_l2_mass": [0.0028301316114467, 0.00054512384277759],
+            "acceleration_relative_l2_volume": [0.004356175975253, 0.0040620455230802],
+            "acceleration_relative_peak": [0.030512339117158, 0.030512339117158],
+            "specific_potential_relative_l2_volume": [0.00027782725612524, 0.00027734665663424]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0032998095118691,
-              0.00053957905128851
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0034421204838369,
-              0.0028881950297342
-            ],
-            "acceleration_relative_peak": [
-              0.013565576528687,
-              0.013565576528687
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0001830085940473,
-              0.00018017304239222
-            ]
+            "acceleration_relative_l2_mass": [0.0032998095118691, 0.00053957905128851],
+            "acceleration_relative_l2_volume": [0.0034421204838369, 0.0028881950297342],
+            "acceleration_relative_peak": [0.013565576528687, 0.013565576528687],
+            "specific_potential_relative_l2_volume": [0.0001830085940473, 0.00018017304239222]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0084962256985171,
-              0.00071437745800339
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0068688005465067,
-              0.0043044184814866
-            ],
-            "acceleration_relative_peak": [
-              0.020232786499775,
-              0.020232786499774
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00028287328625477,
-              0.00028051991405813
-            ]
+            "acceleration_relative_l2_mass": [0.0084962256985171, 0.00071437745800339],
+            "acceleration_relative_l2_volume": [0.0068688005465067, 0.0043044184814866],
+            "acceleration_relative_peak": [0.020232786499775, 0.020232786499774],
+            "specific_potential_relative_l2_volume": [0.00028287328625477, 0.00028051991405813]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0058771446054302,
-              0.000612961657269
-            ],
-            "acceleration_relative_l2_volume": [
-              0.004957687294551,
-              0.0034658172260489
-            ],
-            "acceleration_relative_peak": [
-              0.020232786499775,
-              0.020232786499774
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.00022360681361509,
-              0.00022105461381568
-            ]
+            "acceleration_relative_l2_mass": [0.0058771446054302, 0.000612961657269],
+            "acceleration_relative_l2_volume": [0.004957687294551, 0.0034658172260489],
+            "acceleration_relative_peak": [0.020232786499775, 0.020232786499774],
+            "specific_potential_relative_l2_volume": [0.00022360681361509, 0.00022105461381568]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0012934293512978,
-              0.0005276327558127
-            ],
-            "acceleration_relative_l2_volume": [
-              0.0042398137420951,
-              0.0041595140362265
-            ],
-            "acceleration_relative_peak": [
-              0.030512339117158,
-              0.030512339117158
-            ],
-            "specific_potential_relative_l2_volume": [
-              0.0002863487701663,
-              0.0002861508315209
-            ]
+            "acceleration_relative_l2_mass": [0.0012934293512978, 0.0005276327558127],
+            "acceleration_relative_l2_volume": [0.0042398137420951, 0.0041595140362265],
+            "acceleration_relative_peak": [0.030512339117158, 0.030512339117158],
+            "specific_potential_relative_l2_volume": [0.0002863487701663, 0.0002861508315209]
           }
         },
-        "normalized_net_force": [
-          2.2704647725539e-16,
-          2.1587110181348e-16
-        ],
-        "normalized_net_torque": [
-          2.0042202525446e-16,
-          1.8407746107745e-16
-        ],
+        "normalized_net_force": [2.2704647725539e-16, 2.1587110181348e-16],
+        "normalized_net_torque": [2.0042202525446e-16, 1.8407746107745e-16],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.021679769579928,
-              0.021698505209724
-            ],
-            "mass": [
-              0.030154553723741,
-              0.030199668264663
-            ]
+            "volume": [0.021679769579928, 0.021698505209724],
+            "mass": [0.030154553723741, 0.030199668264663]
           },
           "interface": {
-            "volume": [
-              0.028952401188867,
-              0.029217282209129
-            ],
-            "mass": [
-              0.036817806603395,
-              0.037282246509085
-            ]
+            "volume": [0.028952401188867, 0.029217282209129],
+            "mass": [0.036817806603395, 0.037282246509085]
           }
         }
       }
@@ -1664,168 +712,72 @@
       "raw-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0054503167788871,
-              0.0044092711473509
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018245957029647,
-              0.018157275394977
-            ]
+            "acceleration_relative_l2_mass": [0.0054503167788871, 0.0044092711473509],
+            "acceleration_relative_l2_volume": [0.018245957029647, 0.018157275394977]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0059443610762765,
-              0.0049342209210755
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010318935800895,
-              0.010118082799037
-            ]
+            "acceleration_relative_l2_mass": [0.0059443610762765, 0.0049342209210755],
+            "acceleration_relative_l2_volume": [0.010318935800895, 0.010118082799037]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.012497568677025,
-              0.006798882120516
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021246783056897,
-              0.020204716800478
-            ]
+            "acceleration_relative_l2_mass": [0.012497568677025, 0.006798882120516],
+            "acceleration_relative_l2_volume": [0.021246783056897, 0.020204716800478]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0090536203524385,
-              0.0057261222871602
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015191012693659,
-              0.014580036761831
-            ]
+            "acceleration_relative_l2_mass": [0.0090536203524385, 0.0057261222871602],
+            "acceleration_relative_l2_volume": [0.015191012693659, 0.014580036761831]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0041501469924294,
-              0.0040316166234328
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018739061169732,
-              0.018724189216071
-            ]
+            "acceleration_relative_l2_mass": [0.0041501469924294, 0.0040316166234328],
+            "acceleration_relative_l2_volume": [0.018739061169732, 0.018724189216071]
           }
         },
-        "normalized_net_force": [
-          2.7648753210085e-17,
-          2.6429419743488e-17
-        ],
-        "normalized_net_torque": [
-          1.8940439372675e-17,
-          1.9959433338095e-17
-        ],
+        "normalized_net_force": [2.7648753210085e-17, 2.6429419743488e-17],
+        "normalized_net_torque": [1.8940439372675e-17, 1.9959433338095e-17],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.027463267524879,
-              0.027469858983436
-            ],
-            "mass": [
-              0.029565049418971,
-              0.029588589364965
-            ]
+            "volume": [0.027463267524879, 0.027469858983436],
+            "mass": [0.029565049418971, 0.029588589364965]
           },
           "interface": {
-            "volume": [
-              0.031661691240399,
-              0.031819253890549
-            ],
-            "mass": [
-              0.036447033680706,
-              0.036760892332992
-            ]
+            "volume": [0.031661691240399, 0.031819253890549],
+            "mass": [0.036447033680706, 0.036760892332992]
           }
         }
       },
       "stf-on": {
         "discrete": {
           "all": {
-            "acceleration_relative_l2_mass": [
-              0.0051011328774803,
-              0.0040300276802441
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018341418266983,
-              0.018259430374476
-            ]
+            "acceleration_relative_l2_mass": [0.0051011328774803, 0.0040300276802441],
+            "acceleration_relative_l2_volume": [0.018341418266983, 0.018259430374476]
           },
           "coarse_interface": {
-            "acceleration_relative_l2_mass": [
-              0.0055887700035732,
-              0.0044611367115614
-            ],
-            "acceleration_relative_l2_volume": [
-              0.010227993690344,
-              0.010050832605797
-            ]
+            "acceleration_relative_l2_mass": [0.0055887700035732, 0.0044611367115614],
+            "acceleration_relative_l2_volume": [0.010227993690344, 0.010050832605797]
           },
           "fine_interface": {
-            "acceleration_relative_l2_mass": [
-              0.012015162131372,
-              0.0065218514816254
-            ],
-            "acceleration_relative_l2_volume": [
-              0.021246481849705,
-              0.020316798189737
-            ]
+            "acceleration_relative_l2_mass": [0.012015162131372, 0.0065218514816254],
+            "acceleration_relative_l2_volume": [0.021246481849705, 0.020316798189737]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              0.0086537028746502,
-              0.0053511521427835
-            ],
-            "acceleration_relative_l2_volume": [
-              0.015151466523774,
-              0.014606376290641
-            ]
+            "acceleration_relative_l2_mass": [0.0086537028746502, 0.0053511521427835],
+            "acceleration_relative_l2_volume": [0.015151466523774, 0.014606376290641]
           },
           "bulk": {
-            "acceleration_relative_l2_mass": [
-              0.0037882287979215,
-              0.003644313492034
-            ],
-            "acceleration_relative_l2_volume": [
-              0.018854254291832,
-              0.018837259607913
-            ]
+            "acceleration_relative_l2_mass": [0.0037882287979215, 0.003644313492034],
+            "acceleration_relative_l2_volume": [0.018854254291832, 0.018837259607913]
           }
         },
-        "normalized_net_force": [
-          3.0667280105866e-17,
-          1.8390373501014e-17
-        ],
-        "normalized_net_torque": [
-          3.0688248473374e-18,
-          5.0942481909691e-18
-        ],
+        "normalized_net_force": [3.0667280105866e-17, 1.8390373501014e-17],
+        "normalized_net_torque": [3.0688248473374e-18, 5.0942481909691e-18],
         "analytic_acceleration_l2": {
           "all": {
-            "volume": [
-              0.028043974281851,
-              0.028044419366435
-            ],
-            "mass": [
-              0.030445963760337,
-              0.030445398933351
-            ]
+            "volume": [0.028043974281851, 0.028044419366435],
+            "mass": [0.030445963760337, 0.030445398933351]
           },
           "interface": {
-            "volume": [
-              0.032270526175662,
-              0.032433758886434
-            ],
-            "mass": [
-              0.037263330589429,
-              0.037527233679026
-            ]
+            "volume": [0.032270526175662, 0.032433758886434],
+            "mass": [0.037263330589429, 0.037527233679026]
           }
         }
       }
@@ -1834,86 +786,38 @@
       "raw-on": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.33741225810118,
-              0
-            ],
-            "acceleration_relative_l2_volume": [
-              0.33741225810118,
-              0
-            ]
+            "acceleration_relative_l2_mass": [0.33741225810118, 0],
+            "acceleration_relative_l2_volume": [0.33741225810118, 0]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              3.4978350949842e-15,
-              4.3858903885404e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.087732938684539,
-              0.010521730223792
-            ]
+            "acceleration_relative_l2_mass": [3.4978350949842e-15, 4.3858903885404e-16],
+            "acceleration_relative_l2_volume": [0.087732938684539, 0.010521730223792]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              4.0530568340061e-15,
-              2.8167092502753e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.12368616374667,
-              0.0078504801797089
-            ]
+            "acceleration_relative_l2_mass": [4.0530568340061e-15, 2.8167092502753e-16],
+            "acceleration_relative_l2_volume": [0.12368616374667, 0.0078504801797089]
           }
         },
-        "normalized_net_force": [
-          6.0213519718167e-17,
-          6.0213519718156e-17
-        ],
-        "normalized_net_torque": [
-          7.0373722731058e-17,
-          7.037372273104e-17
-        ]
+        "normalized_net_force": [6.0213519718167e-17, 6.0213519718156e-17],
+        "normalized_net_torque": [7.0373722731058e-17, 7.037372273104e-17]
       },
       "stf-on": {
         "discrete": {
           "near_coarse_probe": {
-            "acceleration_relative_l2_mass": [
-              0.16900554359578,
-              0
-            ],
-            "acceleration_relative_l2_volume": [
-              0.16900554359578,
-              0
-            ]
+            "acceleration_relative_l2_mass": [0.16900554359578, 0],
+            "acceleration_relative_l2_volume": [0.16900554359578, 0]
           },
           "all": {
-            "acceleration_relative_l2_mass": [
-              1.7714687564732e-15,
-              4.0759701476288e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.044344382020352,
-              0.0097049436626485
-            ]
+            "acceleration_relative_l2_mass": [1.7714687564732e-15, 4.0759701476288e-16],
+            "acceleration_relative_l2_volume": [0.044344382020352, 0.0097049436626485]
           },
           "interface": {
-            "acceleration_relative_l2_mass": [
-              2.0254308377671e-15,
-              2.6050715426781e-16
-            ],
-            "acceleration_relative_l2_volume": [
-              0.061734798379815,
-              0.0071369123826847
-            ]
+            "acceleration_relative_l2_mass": [2.0254308377671e-15, 2.6050715426781e-16],
+            "acceleration_relative_l2_volume": [0.061734798379815, 0.0071369123826847]
           }
         },
-        "normalized_net_force": [
-          6.0213519718149e-17,
-          6.0213519718149e-17
-        ],
-        "normalized_net_torque": [
-          7.0373722731034e-17,
-          7.0373722731031e-17
-        ]
+        "normalized_net_force": [6.0213519718149e-17, 6.0213519718149e-17],
+        "normalized_net_torque": [7.0373722731034e-17, 7.0373722731031e-17]
       }
     }
   },
@@ -1966,7 +870,11 @@
     },
     "focused_regression": {
       "ctest": "fmm.amr_gravity_probe",
-      "scope": "In the default INX=8 build the CTest runs both source layouts with correction enabled. It validates the adjacent coarse target, actual mass in each of the eight fine cells, negligible external mass, and relative force agreement with an independent sum of all Silo leaf masses."
+      "scope": "In the default INX=8 build the CTest runs both source layouts with correction enabled. It validates the adjacent coarse target, actual mass in each of the eight fine cells, negligible external mass, and relative force agreement with an independent sum of all Silo leaf masses.",
+      "observed_relative_error": {
+        "cartesian": 3.46638e-16,
+        "stf": 3.46638e-16
+      }
     }
   }
 }
