@@ -16,7 +16,6 @@ from urllib.request import Request, urlopen
 
 
 REGION = "tor1"
-SIZE = "gpu-4000adax1-20gb"
 IMAGE = "gpu-h100x1-base"  # DigitalOcean's base image for all single NVIDIA GPUs.
 
 
@@ -120,7 +119,8 @@ test "$(git rev-parse HEAD)" = "$2"
 bash .github/ci/test_octotiger.sh cuda
 """
     command = shlex.join(["bash", "-s", "--", f"https://github.com/{repository}.git", sha])
-    subprocess.run([*remote, command], input=checkout, text=True, check=True)
+    # Leave time for normal deletion before the three-hour workflow timeout.
+    subprocess.run([*remote, command], input=checkout, text=True, check=True, timeout=150 * 60)
 
 
 def provision(name, repository, sha):
@@ -151,10 +151,24 @@ def provision(name, repository, sha):
             key = api("POST", "account/keys", {"name": name, "public_key": public})
             key_id = key["ssh_key"]["id"]
             uncertain = "droplets"
-            result = api("POST", "droplets", {
-                "name": name, "size": SIZE, "image": IMAGE, "region": REGION,
-                "ssh_keys": [key_id], "user_data": "#cloud-config\n" + json.dumps(config),
-            })
+            size = "gpu-h100x1-80gb" if os.environ.get("USE_H100") == "true" else "gpu-4000adax1-20gb"
+            print(f"Requesting one {size} in {REGION}", flush=True)
+            try:
+                result = api("POST", "droplets", {
+                    "name": name, "size": size, "image": IMAGE, "region": REGION,
+                    "ssh_keys": [key_id], "user_data": "#cloud-config\n" + json.dumps(config),
+                })
+            except HTTPError as error:
+                if error.code == 422:
+                    uncertain = None
+                    detail = error.read(2048).lower()
+                    reason = "Check the GPU size, image and region in the DigitalOcean dashboard."
+                    if any(word in detail for word in (b"capacity", b"unavailable", b"sold out")):
+                        reason = "DigitalOcean reports insufficient GPU capacity for this plan."
+                    raise RuntimeError(
+                        f"DigitalOcean rejected {size} in {REGION} (422). {reason}"
+                    ) from error
+                raise
             droplet_id = result["droplet"]["id"]
             uncertain = None
             print(f"Created {name}, Droplet ID {droplet_id}", flush=True)

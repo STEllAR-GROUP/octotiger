@@ -17,6 +17,11 @@ at a time. Each request creates one DigitalOcean RTX 4000 Ada in Toronto, builds
 revision on it, and runs the device-only CUDA hydrodynamics regression and its numerical
 checks. DigitalOcean bills from Droplet creation to destruction, including build time.
 
+For an explicitly approved H100 verification, a repository admin can set the `gpu-ci`
+environment variable `H100_VERIFICATION_SHA` to the full commit SHA before pushing that
+commit. Only its first run attempt uses one Toronto H100. Remove the variable once the
+request has started. The build reads the compute capability from the allocated GPU.
+
 The GitHub environment `gpu-ci` is restricted to `digitalocean_cuda_ci`. Store the scoped
 DigitalOcean token as its `DIGITALOCEAN_ACCESS_TOKEN` secret. The token requires create,
 read and delete access for Droplets and SSH keys, plus DigitalOcean's required read scopes.

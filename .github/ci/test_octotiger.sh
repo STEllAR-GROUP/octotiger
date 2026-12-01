@@ -13,7 +13,8 @@ prefix="${HOME}/.cache/octotiger-ci/${backend}"
 work_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/octotiger-build.XXXXXXXX")
 export HPX_USE_GUARD_PAGES=0
 export CC=/usr/bin/gcc-13 CXX=/usr/bin/g++-13
-export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-2}
+# Use half the available vCPUs for the memory-intensive C++ and CUDA compilations.
+export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$((($(nproc) + 1) / 2))}
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 
 sudo apt-get -o DPkg::Lock::Timeout=120 update -qq
@@ -37,7 +38,8 @@ if [[ $backend == cuda ]]; then
     export LD_LIBRARY_PATH="$cuda_root/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     nvidia-smi -L
     nvcc --version
-    cuda_args=(-DCMAKE_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_STANDARD=20
+    cuda_capability=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader)
+    cuda_args=("-DCMAKE_CUDA_ARCHITECTURES=${cuda_capability/./}" -DCMAKE_CUDA_STANDARD=20
                "-DCMAKE_CUDA_HOST_COMPILER=$CXX" "-DCUDAToolkit_ROOT=$cuda_root")
 fi
 

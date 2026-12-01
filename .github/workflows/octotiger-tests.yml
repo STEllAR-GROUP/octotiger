@@ -41,6 +41,7 @@ jobs:
       - name: Run CUDA test on a temporary GPU Droplet
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+          USE_H100: ${{ vars.H100_VERIFICATION_SHA == github.sha && github.run_attempt == '1' }}
         run: python3 .github/ci/digitalocean_cuda.py run
 
   cleanup:
