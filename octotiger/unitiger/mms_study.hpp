@@ -3,6 +3,8 @@
 
 #include "octotiger/unitiger/riemann_solver.hpp"
 
+#include <iosfwd>
+
 namespace unitiger_mms {
-void run_study(unitiger_riemann::solver selected);
+void run_study(unitiger_riemann::solver selected, std::ostream& out);
 }

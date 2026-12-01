@@ -678,6 +678,8 @@ add_hpx_executable(
     src/unitiger/mms_profile.cpp
     src/unitiger/mms_solver.cpp
     src/unitiger/mms_study.cpp
+    src/unitiger/convergence_report.cpp
+    src/unitiger/sod_convergence.cpp
   HEADERS
     ${hydro_header_files}
 )

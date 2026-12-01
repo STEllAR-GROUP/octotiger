@@ -4,14 +4,13 @@
 #pragma once
 
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/unitiger/convergence_norms.hpp"
 
 #include <array>
 
 namespace unitiger_mms {
 
-struct error_norms {
-    double l1, l2, relative_l1, relative_l2;
-};
+using unitiger_convergence::error_norms;
 
 struct grid_result {
     int n, steps;

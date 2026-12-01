@@ -3,6 +3,7 @@
 
 import math
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,9 +38,46 @@ def check_evolution(directory, problem):
             raise RuntimeError(f"Empty snapshot {name}")
 
 
+def check_sod_convergence(binary, directory):
+    subprocess.run([binary, "sod-convergence"], cwd=directory, check=True)
+    report_path, = directory.glob("unitiger-sod-convergence-*.txt")
+    report = report_path.read_text()
+    if "Riemann solver: hllc" not in report or not report.rstrip().endswith("Study complete."):
+        raise RuntimeError("Incomplete Sod study or incorrect default solver")
+
+    grids = (16, 32, 64, 128, 256, 512)
+    blocks = report.split("\nGrid ")[1:]
+    if len(blocks) != len(grids):
+        raise RuntimeError("Expected six Sod grid measurements")
+    errors = {}
+    for cells, block in zip(grids, blocks):
+        header, rows = block.split("\n", 1)
+        info = re.fullmatch(r"(\d+) cells, ([1-9]\d*) steps, final time (\S+)", header)
+        if not info or int(info[1]) != cells or float(info[3]) != 0.2:
+            raise RuntimeError(f"Unexpected Sod grid or final time in {header!r}")
+        for field in ("density", "momentum x", "total gas energy"):
+            row = re.search(rf"^{field}\s+(.+)$", rows, re.MULTILINE)
+            if not row:
+                raise RuntimeError(f"Missing {field} measurement at {cells} cells")
+            norms = tuple(map(float, row[1].split()[:4]))
+            if len(norms) != 4 or not all(math.isfinite(v) and v > 0 for v in norms):
+                raise RuntimeError(f"Invalid {field} error norms at {cells} cells: {norms}")
+            errors[cells, field] = norms
+
+    # Over four doublings, require at least a fourfold reduction in L1.
+    # Individual rates fluctuate as the shock and contact move between cells.
+    for field in ("density", "momentum x", "total gas energy"):
+        coarse, fine = errors[32, field], errors[512, field]
+        if not (fine[0] < coarse[0]/4 and fine[1] < coarse[1]):
+            raise RuntimeError(f"Sod {field} errors failed to converge: {coarse} -> {fine}")
+
+
 def main(binary, problem):
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
+        if problem == "sod-convergence":
+            check_sod_convergence(binary, directory)
+            return
         if problem != "sod":
             run(binary, directory, problem)
             if problem == "kepler":

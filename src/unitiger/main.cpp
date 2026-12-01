@@ -18,7 +18,7 @@
 
 #include "octotiger/debug.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
-#include "octotiger/unitiger/mms_study.hpp"
+#include "octotiger/unitiger/convergence_report.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
@@ -141,6 +141,7 @@ int main(int argc, char* argv[]) {
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
+            ("sod-convergence", "Measure 1D shock tube convergence against exact Sod cell averages (also: unitiger sod-convergence)")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
@@ -168,14 +169,18 @@ int main(int argc, char* argv[]) {
         if (create && compare) {
             throw std::invalid_argument("Choose one of --create and --compare");
         }
-        if (args.count("mms") || problem == "mms") {
-            if (!args["problem"].defaulted() && problem != "mms") {
-                throw std::invalid_argument("--mms cannot be combined with another problem");
+        const bool mms = args.count("mms") || problem == "mms";
+        const bool sod_study = args.count("sod-convergence") || problem == "sod-convergence";
+        if (mms || sod_study) {
+            const std::string study_name = mms ? "mms" : "sod-convergence";
+            if ((mms && sod_study) || (!args["problem"].defaulted() && problem != study_name)) {
+                throw std::invalid_argument("Choose a single problem or convergence study");
             }
             if (create || compare || !args["stop-time"].defaulted()) {
-                throw std::invalid_argument("MMS sets its final time from 48 coarse steps and uses its own analytic reference");
+                throw std::invalid_argument(study_name + " sets its own final time and uses an analytic reference");
             }
-            unitiger_mms::run_study(selected);
+            using unitiger_convergence::study;
+            unitiger_convergence::run(mms ? study::mms : study::sod, selected);
             return EXIT_SUCCESS;
         }
         std::srand(123);

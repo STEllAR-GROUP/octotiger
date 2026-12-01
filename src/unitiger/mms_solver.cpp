@@ -67,26 +67,6 @@ void fill_periodic(hydro::state_type& u) {
     }
 }
 
-struct norm_sums {
-    double error_l1 = 0.0, error_squares = 0.0;
-    double exact_l1 = 0.0, exact_squares = 0.0;
-
-    void add(double error, double exact) {
-        error_l1 += std::abs(error);
-        error_squares += error * error;
-        exact_l1 += std::abs(exact);
-        exact_squares += exact * exact;
-    }
-    error_norms finish(double volume) const {
-        if (!std::isfinite(error_l1) || !std::isfinite(error_squares) ||
-                !std::isfinite(exact_squares) || !(exact_l1 > 0.0) || !(exact_squares > 0.0)) {
-            throw std::runtime_error("Invalid manufactured-solution error norm");
-        }
-        return {volume * error_l1, std::sqrt(volume * error_squares),
-            error_l1 / exact_l1, std::sqrt(error_squares / exact_squares)};
-    }
-};
-
 template<int N>
 grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
     using geo = cell_geometry<3, N>;
@@ -201,7 +181,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
     const auto stop = clock::now();
 
     constexpr int measured[] = {phys::rho_i, phys::sx_i, phys::sy_i, phys::sz_i, phys::egas_i};
-    std::array<norm_sums, 6> sums;
+    std::array<unitiger_convergence::norm_sums, 6> sums;
     // Reuse the first three RK storage fields for the simultaneous momentum
     // references needed by the vector norm.
     for (int q = 0; q < 5; ++q) {

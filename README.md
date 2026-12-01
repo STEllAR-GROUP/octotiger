@@ -64,6 +64,12 @@ The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier 
 
 Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the selected solver, the build’s Git revision, absolute and relative L1 and L2 errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
 
+### Measuring shock tube convergence
+
+Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of a unit interval separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 0.2 with TVD RK3 at CFL 1/6. At this time all waves are inside the domain.
+
+The timestamped `unitiger-sod-convergence-YYYY-MM-DD_HHMMSS.txt` report compares density, momentum, and gas energy with exact cell averages across the rarefaction, contact, and shock. L1 and L2 orders are measured separately. Use `unitiger sod-convergence --riemann=legacy` for the original solver. The existing `unitiger sod` command runs the three-dimensional shock tube and writes snapshots.
+
 ## Citing
 
 In publications, please use the following publication to cite Octo-Tiger:

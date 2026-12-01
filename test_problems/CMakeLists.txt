@@ -10,6 +10,10 @@ add_executable(unitiger_riemann_test unitiger_riemann.cpp)
 target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib)
 add_test(NAME tests.unitiger.riemann_flux COMMAND unitiger_riemann_test)
 
+add_executable(unitiger_sod_reference_test sod_convergence.cpp)
+target_include_directories(unitiger_sod_reference_test PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME tests.unitiger.sod_reference COMMAND unitiger_sod_reference_test)
+
 add_executable(unitiger_mms_profile_test
     unitiger_mms.cpp ${PROJECT_SOURCE_DIR}/src/unitiger/mms_profile.cpp)
 target_include_directories(unitiger_mms_profile_test PRIVATE "${PROJECT_SOURCE_DIR}")
@@ -19,7 +23,7 @@ set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    set(unitiger_problems kepler sod contact kh)
+    set(unitiger_problems kepler sod contact kh sod-convergence)
     if(OCTOTIGER_WITH_BLAST_TEST)
         list(APPEND unitiger_problems blast)
     endif()

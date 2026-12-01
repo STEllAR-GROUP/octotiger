@@ -1,0 +1,118 @@
+// Distributed under the Boost Software License, Version 1.0.
+
+#include "octotiger/unitiger/convergence_report.hpp"
+#include "octotiger/unitiger/mms_study.hpp"
+#include "octotiger/unitiger/sod_convergence.hpp"
+#include "unitiger_revision.hpp"
+
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace unitiger_convergence {
+namespace {
+
+std::string timestamp(const std::tm& time, const char* format) {
+    std::ostringstream out;
+    out << std::put_time(&time, format);
+    return out.str();
+}
+
+std::string reserve_filename(const std::tm& time, const char* name) {
+    const auto stem = std::string("unitiger-") + name + "-" + timestamp(time, "%Y-%m-%d_%H%M%S");
+    for (unsigned suffix = 0; ; ++suffix) {
+        const auto filename = stem + (suffix ? "-" + std::to_string(suffix) : "") + ".txt";
+        if (auto* file = std::fopen(filename.c_str(), "wx")) {
+            if (std::fclose(file) != 0) throw std::runtime_error("Cannot close " + filename);
+            return filename;
+        }
+        if (errno != EEXIST) {
+            throw std::runtime_error("Cannot create " + filename);
+        }
+    }
+}
+
+#ifdef __linux__
+std::string proc_value(const char* filename, const std::string& key) {
+    std::ifstream input(filename);
+    std::string line;
+    while (std::getline(input, line)) {
+        const auto colon = line.find(':');
+        if (colon != std::string::npos && line.substr(0, line.find_first_of("\t:")) == key) {
+            const auto value = line.find_first_not_of(" \t", colon + 1);
+            if (value != std::string::npos) return line.substr(value);
+        }
+    }
+    return "unknown";
+}
+#endif
+
+} // namespace
+
+void write_error_table(std::ostream& out, const char* const* labels, const error_norms* errors,
+        const error_norms* previous, std::size_t count) {
+    out << "Field              abs L1       abs L2       rel L1       rel L2"
+        << "   p(abs L1) p(abs L2) p(rel L1) p(rel L2)\n";
+    const auto norms = [](const error_norms& error) {
+        return std::array<double, 4>{error.l1, error.l2, error.relative_l1, error.relative_l2};
+    };
+    for (std::size_t f = 0; f < count; ++f) {
+        out << std::left << std::setw(16) << labels[f] << std::right << std::scientific << std::setprecision(5);
+        const auto values = norms(errors[f]);
+        for (double value : values) {
+            if (!std::isfinite(value) || value < 0.0) {
+                throw std::runtime_error("Invalid convergence error for " + std::string(labels[f]));
+            }
+            out << std::setw(13) << value;
+        }
+        out << std::fixed << std::setprecision(3);
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const double coarse = previous ? norms(previous[f])[i] : 0.0;
+            if (coarse > 0.0 && values[i] > 0.0) {
+                out << std::setw(10) << std::log2(coarse / values[i]);
+            } else {
+                out << std::setw(10) << "-";
+            }
+        }
+        out << '\n';
+    }
+}
+
+void run(study experiment, unitiger_riemann::solver selected) {
+    const auto now = std::time(nullptr);
+    const std::tm local = *std::localtime(&now);
+    const bool mms = experiment == study::mms;
+    const auto filename = reserve_filename(local, mms ? "mms" : "sod-convergence");
+    std::ofstream out(filename, std::ios::app);
+    out.exceptions(std::ios::failbit | std::ios::badbit);
+    std::cout << "Writing " << filename << std::endl;
+    out << "Unitiger " << (mms ? "manufactured-solution" : "Sod shock tube") << " convergence study\n"
+        << "Started " << timestamp(local, "%Y-%m-%d %H:%M:%S %Z") << "\n"
+        << "Git revision " << UNITIGER_GIT_REVISION << "\n"
+        << "Serial CPU hydro, one thread\n";
+#ifdef __linux__
+    out << "CPU " << proc_value("/proc/cpuinfo", "model name")
+        << ", allowed logical CPUs " << proc_value("/proc/self/status", "Cpus_allowed_list") << "\n";
+#endif
+    out << "Riemann solver: " << unitiger_riemann::name(selected)
+        << (selected == unitiger_riemann::solver::hllc
+            ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
+            : " (original two-wave flux).\n")
+        << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)).\n"
+        << "Relative errors divide by the corresponding exact norm on the same grid.\n"
+        << "Orders p = log2(coarse error / fine error).\n";
+    if (mms) unitiger_mms::run_study(selected, out);
+    else unitiger_sod::run_study(selected, out);
+    out << "\nStudy complete.\n";
+    out.close();
+}
+
+} // namespace unitiger_convergence
