@@ -8,7 +8,6 @@
 #include <fftw3.h>
 
 #include <chrono>
-#include <cmath>
 #include <future>
 #include <iomanip>
 #include <iostream>
@@ -41,27 +40,24 @@ void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::schem
         unitiger_time::integrator integrator, std::ostream& out) {
     out << fftw_version << "\n" << profile_description() << "\n"
         << "Periodic unit cube, uniform finite-volume cells.\n"
-        << "48 coarse steps set the target time. The final step on each finer grid is clipped to that time.\n"
+        << "Each grid clips its final step to t=" << unitiger_convergence::final_time << ".\n"
         << "Momentum vector uses Euclidean length per cell.\n"
         << "Evolution measures wall time for advancing all stages including the manufactured forcing.\n"
         << "Total includes setup and final error measurement. One cell-step uses " << unitiger_time::stages(integrator)
         << (unitiger_time::stages(integrator) == 1 ? " RK stage.\n" : " RK stages.\n")
         << std::flush;
 
-    double target = 0.0;
     grid_result previous{};
     for (const int n : {8, 16, 32}) {
         std::cout << "Starting " << n << "^3" << std::endl;
         const auto start = clock_type::now();
         // Legacy hydro keeps reconstruction buffers in thread-local storage.
         // Join each worker before starting the next grid to reclaim those buffers.
-        const auto result = std::async(std::launch::async, run_grid, n, target, selected, reconstruction, integrator).get();
+        const auto result = std::async(std::launch::async, run_grid, n, unitiger_convergence::final_time,
+            selected, reconstruction, integrator).get();
         const double elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
-        if (n == 8) {
-            target = result.final_time;
-        }
-        if (result.final_time != target || !(target > 0.0) || !std::isfinite(target) ||
-                !(result.seconds >= result.hydro_seconds && result.hydro_seconds > 0.0) || (n == 8 && result.steps != 48)) {
+        if (result.final_time != unitiger_convergence::final_time || result.steps <= 0 ||
+                !(result.seconds >= result.hydro_seconds && result.hydro_seconds > 0.0)) {
             throw std::runtime_error("Invalid MMS grid time or step count");
         }
         write_grid(out, result, n == 8 ? nullptr : &previous, elapsed, selected);

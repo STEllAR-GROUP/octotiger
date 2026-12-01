@@ -9,9 +9,9 @@ import sys
 import tempfile
 
 
-def run(binary, directory, *args, error=None):
+def run(binary, directory, *args, error=None, stop_time=0.001):
     result = subprocess.run(
-        [binary, *args, "--stop-time", "0.001"],
+        [binary, *args, *(("--stop-time", str(stop_time)) if stop_time is not None else ())],
         cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     if (result.returncode == 0) != (error is None):
@@ -64,13 +64,13 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
     for cells, block in zip(grids, blocks):
         header, rows = block.split("\n", 1)
         info = re.fullmatch(r"(\d+) cells, ([1-9]\d*) steps, final time (\S+)", header)
-        if not info or int(info[1]) != cells or float(info[3]) != 0.2:
+        if not info or int(info[1]) != cells or float(info[3]) != 1.0:
             raise RuntimeError(f"Unexpected planar grid or final time in {header!r}")
         if problem == "contact-wave" and cells >= 128:
             # The maximum of |u| + sqrt(gamma*p/rho) occurs at rho=0.9.
             # Allow a step for sampling this maximum and clipping the final dt.
             max_speed = 0.5 + math.sqrt(1.4/0.9)
-            expected_steps = math.ceil(0.2*cells*max_speed/cfl)
+            expected_steps = math.ceil(cells*max_speed/cfl)
             if abs(int(info[2])-expected_steps) > 1:
                 raise RuntimeError(f"{temporal} at CFL {cfl} took {info[2]} steps, expected {expected_steps}")
         if problem != "sod-convergence":
@@ -89,6 +89,13 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
             if len(norms) != 6 or not all(math.isfinite(v) and v > 0 for v in norms):
                 raise RuntimeError(f"Invalid {field} error norms at {cells} cells: {norms}")
             errors[cells, field] = norms
+
+        # Dividing the absolute density L1 error by the relative error recovers
+        # the exact mass. This also checks the physical cell widths in the reference.
+        mass = {"sod-convergence": 2.8125, "contact-discontinuity": 4.0, "contact-wave": 1.0}[problem]
+        density = errors[cells, "density"]
+        if not math.isclose(density[0]/density[3], mass, rel_tol=2e-5):
+            raise RuntimeError(f"{problem} exact mass at {cells} cells differs from {mass}")
 
     # Over four doublings, require at least a fourfold reduction in L1.
     # Individual rates fluctuate as the shock and contact move between cells.
@@ -128,6 +135,13 @@ def main(binary, problem):
             if (named / "mags.dat").read_bytes() != (directory / "mags.dat").read_bytes():
                 raise RuntimeError(f"Positional {problem} and --problem {problem} fields differ")
             return
+
+        default_time = directory / "default-time"
+        default_time.mkdir()
+        run(binary, default_time, "sod", "--reconstruction=weno1", "--time_integrator=rk1", stop_time=None)
+        last = (default_time / "mags.dat").read_text().splitlines()[-1]
+        if float(last.split()[0]) != 1.0:
+            raise RuntimeError(f"Ordinary Sod did not reach the default final time: {last}")
 
         run(binary, directory, "unknown-case", error="unknown-case")
         run(binary, directory, "--problem", "unknown-case", error="unknown-case")

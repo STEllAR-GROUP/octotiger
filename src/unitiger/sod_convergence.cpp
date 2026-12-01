@@ -25,7 +25,7 @@ using phys = physics<1>;
 using unitiger_convergence::study;
 using error_row = std::array<unitiger_convergence::error_norms, 3>;
 constexpr int fields = phys::spc_i + 5;
-constexpr double final_time = 0.2;
+using unitiger_convergence::final_time;
 constexpr double gamma = 1.4;
 
 struct grid_result {
@@ -71,8 +71,10 @@ grid_result evolve(study experiment, reference_function exact_average,
     using geo = cell_geometry<1, N>;
     using clock = std::chrono::steady_clock;
     constexpr int b = geo::H_BW;
-    constexpr double dx = 1.0 / N;
     const bool periodic = experiment == study::contact_wave;
+    const double length = periodic ? 1.0 : 5.0;
+    const double left = -0.5*length;
+    const double dx = length/N;
     static_assert(N % 2 == 0, "The diaphragm must coincide with an interface");
     hydro_computer<1, N, phys> computer;
     if (computer.get_nf() != fields) throw std::runtime_error("1D convergence studies require the Unitiger five-species state");
@@ -84,10 +86,10 @@ grid_result evolve(study experiment, reference_function exact_average,
     hydro::x_type x(1);
     x.front().reserve(geo::H_NX);
     for (int i = 0; i < geo::H_NX; ++i) {
-        const double lo = -0.5 + (i-b)*dx;
+        const double lo = left + (i-b)*dx;
         x[0].push_back(lo+0.5*dx);
         const int cell = periodic ? (i-b+N)%N : std::clamp(i-b, 0, N-1);
-        const double interior_lo = -0.5 + cell*dx;
+        const double interior_lo = left + cell*dx;
         const auto value = initial_fields(exact_average(interior_lo, interior_lo+dx, 0.0));
         for (int f = 0; f < fields; ++f) u[f].push_back(value[f]);
     }
@@ -127,7 +129,7 @@ grid_result evolve(study experiment, reference_function exact_average,
     std::array<unitiger_convergence::norm_sums, 3> sums;
     double max_dp = 0.0, max_du = 0.0;
     for (int i = 0; i < N; ++i) {
-        const double lo = -0.5 + i*dx;
+        const double lo = left + i*dx;
         const state exact = exact_average(lo, lo+dx, t);
         sums[0].add(u[phys::rho_i][i+b]-exact.density, exact.density);
         sums[1].add(u[phys::sx_i][i+b]-exact.momentum, exact.momentum);
@@ -153,12 +155,12 @@ void run_study(study experiment, unitiger_riemann::solver selected, unitiger_rec
     switch (experiment) {
     case study::sod:
         exact_average = cell_average;
-        out << "Planar Sod shock tube on [-0.5,0.5], diaphragm at x=0.\n"
+        out << "Planar Sod shock tube on [-2.5,2.5], diaphragm at x=0.\n"
             << "Ideal gas gamma=1.4. Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n";
         break;
     case study::contact_discontinuity:
         exact_average = unitiger_contact::discontinuity_average;
-        out << "Moving contact discontinuity on [-0.5,0.5], initially at x=0.\n"
+        out << "Moving contact discontinuity on [-2.5,2.5], initially at x=0.\n"
             << "Ideal gas gamma=1.4, velocity 0.5, pressure 1. Left density 1, right density 0.5.\n";
         break;
     case study::contact_wave:
@@ -170,7 +172,7 @@ void run_study(study experiment, unitiger_riemann::solver selected, unitiger_rec
         throw std::invalid_argument("Expected a one-dimensional convergence problem");
     }
     out << (periodic ? "Periodic" : "Transmissive") << " boundaries, "
-        << unitiger_time::description(integrator) << ", final time 0.2.\n"
+        << unitiger_time::description(integrator) << ", final time " << final_time << ".\n"
         << (experiment == study::sod ? "Cell averages of the analytic Riemann solution supply the reference.\n"
                                     : "Exact conserved cell averages of the advected profile supply the reference.\n")
         << "Evolution measures single-thread wall time, excluding initialization and reference evaluation.\n";

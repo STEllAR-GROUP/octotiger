@@ -154,7 +154,7 @@ int main(int argc, char* argv[]) {
             ("contact-wave", "Measure convergence of a smooth subsonic density wave")
             ("sod-convergence", "Measure 1D shock tube convergence against exact Sod cell averages (also: unitiger sod-convergence)")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
-            ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
+            ("stop-time", po::value(&stop_time)->default_value(unitiger_convergence::final_time), "Final simulation time for ordinary runs")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");
         po::positional_options_description positional;

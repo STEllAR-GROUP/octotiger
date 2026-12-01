@@ -124,7 +124,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
     clock::duration hydro_elapsed{};
     const auto start = clock::now();
     auto last_progress = start;
-    while (N == 8 ? steps < 48 : t < stop_time) {
+    while (t < stop_time) {
         double dt = 0.0;
         for (int stage = 0; stage < stages; ++stage) {
             const auto hydro_start = clock::now();
@@ -135,8 +135,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
                 throw std::runtime_error("Invalid MMS hydro wave speed");
             }
             if (stage == 0) {
-                dt = cfl * dx / speed;
-                if (N != 8) dt = std::min(dt, stop_time - t);
+                dt = std::min(cfl * dx / speed, stop_time - t);
                 if (!(t + dt > t)) throw std::runtime_error("MMS timestep failed to advance time");
             }
             const auto coeff = unitiger_time::coefficients(integrator, stage);
@@ -221,8 +220,8 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
 
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
         unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator) {
-    if (n != 8 && (!(final_time > 0.0) || !std::isfinite(final_time))) {
-        throw std::invalid_argument("Fine MMS grids require the 8^3 final time");
+    if (!(final_time > 0.0) || !std::isfinite(final_time)) {
+        throw std::invalid_argument("MMS final time must be positive and finite");
     }
     switch (n) {
     case 8:  return evolve<8>(final_time, selected, reconstruction, integrator);

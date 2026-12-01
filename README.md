@@ -50,7 +50,7 @@ mkdir -p runs/sod
 (cd runs/sod && ../../build/unitiger sod --stop-time 0.1)
 ```
 
-Select the experiment with `unitiger NAME` or `unitiger --problem NAME`. The default experiment evolves a 64 × 64 Kepler disk to time 1. The same grid supports `contact`, `kh` (Kelvin–Helmholtz), and `blast` (Sedov, requires `OCTOTIGER_WITH_BLAST_TEST=ON`). The Sod shock tube uses an 8 × 8 × 8 grid. Each run writes Silo snapshots, field integrals in `sums.dat`, absolute field integrals in `mags.dat`, and elapsed seconds in `time.dat`.
+Select the experiment with `unitiger NAME` or `unitiger --problem NAME`. Ordinary runs stop at time 1 by default. Use `--stop-time` to choose a different final time. The default experiment evolves a 64 × 64 Kepler disk. The same grid supports `contact`, `kh` (Kelvin–Helmholtz), and `blast` (Sedov, requires `OCTOTIGER_WITH_BLAST_TEST=ON`). The Sod shock tube uses an 8 × 8 × 8 grid. Each run writes Silo snapshots, field integrals in `sums.dat`, absolute field integrals in `mags.dat`, and elapsed seconds in `time.dat`.
 
 Select spatial reconstruction and time integration independently. The defaults are `--reconstruction=weno3` and `--time_integrator=rk3`.
 
@@ -82,19 +82,19 @@ taskset -c 18 unitiger convergence --reconstruction=weno4 --time_integrator=rk4
 
 Build Unitiger with the double-precision FFTW3 development library, then run `unitiger --mms` (also `unitiger mms`) from a directory for the results. This runs the selected 3D reconstruction and Riemann solver on a smooth, time-dependent manufactured flow with periodic boundaries. The HLLC study includes the flux of the prescribed potential in both the numerical energy equation and the analytic forcing. Both modes use the same exact fields, with no self-gravity solve or rotation.
 
-The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier spectrum at every resolution. It computes the continuous Euler forcing independently of the hydro stencil and uses cell averages for initialization, forcing, and comparison. The 8³ grid takes 48 full steps with the selected time integrator. The full-step CFL is 1/6 for RK1–RK3 and 1 for RK4. The 16³ and 32³ grids use the same CFL and stop at their method’s coarse-grid final time.
+The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier spectrum at every resolution. It computes the continuous Euler forcing independently of the hydro stencil and uses cell averages for initialization, forcing, and comparison. The 8³, 16³, and 32³ grids each evolve to time 1. Unitiger clips the last step on each grid to reach that time exactly. The full-step CFL is 1/6 for RK1–RK3 and 1 for RK4.
 
 Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the reconstruction, time integrator, Riemann solver, build’s Git revision, absolute and relative L1, L2 and L∞ errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
 
 ### Measuring shock tube convergence
 
-Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of a unit interval separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 0.2 with the selected time integrator at full-step CFL 1/6 for RK1–RK3 or 1 for RK4. At this time all waves are inside the domain.
+Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of [−2.5, 2.5] separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 1 with the selected time integrator at full-step CFL 1/6 for RK1–RK3 or 1 for RK4. At this time all waves are inside the domain.
 
 The timestamped `unitiger-sod-convergence-YYYY-MM-DD_HHMMSS.txt` report compares density, momentum, and gas energy with exact cell averages across the rarefaction, contact, and shock. Every study reports orders for L1, L2 and L∞. Absolute L∞ is the largest cell error, and relative L∞ divides it by the largest exact cell magnitude on the same grid. Use `unitiger sod-convergence --riemann=legacy` for the original solver. The existing `unitiger sod` command runs the three-dimensional shock tube and writes snapshots.
 
 ### Measuring contact advection
 
-`unitiger contact-discontinuity` and `unitiger contact-wave` run the individual contact studies. Both use a unit interval, pressure 1, constant subsonic velocity 0.5, and an ideal gas with γ = 1.4. The discontinuity at the origin separates densities 1 and 0.5 and uses transmissive boundaries. The periodic wave has density 1 + 0.1 sin(2π(x − 0.5t)). Both run to time 0.2 on the same six grids as Sod. The reference is the translated profile averaged over each cell, including the cell crossed by the moving jump. Each contact report also gives the maximum deviations from the prescribed pressure and velocity.
+`unitiger contact-discontinuity` and `unitiger contact-wave` run the individual contact studies. Both use pressure 1, constant subsonic velocity 0.5, and an ideal gas with γ = 1.4. The discontinuity on [−2.5, 2.5] starts at the origin between densities 1 and 0.5, reaches x = 0.5 at time 1, and uses transmissive boundaries. The periodic wave on [−0.5, 0.5] has density 1 + 0.1 sin(2π(x − 0.5t)). Both run to time 1 with the same six cell counts as Sod. The reference is the translated profile averaged over each cell, including the cell crossed by the moving jump. Each contact report also gives the maximum deviations from the prescribed pressure and velocity.
 
 ## Citing
 

@@ -28,7 +28,7 @@ struct grid_result {
     unitiger_riemann::fallback_counts fallbacks;
 };
 
-// The 8^3 run takes 48 untrimmed CFL steps. Pass its final_time to finer grids.
+// Each resolution clips its final CFL step to the specified final time.
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
         unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3);
 

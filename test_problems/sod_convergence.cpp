@@ -31,8 +31,8 @@ void check_waves() {
     near("contact", waves.contact, 0.92745262004894995);
     near("shock", waves.shock, 1.7521557320301782);
 
-    // Sample all five regions at two times along the same x/t rays.
-    for (double t : {0.08, 0.2}) {
+    // Sample all five regions at multiple times along the same x/t rays.
+    for (double t : {0.08, 0.2, 1.0}) {
         check_state(unitiger_sod::point_state(-1.5*t, t), 1.0, 0.0, 2.5);
         check_state(unitiger_sod::point_state(-0.5*t, t), 0.60293769649818088,
             0.34328054591268131, 1.3289024399516989);
@@ -66,18 +66,18 @@ void check_integrals() {
     // Before either wave reaches the outflow boundary, only the pressure
     // flux difference, p_L - p_R = 0.9, changes the integral of momentum.
     constexpr int cells = 63;
-    const double dx = 1.0/cells;
-    for (double t : {0.0, 0.08, 0.2}) {
+    const double dx = 5.0/cells;
+    for (double t : {0.0, 0.2, 1.0}) {
         double mass = 0, momentum = 0, energy = 0;
         for (int i = 0; i < cells; ++i) {
-            const auto u = unitiger_sod::cell_average(-0.5+i*dx, -0.5+(i+1)*dx, t);
+            const auto u = unitiger_sod::cell_average(-2.5+i*dx, -2.5+(i+1)*dx, t);
             mass += dx*u.density;
             momentum += dx*u.momentum;
             energy += dx*u.energy;
         }
-        near("integrated mass", mass, 0.5625);
+        near("integrated mass", mass, 5*0.5625);
         near("integrated momentum", momentum, 0.9*t);
-        near("integrated energy", energy, 1.375);
+        near("integrated energy", energy, 5*1.375);
     }
 }
 
@@ -89,14 +89,14 @@ void check_contacts() {
     const auto check_contact=[](const auto& u, double rho) {
         check_state(u,rho,0.5*rho,2.5+0.125*rho);
     };
-    for (double time : {0.0,0.2}) {
+    for (double time : {0.0,0.2,1.0}) {
         const double shift=0.5*time;
         check_contact(discontinuity_average(shift-0.2,shift,time),1.0);
         check_contact(discontinuity_average(shift,shift+0.2,time),0.5);
         check_contact(discontinuity_average(shift-0.025,shift+0.075,time),0.625);
     }
     const double pi=std::acos(-1.0);
-    for (double time : {0.0,0.2,2.5}) {
+    for (double time : {0.0,0.2,1.0,2.5}) {
         const double shift=0.5*time;
         // The average of the positive half-cycle of a sine is 2/pi.
         // Moving that interval an extra period checks wraparound as well.
