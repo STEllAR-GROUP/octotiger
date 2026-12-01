@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -32,7 +33,7 @@ void near(const char* label, double value, double expected) {
 
 state make_state(double rho, double p, const vec& v, double entropy, double phi) {
     const double kinetic = 0.5*rho*(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
-    return {rho, p/(gamma_gas-1) + kinetic, rho*entropy, rho*phi,
+    return {rho, p/(phys::fgamma_-1) + kinetic, rho*entropy, rho*phi,
         rho*v[0], rho*v[1], rho*v[2], 0.25*rho, -0.5*rho, 0.75*rho,
         rho/2, rho/4, rho/8, rho/16, rho/16};
 }
@@ -59,8 +60,8 @@ state solve(const state& ul, double pl, const state& ur, double pr, int dim,
     double sl, sr;
     const auto used = unitiger_riemann::face_flux<3, phys>(ul, ur, dim, x, face_speed, f, sl, sr);
     if (used != expected_method) throw std::runtime_error("Unexpected Riemann solver branch");
-    const double cl = std::sqrt(gamma_gas*pl/ul[0]);
-    const double cr = std::sqrt(gamma_gas*pr/ur[0]);
+    const double cl = std::sqrt(phys::fgamma_*(pl/ul[0]));
+    const double cr = std::sqrt(phys::fgamma_*(pr/ur[0]));
     const double vl = ul[phys::sx_i+dim]/ul[0] - face_speed;
     const double vr = ur[phys::sx_i+dim]/ur[0] - face_speed;
     near("left full Davis speed", sl, std::min(vl-cl, vr-cr));
@@ -117,6 +118,23 @@ void check_hll_fallback() {
     }
 }
 
+void check_unselected_star() {
+    // MathLib's Full Davis shear regression. All input components are finite.
+    // The contact lies at the face and selects the left star, but the right
+    // star-energy numerator 64*rho overflows. The HLL middle is admissible.
+    phys::set_fgamma(2.0);
+    const double rho = std::ldexp(1.0, std::numeric_limits<double>::max_exponent-6);
+    const double p = 8*rho;
+    const auto ul = make_state(rho, p, {0, 0, 0}, 1, 0);
+    const auto ur = make_state(rho, p, {0, 4, 0}, 1, 0);
+    const auto f = solve(ul, p, ur, p, 0, 0.0, method::hll);
+    near("unselected star HLL mass flux", f[phys::rho_i], 0);
+    near("unselected star HLL pressure", f[phys::sx_i]/rho, 8);
+    near("unselected star HLL shear flux", f[phys::sy_i]/rho, -8);
+    near("unselected star HLL energy flux", f[phys::egas_i]/rho, -16);
+    phys::set_fgamma(gamma_gas);
+}
+
 void check_exact_fallback() {
     // The entropy tracer supplies the thermal energy in these cold streams.
     // HLLC predicts negative star pressure and HLL predicts negative middle
@@ -138,6 +156,15 @@ void check_exact_fallback() {
     }
 }
 
+void check_collapsed_wave_speeds() {
+    // The entropy tracer resolves the cold gas pressure even though adding
+    // the sound speed to the normal velocity rounds to the velocity itself.
+    const double p = 1e-40;
+    const auto u = make_state(1.0, p, {1, 0, 0}, std::pow(p/(gamma_gas-1), 1/gamma_gas), -0.25);
+    const auto f = solve(u, p, u, p, 0, 0.0, method::exact);
+    const auto expected = physical_flux(u, p, 0, 0.0);
+    for (std::size_t i = 0; i < f.size(); ++i) near("cold gas flux", f[i], expected[i]);
+}
 
 void check_exact_shock_and_vacuum() {
     // Standard Sod solution sampled in the left star behind the rarefaction.
@@ -156,6 +183,8 @@ int main() {
     check_contacts_and_supersonic_fluxes();
     check_sod();
     check_hll_fallback();
+    check_unselected_star();
     check_exact_fallback();
+    check_collapsed_wave_speeds();
     check_exact_shock_and_vacuum();
 }

@@ -1,5 +1,5 @@
 // Adapted from Dominic C. Marcello's MathLib HLLC and HLL solvers:
-// https://github.com/dmarce1/mathlib/tree/c7e7cf3ed2c9016558bf89555fd1749613c8bf7b/include/mathlib/riemann
+// https://github.com/dmarce1/mathlib/tree/4bbad342cd6c5d8a223c4f17c4b950663de1f50b/include/mathlib/riemann
 #pragma once
 
 #include "octotiger/unitiger/riemann_exact.hpp"
@@ -22,21 +22,60 @@ struct side {
     double velocity; // normal velocity relative to the face
     double pressure;
     double sound;
+    double transverse_kinetic; // energy density in the transverse momenta
 };
 
-template<class Phys>
+template<typename Real, int D, class Phys>
+bool ideal_primitive(const std::vector<double>& u, int dim, double face_speed, side& a) {
+    const Real inv_rho = Real(1) / static_cast<Real>(a.rho);
+    if (!std::isfinite(inv_rho)) return false;
+    const Real normal = static_cast<Real>(u[Phys::sx_i+dim])*inv_rho;
+    Real transverse = 0;
+    for (int d = 0; d < D; ++d) {
+        if (d == dim) continue;
+        const Real m = u[Phys::sx_i+d];
+        transverse += (Real(0.5)*m)*(m*inv_rho);
+    }
+    const Real kinetic = (Real(0.5)*u[Phys::sx_i+dim])*normal + transverse;
+    if (!std::isfinite(kinetic)) return false;
+    Real internal = static_cast<Real>(u[Phys::egas_i]) - kinetic;
+    if (internal <= Phys::de_switch_1 * static_cast<Real>(u[Phys::egas_i])) {
+        internal = std::pow(static_cast<Real>(u[Phys::tau_i]), static_cast<Real>(Phys::fgamma_));
+    }
+    const Real pressure = (Phys::fgamma_-Real(1))*internal;
+    a.pressure = static_cast<double>(pressure);
+    a.sound = static_cast<double>(std::sqrt(Phys::fgamma_*(pressure*inv_rho)));
+    a.velocity = static_cast<double>(normal-face_speed);
+    a.transverse_kinetic = static_cast<double>(transverse);
+    return a.pressure > 0.0 && std::isfinite(a.pressure) && a.sound > 0.0 && std::isfinite(a.sound)
+        && std::isfinite(a.velocity) && std::isfinite(a.transverse_kinetic);
+}
+
+template<int D, class Phys>
 side primitive(const std::vector<double>& u, int dim, double face_speed) {
     const double rho = u[Phys::rho_i];
     if (!(rho > 0.0 && std::isfinite(rho))) {
         throw std::domain_error("Unitiger Riemann solver requires positive finite density");
     }
-    double p, v, c;
-    Phys::to_prim(u, p, v, c, dim);
-    v -= face_speed;
-    if (!(p > 0.0 && std::isfinite(p) && std::isfinite(v) && c >= 0.0 && std::isfinite(c))) {
-        throw std::domain_error("Unitiger Riemann solver requires physical face states");
+    side a{u, rho};
+    if (Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0) {
+        // Use Unitiger's dual-energy switch and avoid squaring a momentum
+        // before dividing by density. Retry wider only after an invalid result.
+        if (ideal_primitive<double,D,Phys>(u, dim, face_speed, a)
+            || ideal_primitive<long double,D,Phys>(u, dim, face_speed, a)) return a;
+    } else {
+        Phys::to_prim(u, a.pressure, a.velocity, a.sound, dim);
+        a.velocity -= face_speed;
+        a.transverse_kinetic = 0.0;
+        for (int d = 0; d < D; ++d) {
+            if (d == dim) continue;
+            const double m = u[Phys::sx_i+d];
+            a.transverse_kinetic += (0.5*m)*(m/rho);
+        }
+        if (a.pressure > 0.0 && std::isfinite(a.pressure) && a.sound > 0.0 && std::isfinite(a.sound)
+            && std::isfinite(a.velocity) && std::isfinite(a.transverse_kinetic)) return a;
     }
-    return {u, rho, v, p, c};
+    throw std::domain_error("Unitiger Riemann solver requires physical face states");
 }
 
 template<int D>
@@ -49,8 +88,8 @@ struct star_state {
     double density, energy, pressure;
 };
 
-template<int D, class Phys>
-bool star(const side& a, int dim, double face_speed, double wave,
+template<class Phys>
+bool star(const side& a, double face_speed, double wave,
           double contact, double q, star_state& result) {
     const double delta = contact - a.velocity;
     const double p = a.pressure + q * delta;
@@ -61,14 +100,8 @@ bool star(const side& a, int dim, double face_speed, double wave,
     // advecting velocity are measured relative to the moving face.
     const double energy = ((wave-a.velocity) * a.u[Phys::egas_i]
         - a.pressure * (a.velocity+face_speed) + p*normal) / (wave-contact);
-    double velocity_squared = normal * normal;
-    for (int d = 0; d < D; ++d) {
-        if (d == dim) continue;
-        const double transverse = a.u[Phys::sx_i+d] / a.rho;
-        velocity_squared += transverse * transverse;
-    }
-    if (!(rho > 0.0 && std::isfinite(rho) && std::isfinite(energy)
-          && energy > (0.5*rho)*velocity_squared)) return false;
+    const double internal_energy = energy - (0.5*rho*normal)*normal - (rho/a.rho)*a.transverse_kinetic;
+    if (!(rho > 0.0 && std::isfinite(rho) && internal_energy > 0.0 && std::isfinite(internal_energy))) return false;
     result = {rho, energy, p};
     return true;
 }
@@ -76,7 +109,6 @@ bool star(const side& a, int dim, double face_speed, double wave,
 template<int D, class Phys>
 bool hllc(const side& l, const side& r, int dim, double face_speed,
           double sl, double sr, euler_flux<D>& f) {
-    if (!(sl <= sr && std::isfinite(sl) && std::isfinite(sr))) return false;
     if (sl >= 0.0 || sr <= 0.0) {
         const side& a = sl >= 0.0 ? l : r;
         f.mass = a.velocity * a.rho;
@@ -93,8 +125,8 @@ bool hllc(const side& l, const side& r, int dim, double face_speed,
     if (!(sl < contact && contact < sr)) return false;
 
     star_state left_star, right_star;
-    if (!star<D,Phys>(l, dim, face_speed, sl, contact, ql, left_star) ||
-        !star<D,Phys>(r, dim, face_speed, sr, contact, qr, right_star)) return false;
+    if (!star<Phys>(l, face_speed, sl, contact, ql, left_star) ||
+        !star<Phys>(r, face_speed, sr, contact, qr, right_star)) return false;
     const auto& s = contact >= 0.0 ? left_star : right_star;
     const auto& a = contact >= 0.0 ? l : r;
     f.mass = s.density * contact;
@@ -193,18 +225,22 @@ template<int D, class Phys>
 method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, int dim,
                  const std::array<double,D>& x, double face_speed, std::vector<double>& flux,
                  double& sl, double& sr) {
-    const auto l = detail::primitive<Phys>(ul, dim, face_speed);
-    const auto r = detail::primitive<Phys>(ur, dim, face_speed);
+    static_assert(D >= 1 && D <= 3);
+    if (dim < 0 || dim >= D) throw std::out_of_range("Unitiger Riemann axis is out of range");
+    const auto l = detail::primitive<D,Phys>(ul, dim, face_speed);
+    const auto r = detail::primitive<D,Phys>(ur, dim, face_speed);
     sl = std::min(l.velocity-l.sound, r.velocity-r.sound);
     sr = std::max(l.velocity+l.sound, r.velocity+r.sound);
     if (!(std::isfinite(sl) && std::isfinite(sr))) {
         throw std::runtime_error("Full Davis wave speeds are not representable");
     }
     detail::euler_flux<D> f;
-    if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-        && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hllc;
-    if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-        && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hll;
+    if (sl < sr) {
+        if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+            && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hllc;
+        if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+            && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hll;
+    }
     detail::exact<D,Phys>(l, r, dim, face_speed, f);
     if (!detail::store<long double,D,Phys>(l, r, x, f, flux)) {
         throw std::runtime_error("Exact Unitiger Riemann flux is not representable");

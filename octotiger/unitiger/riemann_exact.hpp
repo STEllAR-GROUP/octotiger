@@ -1,5 +1,5 @@
 // Exact ideal-gas Riemann sampler adapted from Dominic C. Marcello's MathLib.
-// https://github.com/dmarce1/mathlib/blob/c7e7cf3ed2c9016558bf89555fd1749613c8bf7b/include/mathlib/riemann/exact.hpp
+// https://github.com/dmarce1/mathlib/blob/4bbad342cd6c5d8a223c4f17c4b950663de1f50b/include/mathlib/riemann/exact.hpp
 #pragma once
 
 #include <algorithm>
