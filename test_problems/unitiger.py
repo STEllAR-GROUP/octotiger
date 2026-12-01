@@ -85,7 +85,7 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
             raise RuntimeError(f"{problem} {field} errors failed to converge: {coarse} -> {fine}")
         if problem == "contact-wave":
             expected = 4 if spatial == "weno4" else 3
-            for norm in (0, 1):
+            for norm in (0, 1, 2):
                 order = math.log2(errors[256, field][norm] / fine[norm])
                 if abs(order-expected) >= 0.2:
                     raise RuntimeError(f"{problem} {field} expected order {expected}, measured {order:.2f}")
