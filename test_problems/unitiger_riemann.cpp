@@ -6,6 +6,7 @@
 #include "octotiger/unitiger/physics.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
 #include "octotiger/unitiger/riemann.hpp"
+#include "octotiger/unitiger/riemann_hllc_simd.hpp"
 
 #include <algorithm>
 #include <array>
@@ -118,6 +119,13 @@ void check_hll_fallback() {
     }
 }
 
+struct face_case {
+    state left, right;
+    method expected;
+};
+
+void compare_four_lanes(const std::array<face_case,4>& face, int dim);
+
 void check_unselected_star() {
     // MathLib's Full Davis shear regression. All input components are finite.
     // The contact lies at the face and selects the left star, but the right
@@ -132,6 +140,9 @@ void check_unselected_star() {
     near("unselected star HLL pressure", f[phys::sx_i]/rho, 8);
     near("unselected star HLL shear flux", f[phys::sy_i]/rho, -8);
     near("unselected star HLL energy flux", f[phys::egas_i]/rho, -16);
+    const auto regular=make_state(1.0, 1.0, {}, 1.0, 0.25);
+    const face_case fast{regular,regular,method::hllc};
+    compare_four_lanes({fast,fast,face_case{ul,ur,method::hll},fast}, 0);
     phys::set_fgamma(gamma_gas);
 }
 
@@ -164,6 +175,85 @@ void check_collapsed_wave_speeds() {
     const auto f = solve(u, p, u, p, 0, 0.0, method::exact);
     const auto expected = physical_flux(u, p, 0, 0.0);
     for (std::size_t i = 0; i < f.size(); ++i) near("cold gas flux", f[i], expected[i]);
+    const auto regular=make_state(1.0, 1.0, {}, 1.0, 0.25);
+    const face_case fast{regular,regular,method::hllc};
+    compare_four_lanes({fast,fast,fast,face_case{u,u,method::exact}}, 0);
+}
+
+void compare_four_lanes(const std::array<face_case,4>& face, int dim) {
+    constexpr int fields = phys::spc_i+5;
+    std::array<double,4*fields> left, right, flux;
+    std::array<double,4> face_speed, max_speed;
+    std::array<std::array<double,4>,3> points;
+#ifndef NDEBUG
+    flux.fill(std::numeric_limits<double>::signaling_NaN());
+    max_speed.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    for (int lane=0; lane<4; ++lane) {
+        int tangent=0;
+        for (int d=0; d<3; ++d) {
+            points[d][lane]=x[d];
+            if (d!=dim)
+                points[d][lane] += (lane & (1 << tangent++) ? 1.0 : -1.0)/(4*std::sqrt(3.0));
+        }
+        constexpr double omega=0.125;
+        face_speed[lane]=dim==0 ? -omega*points[1][lane] : dim==1 ? omega*points[0][lane] : 0.0;
+        for (int f=0; f<fields; ++f) {
+            left[4*f+lane]=face[lane].left[f];
+            right[4*f+lane]=face[lane].right[f];
+        }
+    }
+    unitiger_riemann::fallback_counts counts{7,11}, expected_counts=counts;
+    unitiger_riemann::hllc_face4(left.data(), right.data(), fields, dim, points, face_speed,
+        flux.data(), max_speed, &counts);
+    for (int lane=0; lane<4; ++lane) {
+        const auto& [ul,ur,expected_method]=face[lane];
+        const vec point{points[0][lane],points[1][lane],points[2][lane]};
+        auto scalar=ul;
+        double sl,sr;
+        const auto used=unitiger_riemann::face_flux<3,phys>(ul, ur, dim, point, face_speed[lane], scalar, sl, sr);
+        if (used!=expected_method) throw std::runtime_error("Incorrect scalar branch in SIMD test fixture");
+        expected_counts.hll += used==method::hll;
+        expected_counts.exact += used==method::exact;
+        near("SIMD point CFL speed", max_speed[lane], std::max(-sl,sr));
+        for (int f=0; f<fields; ++f) near("SIMD point flux", flux[4*f+lane], scalar[f]);
+    }
+    if (counts.hll!=expected_counts.hll || counts.exact!=expected_counts.exact)
+        throw std::runtime_error("SIMD face counted the wrong fallback lanes");
+}
+
+void check_four_point_faces() {
+    for (int dim=0; dim<3; ++dim) {
+        const auto fluid=[dim](double rho, double pressure, double normal, double shear, double phi) {
+            vec v{};
+            v[dim]=normal;
+            v[(dim+1)%3]=shear;
+            auto u=make_state(rho, pressure, v, 1+0.25*shear, phi);
+            if (phi>0) std::reverse(u.begin()+phys::spc_i,u.end());
+            return u;
+        };
+        const auto sod_left=fluid(1.0, 1.0, 0.0, 0.25, -2.0);
+        const auto sod_right=fluid(0.125, 0.1, 0.0, -0.5, 3.0);
+        // Two supersonic lanes and both subsonic contact signs, all on one face.
+        std::array<face_case,4> face{{
+            {fluid(1.0,0.75,4.0,0.25,-2.0), fluid(0.5,0.9,3.5,-0.5,3.0), method::hllc},
+            {fluid(1.0,0.75,-3.5,0.25,-2.0), fluid(0.5,0.9,-4.0,-0.5,3.0), method::hllc},
+            {sod_left, sod_right, method::hllc},
+            {sod_right, sod_left, method::hllc}
+        }};
+        compare_four_lanes(face, dim);
+
+        // Turn just one lane into an expansion requiring HLL, then another
+        // into a dual-energy rarefaction requiring the exact solver.
+        face[0]={fluid(1,0.4,-1.5,0.25,-2), fluid(0.4,0.32,1.25,-0.125,1.5), method::hll};
+        compare_four_lanes(face, dim);
+        face[1]={fluid(1,gamma_gas-1,-1,0,-2), fluid(1,gamma_gas-1,1,0,3), method::exact};
+        face[1].left[phys::egas_i]=face[1].right[phys::egas_i]=0.5;
+        for (int i=0; i<4; ++i) {
+            compare_four_lanes(face, dim);
+            std::rotate(face.begin(),face.begin()+1,face.end());
+        }
+    }
 }
 
 void check_exact_shock_and_vacuum() {
@@ -187,4 +277,5 @@ int main() {
     check_exact_fallback();
     check_collapsed_wave_speeds();
     check_exact_shock_and_vacuum();
+    check_four_point_faces();
 }

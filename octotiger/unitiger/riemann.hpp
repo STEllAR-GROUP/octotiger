@@ -190,9 +190,9 @@ void exact(const side& l, const side& r, int dim, double face_speed, euler_flux<
 
 // Keep the usual HLLC/HLL path in double. The final exact fallback also
 // widens concentration and torque products before rounding to stored fluxes.
-template<typename Real, int D, class Phys>
+template<typename Real, int D, class Phys, class Output>
 bool store(const side& l, const side& r, const std::array<double,D>& x,
-           const euler_flux<D>& f, std::vector<double>& flux) {
+           const euler_flux<D>& f, Output& flux) {
     const auto& donor = f.mass >= 0.0 ? l : r;
     const Real transport = static_cast<Real>(f.mass) / donor.rho;
     flux[Phys::rho_i] = f.mass;
@@ -216,14 +216,17 @@ bool store(const side& l, const side& r, const std::array<double,D>& x,
             flux[Phys::lx_i+d] = transport*donor.u[Phys::lx_i+d] + x[j]*stress[k] - x[k]*stress[j];
         }
     }
-    return std::all_of(flux.begin(), flux.end(), [](double value) { return std::isfinite(value); });
+    for (std::size_t field = 0; field < flux.size(); ++field) {
+        if (!std::isfinite(flux[field])) return false;
+    }
+    return true;
 }
 
 } // namespace detail
 
-template<int D, class Phys>
+template<int D, class Phys, class Output>
 method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, int dim,
-                 const std::array<double,D>& x, double face_speed, std::vector<double>& flux,
+                 const std::array<double,D>& x, double face_speed, Output& flux,
                  double& sl, double& sr) {
     static_assert(D >= 1 && D <= 3);
     if (dim < 0 || dim >= D) throw std::out_of_range("Unitiger Riemann axis is out of range");

@@ -7,11 +7,11 @@ add_subdirectory(eos)
 add_subdirectory(fmm)
 
 add_executable(unitiger_weno_test unitiger_weno.cpp)
-target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib)
+target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
 add_test(NAME tests.unitiger.weno3 COMMAND unitiger_weno_test)
 
 add_executable(unitiger_riemann_test unitiger_riemann.cpp)
-target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib)
+target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib unitiger_face_flux)
 add_test(NAME tests.unitiger.riemann_flux COMMAND unitiger_riemann_test)
 
 add_executable(unitiger_sod_reference_test sod_convergence.cpp)

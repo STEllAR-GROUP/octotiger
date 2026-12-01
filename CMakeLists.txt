@@ -668,6 +668,16 @@ if(OCTOTIGER_WITH_KOKKOS)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_KOKKOS)
 endif()
 
+# Compile only the four-point face kernel for the configured host ISA. Its
+# scalar-array interface also lets tests exercise the same object as Unitiger.
+add_library(unitiger_face_flux OBJECT src/unitiger/riemann_hllc_simd.cpp)
+target_link_libraries(unitiger_face_flux PRIVATE hydrolib)
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  separate_arguments(unitiger_face_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+  target_compile_options(unitiger_face_flux PRIVATE ${unitiger_face_arch}
+    -fno-fast-math -ffp-contract=off)
+endif()
+
 # Unitiger executable
 add_hpx_executable(
   unitiger
@@ -684,6 +694,7 @@ add_hpx_executable(
     ${hydro_header_files}
 )
 set_property(TARGET unitiger PROPERTY FOLDER "Octo-Tiger")
+target_link_libraries(unitiger PRIVATE unitiger_face_flux)
 
 foreach(target octotiger unitiger)
   target_link_libraries(${target} PRIVATE octotiger_stacktrace)

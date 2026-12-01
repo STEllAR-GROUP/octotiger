@@ -237,6 +237,47 @@ void check_face_quadrature() {
             near("analytic face-averaged momentum flux", f[axis][ph::sx_i+axis][i], normal_flux+p, 1e-13);
         }
     }
+    if constexpr (D==3) {
+        // Check the rotating face's averaged flux and CFL witness using the
+        // independent scalar solver and the exact affine trace at each point.
+        constexpr double omega=0.375;
+        unitiger_reconstruction::stage_capture<D> capture;
+        const auto timestep=unitiger_reconstruction::stage_flux(unitiger_reconstruction::scheme::weno3,
+            unitiger_riemann::solver::hllc, computer, u, f, x, omega, nullptr, &capture);
+        const g geometry;
+        double max_speed=0.0;
+        std::vector<double> trace(nf), scalar_flux(nf);
+        for (int axis=0; axis<3; ++axis) {
+            const auto& cells=geometry.get_indexes(g::H_BW, g::face_pts()[axis][0]);
+            for (std::size_t face=0; face<cells.size(); ++face) {
+                const int cell=cells[face];
+                state averaged{};
+                for (int q=0; q<4; ++q) {
+                    const auto offset=face_point(axis,0,q);
+                    point at;
+                    for (int d=0; d<3; ++d) at[d]=x[d][cell]+h*offset[d];
+                    for (int field=0; field<nf; ++field) trace[field]=u[field][cell];
+                    for (int d=0; d<3; ++d) for (int t=0; t<3; ++t)
+                        trace[ph::sx_i+d]+=h*offset[t]*grad[d][t];
+                    for (int field=0; field<nf; ++field) for (int side=0; side<2; ++side)
+                        near("captured Gauss point", capture.gauss[field][2*(4*axis+q)+side].at(face), trace[field], 1e-13);
+                    const double face_speed=axis==0 ? -omega*at[1] : axis==1 ? omega*at[0] : 0.0;
+                    double sl,sr;
+                    unitiger_riemann::face_flux<3,ph>(trace, trace, axis, at, face_speed, scalar_flux, sl, sr);
+                    max_speed=std::max({max_speed,-sl,sr});
+                    for (int field=0; field<nf; ++field) averaged[field]+=0.25*scalar_flux[field];
+                }
+                for (int field=0; field<nf; ++field)
+                    near("rotating face averaged flux", f[axis][field][cell], averaged[field], 1e-13);
+            }
+        }
+        near("largest Gauss-point speed", timestep.a, max_speed, 1e-13);
+        const point at{timestep.x,timestep.y,timestep.z};
+        const double face_speed=timestep.dim==0 ? -omega*at[1] : timestep.dim==1 ? omega*at[0] : 0.0;
+        double sl,sr;
+        unitiger_riemann::face_flux<3,ph>(timestep.ul, timestep.ur, timestep.dim, at, face_speed, scalar_flux, sl, sr);
+        near("CFL witness at reported Gauss point", std::max(-sl,sr), max_speed, 1e-13);
+    }
 }
 
 } // namespace
