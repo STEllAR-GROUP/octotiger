@@ -61,7 +61,7 @@ timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_typ
 				// why store this?
 				for (int f = 0; f < nf; f++) {
 					UR[f] = Q[f][d][i];
-					UL[f] = Q[f][geo::flip_dim(d, dim)][i - geo.H_DN[dim]];
+					UL[f] = Q[f][geo.flip_dim(d, dim)][i - geo.H_DN[dim]];
 				}
 				std::array < safe_real, NDIM > x;
 				std::array < safe_real, NDIM > vg;
