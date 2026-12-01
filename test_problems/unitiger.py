@@ -54,9 +54,16 @@ def main(binary, problem):
 
         run(binary, directory, "unknown-case", error="unknown-case")
         run(binary, directory, "--problem", "unknown-case", error="unknown-case")
+        run(binary, directory, "sod", "--riemann=other", error="Unknown Riemann solver")
         run(binary, directory, "sod", "-C")
         check_evolution(directory, problem)
         run(binary, directory, "--problem", "sod", "--compare")
+        run(binary, directory, "sod", "--riemann=hllc", "--compare")
+        run(binary, directory, "sod", "--riemann=legacy", "--compare", error="reference")
+        legacy = directory / "legacy"
+        legacy.mkdir()
+        run(binary, legacy, "sod", "--riemann=legacy", "-C")
+        run(binary, legacy, "sod", "--riemann=legacy", "--compare")
         first_state = directory / "SOD_U_test_1.data"
         saved_state = first_state.rename(first_state.with_suffix(".saved"))
         run(binary, directory, "sod", "--compare", error="reference")

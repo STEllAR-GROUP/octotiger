@@ -6,6 +6,10 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 
+add_executable(unitiger_riemann_test unitiger_riemann.cpp)
+target_link_libraries(unitiger_riemann_test PRIVATE Silo::silo hydrolib octolib)
+add_test(NAME tests.unitiger.riemann_flux COMMAND unitiger_riemann_test)
+
 add_executable(unitiger_mms_profile_test
     unitiger_mms.cpp ${PROJECT_SOURCE_DIR}/src/unitiger/mms_profile.cpp)
 target_include_directories(unitiger_mms_profile_test PRIVATE "${PROJECT_SOURCE_DIR}")

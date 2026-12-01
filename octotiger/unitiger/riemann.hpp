@@ -1,0 +1,215 @@
+// Adapted from Dominic C. Marcello's MathLib HLLC and HLL solvers:
+// https://github.com/dmarce1/mathlib/tree/c7e7cf3ed2c9016558bf89555fd1749613c8bf7b/include/mathlib/riemann
+#pragma once
+
+#include "octotiger/unitiger/riemann_exact.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+namespace unitiger_riemann {
+
+enum class method { hllc, hll, exact };
+
+namespace detail {
+
+struct side {
+    const std::vector<double>& u;
+    double rho;
+    double velocity; // normal velocity relative to the face
+    double pressure;
+    double sound;
+};
+
+template<class Phys>
+side primitive(const std::vector<double>& u, int dim, double face_speed) {
+    const double rho = u[Phys::rho_i];
+    if (!(rho > 0.0 && std::isfinite(rho))) {
+        throw std::domain_error("Unitiger Riemann solver requires positive finite density");
+    }
+    double p, v, c;
+    Phys::to_prim(u, p, v, c, dim);
+    v -= face_speed;
+    if (!(p > 0.0 && std::isfinite(p) && std::isfinite(v) && c >= 0.0 && std::isfinite(c))) {
+        throw std::domain_error("Unitiger Riemann solver requires physical face states");
+    }
+    return {u, rho, v, p, c};
+}
+
+template<int D>
+struct euler_flux {
+    double mass, energy;
+    std::array<double, D> momentum;
+};
+
+struct star_state {
+    double density, energy, pressure;
+};
+
+template<int D, class Phys>
+bool star(const side& a, int dim, double face_speed, double wave,
+          double contact, double q, star_state& result) {
+    const double delta = contact - a.velocity;
+    const double p = a.pressure + q * delta;
+    if (!(p > 0.0 && std::isfinite(p))) return false;
+    const double rho = q / (wave - contact);
+    const double normal = contact + face_speed;
+    // Rankine-Hugoniot energy in the lab frame; only the wave speeds and
+    // advecting velocity are measured relative to the moving face.
+    const double energy = ((wave-a.velocity) * a.u[Phys::egas_i]
+        - a.pressure * (a.velocity+face_speed) + p*normal) / (wave-contact);
+    double velocity_squared = normal * normal;
+    for (int d = 0; d < D; ++d) {
+        if (d == dim) continue;
+        const double transverse = a.u[Phys::sx_i+d] / a.rho;
+        velocity_squared += transverse * transverse;
+    }
+    if (!(rho > 0.0 && std::isfinite(rho) && std::isfinite(energy)
+          && energy > (0.5*rho)*velocity_squared)) return false;
+    result = {rho, energy, p};
+    return true;
+}
+
+template<int D, class Phys>
+bool hllc(const side& l, const side& r, int dim, double face_speed,
+          double sl, double sr, euler_flux<D>& f) {
+    if (!(sl <= sr && std::isfinite(sl) && std::isfinite(sr))) return false;
+    if (sl >= 0.0 || sr <= 0.0) {
+        const side& a = sl >= 0.0 ? l : r;
+        f.mass = a.velocity * a.rho;
+        for (int d = 0; d < D; ++d) f.momentum[d] = a.velocity * a.u[Phys::sx_i+d];
+        f.momentum[dim] += a.pressure;
+        f.energy = a.velocity * a.u[Phys::egas_i] + (a.velocity + face_speed)*a.pressure;
+        return true;
+    }
+    const double ql = l.rho * (sl-l.velocity);
+    const double qr = r.rho * (sr-r.velocity);
+    const double denominator = ql - qr;
+    if (!(std::isfinite(denominator) && denominator != 0.0)) return false;
+    const double contact = (r.pressure-l.pressure + ql*l.velocity - qr*r.velocity) / denominator;
+    if (!(sl < contact && contact < sr)) return false;
+
+    star_state left_star, right_star;
+    if (!star<D,Phys>(l, dim, face_speed, sl, contact, ql, left_star) ||
+        !star<D,Phys>(r, dim, face_speed, sr, contact, qr, right_star)) return false;
+    const auto& s = contact >= 0.0 ? left_star : right_star;
+    const auto& a = contact >= 0.0 ? l : r;
+    f.mass = s.density * contact;
+    const double transport = f.mass / a.rho;
+    for (int d = 0; d < D; ++d) f.momentum[d] = transport * a.u[Phys::sx_i+d];
+    const double normal = contact + face_speed;
+    f.momentum[dim] = f.mass * normal + s.pressure;
+    f.energy = contact * s.energy + normal * s.pressure;
+    return true;
+}
+
+template<int D, class Phys>
+bool hll(const side& l, const side& r, int dim, double face_speed,
+         double sl, double sr, euler_flux<D>& f) {
+    if (!(sl < 0.0 && sr > 0.0 && std::isfinite(sr-sl))) return false;
+    // The HLL intermediate state must have positive density and internal
+    // energy. The same weights also give the two-wave numerical flux.
+    const double inv_width = 1.0 / (sr-sl);
+    const double wl = (l.velocity-sl)*inv_width;
+    const double wr = (sr-r.velocity)*inv_width;
+    const double rho = wl*l.rho + wr*r.rho;
+    if (!(rho > 0.0 && std::isfinite(rho))) return false;
+
+    const double pl = l.pressure * (l.velocity+face_speed);
+    const double pr = r.pressure * (r.velocity+face_speed);
+    const double intermediate_energy = wl*l.u[Phys::egas_i] + wr*r.u[Phys::egas_i] + (pl-pr)*inv_width;
+    const double fl = sr*wl, fr = sl*wr;
+    f.mass = fl*l.rho + fr*r.rho;
+    f.energy = fl*l.u[Phys::egas_i] + fr*r.u[Phys::egas_i] + (sr*inv_width)*pl - (sl*inv_width)*pr;
+    double kinetic = 0.0;
+    for (int d = 0; d < D; ++d) {
+        const auto ml = l.u[Phys::sx_i+d], mr = r.u[Phys::sx_i+d];
+        double m = wl*ml + wr*mr;
+        if (d == dim) m += (l.pressure-r.pressure)*inv_width;
+        kinetic += (0.5*m)*(m/rho);
+        f.momentum[d] = fl*ml + fr*mr;
+    }
+    f.momentum[dim] += (sr*inv_width)*l.pressure - (sl*inv_width)*r.pressure;
+    return std::isfinite(intermediate_energy) && intermediate_energy > kinetic;
+}
+
+template<int D, class Phys>
+void exact(const side& l, const side& r, int dim, double face_speed, euler_flux<D>& f) {
+    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0) {
+        throw std::runtime_error("Exact Riemann fallback requires an ideal-gas equation of state");
+    }
+    const auto s = sample_exact(l.rho, l.velocity, l.pressure, r.rho, r.velocity, r.pressure, Phys::fgamma_);
+    const auto& a = s.left ? l : r;
+    const long double normal = s.velocity + face_speed;
+    const long double mass = s.rho*s.velocity;
+    long double speed_squared = 0.0L;
+    for (int d = 0; d < D; ++d) {
+        const long double v = d == dim ? normal : static_cast<long double>(a.u[Phys::sx_i+d])/a.rho;
+        speed_squared += v*v;
+        f.momentum[d] = static_cast<double>(mass*v + (d == dim ? s.pressure : 0.0L));
+    }
+    f.mass = static_cast<double>(mass);
+    f.energy = static_cast<double>(s.velocity * (s.pressure/(Phys::fgamma_-1.0L) + 0.5L*s.rho*speed_squared)
+                                   + normal*s.pressure);
+}
+
+// Keep the usual HLLC/HLL path in double. The final exact fallback also
+// widens concentration and torque products before rounding to stored fluxes.
+template<typename Real, int D, class Phys>
+bool store(const side& l, const side& r, const std::array<double,D>& x,
+           const euler_flux<D>& f, std::vector<double>& flux) {
+    const auto& donor = f.mass >= 0.0 ? l : r;
+    const Real transport = static_cast<Real>(f.mass) / donor.rho;
+    flux[Phys::rho_i] = f.mass;
+    flux[Phys::tau_i] = transport * donor.u[Phys::tau_i];
+    flux[Phys::pot_i] = transport * donor.u[Phys::pot_i]; // U_pot = rho * phi
+    flux[Phys::egas_i] = f.energy + flux[Phys::pot_i];
+    for (std::size_t s = Phys::spc_i; s < flux.size(); ++s) flux[s] = transport * donor.u[s];
+    std::array<Real,D> stress;
+    for (int d = 0; d < D; ++d) {
+        flux[Phys::sx_i+d] = f.momentum[d];
+        stress[d] = f.momentum[d] - transport * donor.u[Phys::sx_i+d];
+    }
+    // L contains intrinsic angular momentum and x cross momentum. Advect
+    // its intrinsic part with mass and use the numerical momentum flux for
+    // the orbital part, including the pressure torque at the face position.
+    if constexpr (D == 2) {
+        flux[Phys::lx_i] = transport*donor.u[Phys::lx_i] + x[0]*stress[1] - x[1]*stress[0];
+    } else if constexpr (D == 3) {
+        for (int d = 0; d < D; ++d) {
+            const int j = (d+1)%3, k = (d+2)%3;
+            flux[Phys::lx_i+d] = transport*donor.u[Phys::lx_i+d] + x[j]*stress[k] - x[k]*stress[j];
+        }
+    }
+    return std::all_of(flux.begin(), flux.end(), [](double value) { return std::isfinite(value); });
+}
+
+} // namespace detail
+
+template<int D, class Phys>
+method face_flux(const std::vector<double>& ul, const std::vector<double>& ur, int dim,
+                 const std::array<double,D>& x, double face_speed, std::vector<double>& flux,
+                 double& sl, double& sr) {
+    const auto l = detail::primitive<Phys>(ul, dim, face_speed);
+    const auto r = detail::primitive<Phys>(ur, dim, face_speed);
+    sl = std::min(l.velocity-l.sound, r.velocity-r.sound);
+    sr = std::max(l.velocity+l.sound, r.velocity+r.sound);
+    if (!(std::isfinite(sl) && std::isfinite(sr))) {
+        throw std::runtime_error("Full Davis wave speeds are not representable");
+    }
+    detail::euler_flux<D> f;
+    if (detail::hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+        && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hllc;
+    if (detail::hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
+        && detail::store<double,D,Phys>(l, r, x, f, flux)) return method::hll;
+    detail::exact<D,Phys>(l, r, dim, face_speed, f);
+    if (!detail::store<long double,D,Phys>(l, r, x, f, flux)) {
+        throw std::runtime_error("Exact Unitiger Riemann flux is not representable");
+    }
+    return method::exact;
+}
+
+} // namespace unitiger_riemann

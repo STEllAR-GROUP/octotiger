@@ -6,7 +6,7 @@
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
-#include "octotiger/unitiger/hydro_impl/flux.hpp"
+#include "octotiger/unitiger/riemann_flux.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -88,7 +88,7 @@ struct norm_sums {
 };
 
 template<int N>
-grid_result evolve(double stop_time) {
+grid_result evolve(double stop_time, unitiger_riemann::solver selected) {
     using geo = cell_geometry<3, N>;
     using clock = std::chrono::steady_clock;
     constexpr int cells = N*N*N, b = geo::H_BW, h = geo::H_NX;
@@ -103,7 +103,7 @@ grid_result evolve(double stop_time) {
         hydro.use_disc_detect(f);
     }
 
-    profile manufactured(N);
+    profile manufactured(N, selected);
     auto scratch = allocate_fields<double>(cells);
     hydro::state_type u(fields);
     for (int f = 0; f < fields; ++f) {
@@ -136,6 +136,7 @@ grid_result evolve(double stop_time) {
     }
     auto initial = allocate_fields<interior_field>(fields);
 
+    unitiger_riemann::fallback_counts fallbacks;
     int steps = 0;
     double t = 0.0;
     clock::duration hydro_elapsed{};
@@ -144,12 +145,12 @@ grid_result evolve(double stop_time) {
     while (N == 8 ? steps < 48 : t < stop_time) {
         double dt = 0.0;
         // Shu-Osher TVD RK3 evaluates L(U,t) at t, t+dt and t+dt/2.
-        // Here L is the divergence of the actual HLL face fluxes plus the
+        // Here L is the divergence of the selected Riemann fluxes plus the
         // independently manufactured cell-average source.
         for (int stage = 0; stage < 3; ++stage) {
             const auto hydro_start = clock::now();
             const auto& q = hydro.reconstruct(u, x, 0.0);
-            const double speed = hydro.flux(u, q, flux, x, 0.0).a;
+            const double speed = unitiger_riemann::flux(selected, hydro, u, q, flux, x, 0.0, &fallbacks).a;
             hydro_elapsed += clock::now() - hydro_start;
             if (!(speed > 0.0) || !std::isfinite(speed)) {
                 throw std::runtime_error("Invalid MMS hydro wave speed");
@@ -230,21 +231,21 @@ grid_result evolve(double stop_time) {
         }
     }
     grid_result result{N, steps, t, std::chrono::duration<double>(stop-start).count(),
-        std::chrono::duration<double>(hydro_elapsed).count(), {}};
+        std::chrono::duration<double>(hydro_elapsed).count(), {}, fallbacks};
     for (std::size_t i = 0; i < sums.size(); ++i) result.errors[i] = sums[i].finish(dx*dx*dx);
     return result;
 }
 
 } // namespace
 
-grid_result run_grid(int n, double final_time) {
+grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected) {
     if (n != 8 && (!(final_time > 0.0) || !std::isfinite(final_time))) {
         throw std::invalid_argument("Fine MMS grids require the 8^3 final time");
     }
     switch (n) {
-    case 8:  return evolve<8>(final_time);
-    case 16: return evolve<16>(final_time);
-    case 32: return evolve<32>(final_time);
+    case 8:  return evolve<8>(final_time, selected);
+    case 16: return evolve<16>(final_time, selected);
+    case 32: return evolve<32>(final_time, selected);
     default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }

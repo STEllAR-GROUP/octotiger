@@ -68,15 +68,20 @@ std::string proc_value(const char* filename, const std::string& key) {
 }
 #endif
 
-std::string grid_table(const grid_result& row, const grid_result* previous, double total_seconds) {
+std::string grid_table(const grid_result& row, const grid_result* previous, double total_seconds,
+        unitiger_riemann::solver selected) {
     std::ostringstream out;
     out << "\nGrid " << row.n << "^3, " << row.steps << " steps, final time "
         << std::setprecision(17) << row.final_time << "\n"
         << std::fixed << std::setprecision(3) << "Evolution " << row.seconds
         << " s (reconstruction + flux " << row.hydro_seconds << " s), total " << total_seconds << " s, ";
     const double cell_steps = static_cast<double>(row.n) * row.n * row.n * row.steps;
-    out << std::setprecision(0) << cell_steps / row.seconds << " cell-steps/s\n"
-        << "Field              abs L1       abs L2       rel L1       rel L2"
+    out << std::setprecision(0) << cell_steps / row.seconds << " cell-steps/s\n";
+    if (selected == unitiger_riemann::solver::hllc) {
+        out << "Fallbacks at face quadrature points: HLL " << row.fallbacks.hll
+            << ", exact " << row.fallbacks.exact << "\n";
+    }
+    out << "Field              abs L1       abs L2       rel L1       rel L2"
         << "   p(abs L1) p(abs L2) p(rel L1) p(rel L2)\n";
     constexpr const char* names[] = {"density", "momentum x", "momentum y", "momentum z",
         "momentum vector", "total gas energy"};
@@ -108,7 +113,7 @@ std::string grid_table(const grid_result& row, const grid_result* previous, doub
 
 } // namespace
 
-void run_study() {
+void run_study(unitiger_riemann::solver selected) {
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
     std::string filename;
@@ -124,7 +129,11 @@ void run_study() {
           << ", allowed logical CPUs " << proc_value("/proc/self/status", "Cpus_allowed_list") << "\n";
 #endif
     intro << profile_description() << "\n"
-          << "Periodic unit cube, uniform finite-volume cells. Unitiger PPM reconstruction and HLL-type flux.\n"
+          << "Periodic unit cube, uniform finite-volume cells. Unitiger PPM reconstruction.\n"
+          << "Riemann solver: " << unitiger_riemann::name(selected)
+          << (selected == unitiger_riemann::solver::hllc
+              ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"
+              : " (original two-wave flux). Gas energy flux is (E+p)*v.\n")
           << "SSP/TVD RK3, CFL = 1/6, dt = dx / (6 * maximum face wave speed).\n"
           << "48 coarse steps set the target time. The final step on each finer grid is clipped to that time.\n"
           << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)).\n"
@@ -141,7 +150,7 @@ void run_study() {
         const auto start = clock_type::now();
         // Legacy hydro keeps reconstruction buffers in thread-local storage.
         // Join each worker before starting the next grid to reclaim those buffers.
-        const auto result = std::async(std::launch::async, run_grid, n, target).get();
+        const auto result = std::async(std::launch::async, run_grid, n, target, selected).get();
         const double elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
         if (n == 8) {
             target = result.final_time;
@@ -150,7 +159,7 @@ void run_study() {
                 !(result.seconds >= result.hydro_seconds && result.hydro_seconds > 0.0) || (n == 8 && result.steps != 48)) {
             throw std::runtime_error("Invalid MMS grid time or step count");
         }
-        append(report.get(), grid_table(result, n == 8 ? nullptr : &previous, elapsed));
+        append(report.get(), grid_table(result, n == 8 ? nullptr : &previous, elapsed, selected));
         std::cout << "Completed " << n << "^3 in " << elapsed << " s (" << result.steps
                   << " steps, t=" << std::setprecision(12) << result.final_time << ")" << std::endl;
         previous = result;

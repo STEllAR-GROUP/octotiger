@@ -15,6 +15,7 @@ namespace {
 
 constexpr int fields = 15;
 constexpr double time0 = 0.173;
+using unitiger_riemann::solver;
 using state = std::array<double, fields>;
 
 std::unique_ptr<double[]> buffer(int size) {
@@ -27,9 +28,9 @@ std::unique_ptr<double[]> buffer(int size) {
 
 // A coarse cell average must equal the mean over its eight fine children,
 // for both the manufactured state and the volume-integrated forcing.
-void check_restriction() {
+void check_restriction(solver selected) {
     constexpr int n = 8, m = 2*n;
-    unitiger_mms::profile coarse(n), fine(m);
+    unitiger_mms::profile coarse(n, selected), fine(m, selected);
     auto a = buffer(n*n*n), b = buffer(m*m*m);
     for (auto evaluate : {&unitiger_mms::profile::state, &unitiger_mms::profile::source}) {
         for (int f = 0; f < fields; ++f) {
@@ -57,12 +58,12 @@ void check_restriction() {
 // Independent Euler flux in direction d, including the passive fields and
 // pressure torque in the angular-momentum flux. Use the local cell-average
 // state as a point value; the resulting truncation error vanishes with dx.
-double flux(const state& u, int d, int f, const std::array<double, 3>& x) {
+double flux(const state& u, int d, int f, const std::array<double, 3>& x, solver selected) {
     const double velocity = u[4+d]/u[0];
     double value = u[f]*velocity;
     const double kinetic = (u[4]*u[4] + u[5]*u[5] + u[6]*u[6]) / (2*u[0]);
     const double pressure = 0.4 * (u[1] - kinetic);
-    if (f == 1) value += velocity*pressure;
+    if (f == 1) value += velocity*(pressure + (selected == solver::hllc ? u[3] : 0.0));
     if (f == 4+d) value += pressure;
     if (f >= 7 && f < 10) {
         const int axis = f-7, j = (axis+1)%3, k = (axis+2)%3;
@@ -72,9 +73,9 @@ double flux(const state& u, int d, int f, const std::array<double, 3>& x) {
     return value;
 }
 
-std::array<double, fields> residual(int n) {
+std::array<double, fields> residual(int n, solver selected) {
     const int count = n*n*n;
-    unitiger_mms::profile manufactured(n);
+    unitiger_mms::profile manufactured(n, selected);
     std::unique_ptr<state[]> u(new state[count]);
 #ifndef NDEBUG
     for (int i = 0; i < count; ++i) u[i].fill(std::numeric_limits<double>::signaling_NaN());
@@ -117,7 +118,7 @@ std::array<double, fields> residual(int n) {
                             auto p = ijk;
                             p[d] = (p[d]+n+offset)%n;
                             // The pressure-torque lever arm is transverse to d.
-                            return flux(u[(p[0]*n+p[1])*n+p[2]], d, f, x);
+                            return flux(u[(p[0]*n+p[1])*n+p[2]], d, f, x, selected);
                         };
                         divergence += (n/12.0)*(8*(shifted_flux(1)-shifted_flux(-1))
                             - (shifted_flux(2)-shifted_flux(-2)));
@@ -136,10 +137,13 @@ std::array<double, fields> residual(int n) {
 } // namespace
 
 int main() {
-    check_restriction();
-    auto coarse = residual(16), fine = residual(32);
-    for (int f = 0; f < fields; ++f) {
-        std::printf("Field %2d relative equation residual: %.3e -> %.3e\n", f, coarse[f], fine[f]);
-        if (!(fine[f] < 1e-3 && fine[f] < 0.5*coarse[f] + 1e-8)) return 1;
+    for (auto selected : {solver::hllc, solver::legacy}) {
+        check_restriction(selected);
+        auto coarse = residual(16, selected), fine = residual(32, selected);
+        for (int f = 0; f < fields; ++f) {
+            std::printf("%s field %2d relative equation residual: %.3e -> %.3e\n",
+                unitiger_riemann::name(selected), f, coarse[f], fine[f]);
+            if (!(fine[f] < 1e-3 && fine[f] < 0.5*coarse[f] + 1e-8)) return 1;
+        }
     }
 }

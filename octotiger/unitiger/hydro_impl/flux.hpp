@@ -12,9 +12,13 @@
 
 //#define FACE_ONLY_HYDRO
 
-template<int NDIM, int INX, class PHYS>
-template<class Flux>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, Flux &F, hydro::x_type &X,	safe_real omega) {
+namespace hydro {
+
+// Integrate one Riemann flux at each quadrature point using the same geometry
+// and timestep reduction for the production solver and the Unitiger experiment.
+template<int NDIM, int INX, class Flux, class FaceSolver>
+timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_type& X,
+        safe_real omega, int nf, FaceSolver solve) {
 
 	PROFILE();
 	// input Q, X
@@ -22,14 +26,13 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 
 	timestep_t ts{};
 	// bunch of tmp containers
-	static thread_local std::vector<safe_real> UR(nf_), UL(nf_), this_flux(nf_);
+	static thread_local std::vector<safe_real> UR(nf), UL(nf), this_flux(nf);
 
     // bunch of small helpers
 	static const cell_geometry<NDIM, INX> geo;
 	static constexpr auto faces = geo.face_pts();
 	static constexpr auto weights = geo.face_weight();
 	static constexpr auto xloc = geo.xloc();
-	static constexpr auto levi_civita = geo.levi_civita();
 
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 
@@ -38,7 +41,7 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 		const auto &indices = geo.get_indexes(geo.H_BW, faces[dim][0]);
 
 		// zero-initialize F
-		for (int f = 0; f < nf_; f++) {
+		for (int f = 0; f < nf; f++) {
 #pragma ivdep
 			for (const auto &i : indices) {
 				F[dim][f][i] = 0.0;
@@ -56,7 +59,7 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 #endif
 				const auto d = faces[dim][fi];
 				// why store this?
-				for (int f = 0; f < nf_; f++) { 
+				for (int f = 0; f < nf; f++) {
 					UR[f] = Q[f][d][i];
 					UL[f] = Q[f][geo::flip_dim(d, dim)][i - geo.H_DN[dim]];
 				}
@@ -75,28 +78,11 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 					vg[0] = 0.0;
 				}
 
-				safe_real amr, apr, aml, apl;
-				static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
-
-				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
-				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
-				this_ap = std::max(std::max(apr, apl), safe_real(0.0));
-				this_am = std::min(std::min(amr, aml), safe_real(0.0));
-#pragma ivdep
-				for (int f = 0; f < nf_; f++) {
-					// this isn't vectorized
-					if (this_ap - this_am != 0.0) { 
-						this_flux[f] = (this_ap * FL[f] - this_am * FR[f] + this_ap * this_am * (UR[f] - UL[f])) / (this_ap - this_am);
-						//const auto a = std::max(this_ap, -this_am);
-				//		this_flux[f] = 0.5 * (FL[f] + FR[f] - a * (UR[f] - UL[f]));
-					} else {
-						this_flux[f] = (FL[f] + FR[f]) / 2.0;
-					}
-				}
+				solve(UL, UR, dim, x, vg, this_flux, this_am, this_ap);
 				am = std::min(am, this_am);
 				ap = std::max(ap, this_ap);
 #pragma ivdep
-				for (int f = 0; f < nf_; f++) {
+				for (int f = 0; f < nf; f++) {
 #ifdef FACE_ONLY_HYDRO
 					F[dim][f][i] += this_flux[f];
 #else
@@ -118,5 +104,29 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 	}
 
 	return ts;
+}
+
+} // namespace hydro
+
+template<int NDIM, int INX, class PHYS>
+template<class Flux>
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type&,
+        const hydro::recon_type<NDIM>& Q, Flux& F, hydro::x_type& X, safe_real omega) {
+    auto legacy = [this](auto& UL, auto& UR, int dim, auto& x, auto& vg,
+            auto& flux, safe_real& am, safe_real& ap) {
+        static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
+        safe_real amr, apr, aml, apl;
+        PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
+        PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
+        ap = std::max(std::max(apr, apl), safe_real(0.0));
+        am = std::min(std::min(amr, aml), safe_real(0.0));
+#pragma ivdep
+        for (int f = 0; f < nf_; ++f) {
+            flux[f] = ap != am
+                ? (ap * FL[f] - am * FR[f] + ap * am * (UR[f] - UL[f])) / (ap - am)
+                : (FL[f] + FR[f]) / 2.0;
+        }
+    };
+    return hydro::integrate_face_fluxes<NDIM, INX>(Q, F, X, omega, nf_, legacy);
 }
 #endif

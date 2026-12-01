@@ -2,6 +2,8 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 
+#include "octotiger/unitiger/riemann_solver.hpp"
+
 #include <memory>
 
 namespace unitiger_mms {
@@ -9,7 +11,7 @@ namespace unitiger_mms {
 // Finite-volume cell averages on [-1/2,1/2]^3. The last index varies fastest.
 class profile {
 public:
-    explicit profile(int grid_size);
+    profile(int grid_size, unitiger_riemann::solver selected);
     ~profile();
     void state(double time, int field, double* values);
     void source(double time, int field, double* values);

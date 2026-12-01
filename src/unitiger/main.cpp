@@ -22,14 +22,15 @@
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
-#include "octotiger/unitiger/hydro_impl/flux.hpp"
+#include "octotiger/unitiger/riemann_flux.hpp"
 #include "octotiger/unitiger/hydro_impl/output.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 
 namespace {
 
 template<int D, int N>
-void run_test(typename physics<D>::test_type problem, double stop_time, bool create, bool compare) {
+void run_test(typename physics<D>::test_type problem, double stop_time, bool create, bool compare,
+        unitiger_riemann::solver selected) {
     using phys = physics<D>;
     using geo = cell_geometry<D, N>;
     hydro_computer<D, N, phys> computer;
@@ -82,7 +83,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     while (t < stop_time) {
         U0 = U;
         const auto& q1 = computer.reconstruct(U, X, omega);
-        const double speed = computer.flux(U, q1, F, X, omega).a;
+        const double speed = unitiger_riemann::flux(selected, computer, U, q1, F, X, omega).a;
         if (!(speed > 0.0) || !std::isfinite(speed)) {
             throw std::runtime_error("Invalid maximum hydro wave speed");
         }
@@ -94,7 +95,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         computer.boundaries(U, X);
 
         const auto& q2 = computer.reconstruct(U, X, omega);
-        computer.flux(U, q2, F, X, omega);
+        unitiger_riemann::flux(selected, computer, U, q2, F, X, omega);
         computer.advance(U0, U, F, X, dx, dt, 0.5, omega);
         computer.boundaries(U, X);
         computer.post_process(U, X, dx);
@@ -133,12 +134,13 @@ int main(int argc, char* argv[]) {
 
     try {
         namespace po = boost::program_options;
-        std::string problem;
+        std::string problem, riemann;
         double stop_time;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
+            ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc or legacy")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
             ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
@@ -154,6 +156,11 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
+        using unitiger_riemann::solver;
+        if (riemann != "hllc" && riemann != "legacy") {
+            throw std::invalid_argument("Unknown Riemann solver: " + riemann + " (use hllc or legacy)");
+        }
+        const auto selected = riemann == "hllc" ? solver::hllc : solver::legacy;
         if (!(stop_time > 0.0) || !std::isfinite(stop_time)) {
             throw std::invalid_argument("--stop-time must be positive and finite");
         }
@@ -168,12 +175,12 @@ int main(int argc, char* argv[]) {
             if (create || compare || !args["stop-time"].defaulted()) {
                 throw std::invalid_argument("MMS sets its final time from 48 coarse steps and uses its own analytic reference");
             }
-            unitiger_mms::run_study();
+            unitiger_mms::run_study(selected);
             return EXIT_SUCCESS;
         }
         std::srand(123);
         if (problem == "sod") {
-            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare);
+            run_test<3, 8>(physics<3>::SOD, stop_time, create, compare, selected);
         } else {
             using phys = physics<2>;
             phys::test_type test;
@@ -182,7 +189,7 @@ int main(int argc, char* argv[]) {
             else if (problem == "kh") test = phys::KH;
             else if (problem == "blast") test = phys::BLAST;
             else throw std::invalid_argument("Unknown Unitiger problem: " + problem + " (see --help for supported names)");
-            run_test<2, 64>(test, stop_time, create, compare);
+            run_test<2, 64>(test, stop_time, create, compare, selected);
         }
     } catch (const std::exception& e) {
         std::cerr << "unitiger: " << e.what() << '\n';
