@@ -50,6 +50,12 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
             or not report.rstrip().endswith("Study complete.")):
         raise RuntimeError(f"Incomplete {problem} study or incorrect scheme")
 
+    ssp = 6 if temporal == "rk4" else 1
+    cfl = ssp/6
+    header = re.search(r"^Full-step CFL = (\S+) \(RK3 baseline 1/6, SSP coefficient (\d+)\)\.$",
+                       report, re.MULTILINE)
+    if not header or float(header[1]) != cfl or int(header[2]) != ssp:
+        raise RuntimeError(f"{temporal} report expected full-step CFL {cfl} and SSP coefficient {ssp}")
     grids = (16, 32, 64, 128, 256, 512)
     blocks = report.split("\nGrid ")[1:]
     if len(blocks) != len(grids):
@@ -60,6 +66,13 @@ def check_planar_convergence(binary, directory, problem, spatial="weno3", tempor
         info = re.fullmatch(r"(\d+) cells, ([1-9]\d*) steps, final time (\S+)", header)
         if not info or int(info[1]) != cells or float(info[3]) != 0.2:
             raise RuntimeError(f"Unexpected planar grid or final time in {header!r}")
+        if problem == "contact-wave" and cells >= 128:
+            # The maximum of |u| + sqrt(gamma*p/rho) occurs at rho=0.9.
+            # Allow a step for sampling this maximum and clipping the final dt.
+            max_speed = 0.5 + math.sqrt(1.4/0.9)
+            expected_steps = math.ceil(0.2*cells*max_speed/cfl)
+            if abs(int(info[2])-expected_steps) > 1:
+                raise RuntimeError(f"{temporal} at CFL {cfl} took {info[2]} steps, expected {expected_steps}")
         if problem != "sod-convergence":
             equilibrium = re.search(r"^Contact equilibrium: max \|p-1\| (\S+), max \|u-0\.5\| (\S+)$",
                                     rows, re.MULTILINE)

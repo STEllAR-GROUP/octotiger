@@ -125,6 +125,8 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << " (" << reconstruction_description(reconstruction, mms) << ")\n"
         << "Time integrator: " << unitiger_time::name(integrator) << " ("
         << unitiger_time::description(integrator) << ")\n"
+        << "Full-step CFL = " << std::setprecision(17) << unitiger_time::full_step_cfl(integrator, rk3_cfl)
+        << " (RK3 baseline 1/6, SSP coefficient " << unitiger_time::ssp_coefficient(integrator) << ").\n"
         << "Riemann solver: " << unitiger_riemann::name(selected)
         << (selected == unitiger_riemann::solver::hllc
             ? " (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.\n"

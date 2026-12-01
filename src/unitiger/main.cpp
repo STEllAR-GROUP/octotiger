@@ -79,7 +79,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         }
     };
 
-    constexpr double cfl = 0.4 / D;
+    const double cfl = unitiger_time::full_step_cfl(integrator, 0.4 / D);
     constexpr double omega = 0.0;
     const double dx = X[0][geo::H_DNX] - X[0][0];
     const auto start = std::time(nullptr);

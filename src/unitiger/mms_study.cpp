@@ -41,7 +41,6 @@ void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::schem
         unitiger_time::integrator integrator, std::ostream& out) {
     out << fftw_version << "\n" << profile_description() << "\n"
         << "Periodic unit cube, uniform finite-volume cells.\n"
-        << "CFL = 1/6, dt = dx / (6 * maximum face wave speed).\n"
         << "48 coarse steps set the target time. The final step on each finer grid is clipped to that time.\n"
         << "Momentum vector uses Euclidean length per cell.\n"
         << "Evolution measures wall time for advancing all stages including the manufactured forcing.\n"

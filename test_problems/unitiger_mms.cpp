@@ -180,6 +180,10 @@ void check_time_orders() {
         ++order;
         if (unitiger_time::stages(method)!=(order==4 ? 10 : order))
             throw std::runtime_error("Incorrect number of RK stages");
+        const int ssp = order==4 ? 6 : 1;
+        if (unitiger_time::ssp_coefficient(method) != ssp ||
+                unitiger_time::full_step_cfl(method, 0.125) != ssp*0.125)
+            throw std::runtime_error("Incorrect SSP coefficient or full-step CFL");
         auto error=[&](int steps) {
             const double dt=1.0/steps;
             double u=1.0;

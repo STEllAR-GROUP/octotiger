@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/mms_solver.hpp"
+#include "octotiger/unitiger/convergence_report.hpp"
 #include "octotiger/unitiger/mms_profile.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
@@ -22,7 +23,6 @@ namespace {
 using phys = physics<3>;
 constexpr int dimensions = 3;
 constexpr int fields = 15;
-constexpr double cfl = 1.0 / 6.0;
 
 template<class T>
 std::unique_ptr<T[]> allocate_fields(std::size_t count) {
@@ -114,6 +114,7 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
     for (int d = 0; d < dimensions; ++d) {
         flux[d] = flux_storage.get() + d*fields;
     }
+    const double cfl = unitiger_time::full_step_cfl(integrator, unitiger_convergence::rk3_cfl);
     const int stages = unitiger_time::stages(integrator);
     auto initial = stages == 1 ? nullptr : allocate_fields<interior_field>(fields);
 

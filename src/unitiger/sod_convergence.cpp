@@ -99,6 +99,7 @@ grid_result evolve(study experiment, reference_function exact_average,
     int steps = 0;
     double t = 0.0;
     unitiger_riemann::fallback_counts fallbacks;
+    const double cfl = unitiger_time::full_step_cfl(integrator, unitiger_convergence::rk3_cfl);
     const int stages = unitiger_time::stages(integrator);
     const auto start = clock::now();
     while (t < final_time) {
@@ -109,7 +110,7 @@ grid_result evolve(study experiment, reference_function exact_average,
                 reconstruction, selected, computer, u, flux, x, 0.0, &fallbacks).a;
             if (!(speed > 0.0 && std::isfinite(speed))) throw std::runtime_error("Invalid 1D hydro wave speed");
             if (stage == 0) {
-                dt = std::min(dx/(6.0*speed), final_time-t);
+                dt = std::min(cfl*dx/speed, final_time-t);
                 if (!(t+dt > t)) throw std::runtime_error("1D hydro timestep failed to advance time");
             }
             computer.advance(initial, u, flux, x, dx, dt, unitiger_time::coefficients(integrator, stage), 0.0);
@@ -169,7 +170,7 @@ void run_study(study experiment, unitiger_riemann::solver selected, unitiger_rec
         throw std::invalid_argument("Expected a one-dimensional convergence problem");
     }
     out << (periodic ? "Periodic" : "Transmissive") << " boundaries, "
-        << unitiger_time::description(integrator) << ", CFL=1/6, final time 0.2.\n"
+        << unitiger_time::description(integrator) << ", final time 0.2.\n"
         << (experiment == study::sod ? "Cell averages of the analytic Riemann solution supply the reference.\n"
                                     : "Exact conserved cell averages of the advected profile supply the reference.\n")
         << "Evolution measures single-thread wall time, excluding initialization and reference evaluation.\n";

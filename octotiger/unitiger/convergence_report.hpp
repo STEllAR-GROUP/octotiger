@@ -12,6 +12,8 @@
 
 namespace unitiger_convergence {
 
+inline constexpr double rk3_cfl = 1.0/6.0;
+
 enum class study { mms, sod, contact_discontinuity, contact_wave };
 
 struct study_info {
