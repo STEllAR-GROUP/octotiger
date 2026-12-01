@@ -149,7 +149,7 @@ void append(std::vector<component>& modes, int bin, int kt, complex value) {
 } // namespace
 
 struct profile::implementation {
-    implementation(int n, unitiger_riemann::solver selected);
+    implementation(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy);
     void evaluate(int quantity, double time, double* result);
     void add_torque(int d, double time, double* result);
 
@@ -165,7 +165,7 @@ struct profile::implementation {
     double gradient_time = std::numeric_limits<double>::quiet_NaN();
 };
 
-profile::implementation::implementation(int grid_size, unitiger_riemann::solver selected)
+profile::implementation::implementation(int grid_size, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy_form)
     : n(grid_size), bins(n * n * (n/2 + 1)), slice(allocate_complex(bins)) {
     auto output = allocate_real(n * n * n);
     inverse = checked_plan(fftw_plan_dft_c2r_3d(n, n, n, slice.get(), output.get(),
@@ -247,7 +247,7 @@ profile::implementation::implementation(int grid_size, unitiger_riemann::solver 
                 if (f == 1) flux += pressure[i] * velocity[d][i];
                 // pot stores rho*phi. The HLLC energy equation also transports
                 // this potential energy across the face with the mass flux.
-                if (f == 1 && selected != unitiger_riemann::solver::legacy)
+                if (f == 1 && energy_form == unitiger_riemann::energy_flux::gas_plus_potential && selected != unitiger_riemann::solver::legacy)
                     flux += u[3][i] * velocity[d][i];
                 if (f == 4+d) flux += pressure[i];
                 write(work[i], flux);
@@ -304,7 +304,8 @@ void profile::implementation::add_torque(int d, double time, double* result) {
     }
 }
 
-profile::profile(int n, unitiger_riemann::solver selected) : impl_(std::make_unique<implementation>(n, selected)) {}
+profile::profile(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy)
+    : impl_(std::make_unique<implementation>(n,selected,energy)) {}
 profile::~profile() = default;
 
 void profile::state(double time, int field, double* values) {

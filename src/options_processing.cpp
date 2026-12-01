@@ -243,6 +243,21 @@ bool options::process_options(int argc, char *argv[]) {
 			(restore_reconstruction || hydro_reconstruction != "legacy");
 		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann, vm["time_integrator"].defaulted());
 	}
+	if (problem == AMR_MMS) {
+		if (restart_filename.empty()) {
+			if (vm["xscale"].defaulted()) xscale = 0.5;
+			if (vm["gravity"].defaulted()) gravity = false;
+			if (vm["max_level"].defaulted()) max_level = min_level+1;
+			if (vm["reconstruct"].defaulted() && !vm.count("hydro_reconstruction")) hydro_reconstruction="weno3";
+		}
+		if (vm["cfl"].defaulted()) cfl = 1.0/6.0;
+		if (vm["stop_time"].defaulted()) stop_time = 1.0;
+		if (xscale != 0.5 || min_level < 1 || max_level < min_level || max_level > min_level+1)
+			throw std::invalid_argument("AMR_MMS requires xscale=0.5, min_level>=1 and max_level=min_level or min_level+1");
+		if (!hydro || eos!=IDEAL || n_species!=5 || gravity || radiation || omega!=0.0 ||
+			driving_rate!=0.0 || entropy_driving_rate!=0.0)
+			throw std::invalid_argument("AMR_MMS requires ideal hydro with five species, no gravity, radiation, rotation or driving");
+	}
 	n_fields = n_species + 10;
 	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
 	unitiger_reconstruction::parse_layout(hydro_hllc_layout);

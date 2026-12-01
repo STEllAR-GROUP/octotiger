@@ -5,6 +5,7 @@
 #include "octotiger/node_registry.hpp"
 #include "octotiger/problem.hpp"
 #include "octotiger/test_problems/amr/amr.hpp"
+#include "octotiger/test_problems/amr/mms.hpp"
 #include "octotiger/unitiger/weno_halo.hpp"
 #include "octotiger/unitiger/weno_wall.hpp"
 #include "octotiger/unitiger/weno_prolongation.hpp"
@@ -289,6 +290,12 @@ void make_energy_level(int level,const blocks& coarse,const blocks& fine,
                         walls |= 1u<<(2*d+(x[d]>=extent));
                         x[d]=std::clamp(x[d],0,extent-1);
                     }
+                }
+                // All MMS physical ghost averages are prescribed analytically.
+                // They require no sender or scalar packet, even at corners.
+                if (walls && opts().problem==AMR_MMS) {
+                    outputs.push_back({cell,{-2,0}});
+                    continue;
                 }
                 point b=block_coordinate(x,INX);
                 auto owner=fine.find(b);
@@ -630,20 +637,29 @@ std::pair<real,real> amr_error(const node_location& loc,grid& g) {
 }
 
 namespace {
-void fill(int key,const node_location& loc,std::size_t cycle,grid& g) {
+void fill(int key,const node_location& loc,std::size_t cycle,grid& g,double time=0.0) {
     const auto l=incoming.find(key);
     if (l==incoming.end()) return;
     const auto b=l->second.receivers.find(loc.to_id());
     if (b==l->second.receivers.end()) return;
     std::shared_ptr<receive_stage> stage;
-    {
-        std::lock_guard<hpx::spinlock> guard(lock);
-        stage=stage_for(key,cycle);
+    if (l->second.receive_peers) {
+        {
+            std::lock_guard<hpx::spinlock> guard(lock);
+            stage=stage_for(key,cycle);
+        }
+        stage->ready.get();
     }
-    stage->ready.get();
     if (key<0) {
         auto& e=g.get_field(egas_i);
-        for (const auto& rec : b->second) e[rec.cell]=*values(*stage,rec.value,1);
+        std::shared_ptr<const amr_mms::snapshot> exact;
+        for (const auto& rec : b->second) {
+            if (rec.value.rank==-2) {
+                if (!exact) exact=amr_mms::sample(g.get_dx(),time);
+                const auto& x=g.get_X();
+                e[rec.cell]=exact->field(egas_i)[exact->index(x[0][rec.cell],x[1][rec.cell],x[2][rec.cell])];
+            } else e[rec.cell]=*values(*stage,rec.value,1);
+        }
     } else {
         const int nf=opts().n_fields;
         for (const auto& rec : b->second) {
@@ -651,7 +667,7 @@ void fill(int key,const node_location& loc,std::size_t cycle,grid& g) {
             for (int f=0;f<nf;++f) g.get_field(f)[rec.cell]=v[f];
         }
     }
-    {
+    if (stage) {
         std::lock_guard<hpx::spinlock> guard(lock);
         if (--stage->readers==0) received.erase({key,cycle});
     }
@@ -660,7 +676,7 @@ void fill(int key,const node_location& loc,std::size_t cycle,grid& g) {
 
 void complete_dual_energy(const node_location& loc,std::size_t cycle,grid& g,double time) {
     publish(loc,cycle,&g,nullptr,true,time);
-    fill(energy_key(loc.level()),loc,cycle,g);
+    fill(energy_key(loc.level()),loc,cycle,g,time);
 }
 void fill_fine(const node_location& loc,std::size_t cycle,grid& g) {
     fill(loc.level(),loc,cycle,g);

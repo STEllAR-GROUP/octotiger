@@ -122,6 +122,18 @@ The experiment uses the same seeded, low-pass-filtered four-dimensional Fourier 
 
 Each invocation creates a `unitiger-mms-YYYY-MM-DD_HHMMSS.txt` report in the current directory. The report records the reconstruction, time integrator, Riemann solver, build’s Git revision, absolute and relative L1, L2 and L∞ errors, orders between successive grids, and single-thread wall times. Momentum is reported both per component and as a vector. Each completed grid is written immediately. For reproducible timings on Linux, pin the executable to one available logical CPU with `taskset -c`.
 
+### Manufactured solution on a graded octree
+
+The production MMS run exercises HLLC, stage sources, ghost exchange and coarse–fine flux correction. The left half of the unit cube has coarse leaves, and the right half has one finer level. Refinement preserves the position and area of the interface at x = 0. Physical ghosts receive the exact time-dependent cell averages. The manufactured energy source uses the production gravity-free gas energy equation.
+
+```sh
+python3 tools/amr_mms_convergence.py build/octotiger --levels 1 2 --orders 1 2 3 4 --with-uniform --output-dir mms-results
+```
+
+With 8³ blocks the graded cases use spacings of 1/16 and 1/32, then 1/32 and 1/64. They contain 36 and 288 leaf blocks. The optional uniform controls have spacings of 1/16 and 1/32 throughout. The driver defaults to one worker and WENO3/RK3. Each study writes a timestamped text report with the measured build revision, wall times, absolute and relative norms, and observed orders. It reports errors across the full leaf volume and next to the coarse–fine interface.
+
+To run one graded case, use `octotiger --problem=amr_mms --min_level=1 --max_level=2 --reconstruct=weno3 --time_integrator=rk3 --disable_output=on`. At the final time, the solver writes `production-mms.json` with leaf counts, interface face counts and norms.
+
 ### Measuring shock tube convergence
 
 Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of [−2.5, 2.5] separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 1 with the selected time integrator at full-step CFL 1/6 for RK1–RK3 or 1 for RK4. At this time all waves are inside the domain.

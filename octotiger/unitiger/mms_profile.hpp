@@ -3,15 +3,17 @@
 #pragma once
 
 #include "octotiger/unitiger/riemann_solver.hpp"
+#include "octotiger/config/export_definitions.hpp"
 
 #include <memory>
 
 namespace unitiger_mms {
 
 // Finite-volume cell averages on [-1/2,1/2]^3. The last index varies fastest.
-class profile {
+class OCTOTIGER_EXPORT profile {
 public:
-    profile(int grid_size, unitiger_riemann::solver selected);
+    profile(int grid_size, unitiger_riemann::solver selected,
+        unitiger_riemann::energy_flux energy=unitiger_riemann::energy_flux::gas_plus_potential);
     ~profile();
     void state(double time, int field, double* values);
     void source(double time, int field, double* values);

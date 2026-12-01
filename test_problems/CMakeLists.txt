@@ -13,6 +13,10 @@ foreach(method weno1 weno2 weno3 weno4)
 endforeach()
 add_test(NAME tests.production.flux.hllc_shock COMMAND production_weno_flux_test --scheme=weno3 --check-shock)
 
+add_executable(production_mms_norms_test production_mms_norms.cpp)
+target_include_directories(production_mms_norms_test PRIVATE "${PROJECT_SOURCE_DIR}")
+add_test(NAME tests.production.amr.mms_norms COMMAND production_mms_norms_test)
+
 add_executable(weno_transfer_plan_test weno_transfer_plan.cpp)
 target_include_directories(weno_transfer_plan_test PRIVATE "${PROJECT_SOURCE_DIR}")
 add_test(NAME tests.production.weno_transfer_plan COMMAND weno_transfer_plan_test)
@@ -52,14 +56,17 @@ target_include_directories(unitiger_sod_reference_test PRIVATE "${PROJECT_SOURCE
 add_test(NAME tests.unitiger.sod_reference COMMAND unitiger_sod_reference_test)
 
 add_executable(unitiger_mms_profile_test
-    unitiger_mms.cpp ${PROJECT_SOURCE_DIR}/src/unitiger/mms_profile.cpp)
+    unitiger_mms.cpp)
 target_include_directories(unitiger_mms_profile_test PRIVATE "${PROJECT_SOURCE_DIR}")
-target_link_libraries(unitiger_mms_profile_test PRIVATE FFTW3::fftw3)
+target_link_libraries(unitiger_mms_profile_test PRIVATE octolib FFTW3::fftw3)
 add_test(NAME tests.unitiger.mms_profile COMMAND unitiger_mms_profile_test)
 set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME tests.production.rk.single_block
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/production_rk.py" $<TARGET_FILE:octotiger>)
+    set_tests_properties(tests.production.rk.single_block PROPERTIES PROCESSORS 1 TIMEOUT 90)
     add_test(NAME tests.unitiger.simd-selection
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/unitiger.py"
             "$<TARGET_FILE:unitiger>" simd-selection "${Silo_BROWSER}")

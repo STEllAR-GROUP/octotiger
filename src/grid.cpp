@@ -30,6 +30,7 @@
 #include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/hydro.hpp"
 #include "octotiger/test_problems/amr/amr.hpp"
+#include "octotiger/test_problems/amr/mms.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 #include "octotiger/unitiger/hydro_impl/flux.hpp"
 #include "octotiger/unitiger/hydro_impl/flux_kernel_interface.hpp"
@@ -1593,6 +1594,8 @@ std::vector<real> grid::l_sums() const {
 
 bool grid::refine_me(integer lev, integer last_ngrids) const {
 	PROFILE();
+	if (opts().problem == AMR_MMS)
+		return lev < min_level || (lev < max_level && xmin[0] >= 0.0);
 
 	auto test = get_refine_test();
 	if (lev < min_level) {
@@ -1999,6 +2002,13 @@ grid::grid(const hydro_block_layout& layout,const init_func_type &init_func,real
 	dx = _dx;
 	xmin = _xmin;
 	allocate();
+	if (opts().problem == AMR_MMS) {
+		const auto exact = amr_mms::sample(dx,0.0);
+		for (int cell=0; cell<hydro_size(); ++cell)
+			exact->copy(U,cell,X[0][cell],X[1][cell],X[2][cell]);
+		// The angular components are independently manufactured conserved fields.
+		return;
+	}
 	for (integer i = 0; i != hydro_pitch(); ++i) {
 		for (integer j = 0; j != hydro_pitch(); ++j) {
 			for (integer k = 0; k != hydro_pitch(); ++k) {
@@ -2168,6 +2178,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t, unsigned physi
 	PROFILE();
 	const auto dim = face.get_dimension();
 	const auto side = face.get_side();
+	const auto mms = opts().problem == AMR_MMS ? amr_mms::sample(dx,t) : nullptr;
 	if (opts().hydro_reconstruction != "legacy") {
 		// Face order is x, y, z. At a physical intersection the last
 		// incident face extends the already-filled lower-dimensional ghost.
@@ -2185,6 +2196,10 @@ void grid::set_physical_boundaries(const geo::face &face, real t, unsigned physi
 			if (later_face) continue;
 			for (const auto span : weno_packet(dir,false)->spans) {
 				for (int cell=span.first; cell<span.first+span.count; ++cell) {
+					if (mms) {
+						mms->copy(U,cell,X[0][cell],X[1][cell],X[2][cell]);
+						continue;
+					}
 					if (analytic_inflow || opts().problem == AMR_TEST) {
 						const auto values = analytic_inflow
 							? amr_advection_cell_average(X[0][cell],X[1][cell],X[2][cell],t,dx)
@@ -2233,11 +2248,15 @@ void grid::set_physical_boundaries(const geo::face &face, real t, unsigned physi
 	const integer ilb = tangential_lo(ia), iub = tangential_hi(ia);
 	const integer jlb = tangential_lo(ja), jub = tangential_hi(ja);
 
-	if (opts().problem == AMR_TEST) {
+	if (mms || opts().problem == AMR_TEST) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
 					const auto iii = i*dni+j*dnj+k*dnk;
+					if (mms) {
+						mms->copy(U,iii,X[0][iii],X[1][iii],X[2][iii]);
+						continue;
+					}
 					const auto u = amr_test(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (int f = 0; f < opts().n_fields; f++) {
 						U[f][iii] = u[f];
@@ -2389,6 +2408,17 @@ real grid::source_fe_limit() const {
 
 void grid::compute_sources(real t, real rotational_time) {
 	PROFILE();
+	if (opts().problem == AMR_MMS) {
+		const auto source = amr_mms::sample(dx,t,amr_mms::quantity::forcing);
+		const int bw = ghost_width();
+		for (int i=0; i<INX; ++i) for (int j=0; j<INX; ++j) {
+			const int cell = hydro_index(bw+i,bw+j,bw);
+			const int row = source->index(X[0][cell],X[1][cell],X[2][cell]);
+			for (int f=0; f<opts().n_fields; ++f)
+				std::copy_n(source->field(f)+row,INX,dUdt[f].begin()+h0index(i,j,0));
+		}
+		return;
+	}
   hpx::annotated_function([&]() {
 	auto &src = dUdt;
 	for (integer i = ghost_width(); i != hydro_pitch() - ghost_width(); ++i) {

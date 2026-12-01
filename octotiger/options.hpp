@@ -42,7 +42,8 @@ enum problem_type : integer {
     ADVECTION = 11,
     RADIATION_DIFFUSION = 12,
     RADIATION_COUPLING = 13,
-    AMR_ADVECTION = 22
+    AMR_ADVECTION = 22,
+    AMR_MMS = 23
 };
 
 // Early non-radiative AMR pulse checkpoints used 12, which is reserved for
@@ -57,7 +58,7 @@ inline constexpr std::pair<problem_type, const char*> problem_names[] = {
     {MOVING_STAR, "MOVING_STAR"}, {ROTATING_STAR, "ROTATING_STAR"},
     {RADIATION_TEST, "RADIATION_TEST"}, {MARSHAK, "MARSHAK"},
     {RADIATION_DIFFUSION, "RADIATION_DIFFUSION"}, {RADIATION_COUPLING, "RADIATION_COUPLING"},
-    {AMR_TEST, "AMR_TEST"}, {ADVECTION, "ADVECTION"}, {AMR_ADVECTION, "AMR_ADVECTION"}
+    {AMR_TEST, "AMR_TEST"}, {ADVECTION, "ADVECTION"}, {AMR_ADVECTION, "AMR_ADVECTION"}, {AMR_MMS, "AMR_MMS"}
 };
 
 inline std::istream& operator>>(std::istream& in, problem_type& problem) {

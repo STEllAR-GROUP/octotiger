@@ -232,6 +232,7 @@ set(source_files
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
+    src/test_problems/amr/mms_norms.cpp
     src/node_server_actions_3.cpp
     src/physcon.cpp
     src/problem.cpp
@@ -270,6 +271,8 @@ set(source_files
     src/test_problems/sod/sod.cpp
     src/test_problems/sod/exact_sod.cpp
     src/test_problems/amr/amr.cpp
+    src/test_problems/amr/mms.cpp
+    src/unitiger/mms_profile.cpp
     src/test_problems/blast/sedov.cpp
 
     src/unitiger/hydro_impl/hydro_boundary_exchange.cpp # TODO Move to different location - it's not unitiger
@@ -355,7 +358,7 @@ set(header_files
     
 )
 
-list(APPEND octo_dependencies Silo::silo Vc::Vc Boost::boost Boost::program_options CPPuddle::buffer_manager CPPuddle::stream_manager)
+list(APPEND octo_dependencies FFTW3::fftw3 Silo::silo Vc::Vc Boost::boost Boost::program_options CPPuddle::buffer_manager CPPuddle::stream_manager)
 # Can't completely remove Vc yet. compute_multipole and compute_expansions currently only work with Vc
 #if(OCTOTIGER_WITH_Vc)
 #  list(APPEND octo_dependencies Vc::Vc )
@@ -549,6 +552,9 @@ octotiger_require_strict_fp(
   src/grid_weno.cpp
   src/weno_amr_exchange.cpp
   src/problem.cpp
+  src/test_problems/amr/mms_norms.cpp
+  src/test_problems/amr/mms.cpp
+  src/unitiger/mms_profile.cpp
   src/test_problems/wd_equilibrium.cpp)
 
 # Hydro library
@@ -595,6 +601,9 @@ if(OCTOTIGER_WITH_KOKKOS)
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
+    src/test_problems/amr/mms_norms.cpp
+    src/test_problems/amr/mms.cpp
+    src/unitiger/mms_profile.cpp
     src/node_server_actions_3.cpp
     src/physcon.cpp 
     src/io/silo_out.cpp
@@ -697,7 +706,6 @@ add_hpx_executable(
   SOURCES
     src/unitiger/main.cpp
     src/unitiger/carbuncle.cpp
-    src/unitiger/mms_profile.cpp
     src/unitiger/mms_solver.cpp
     src/unitiger/mms_study.cpp
     src/unitiger/convergence_report.cpp
@@ -1120,6 +1128,8 @@ add_custom_target(unitiger_revision
     -P "${PROJECT_SOURCE_DIR}/cmake/UnitigerRevision.cmake"
   BYPRODUCTS "${PROJECT_BINARY_DIR}/unitiger_revision.hpp"
   VERBATIM)
+add_dependencies(octolib unitiger_revision)
+target_include_directories(octolib PRIVATE "${PROJECT_BINARY_DIR}")
 add_dependencies(unitiger unitiger_revision)
 target_include_directories(unitiger PRIVATE "${PROJECT_BINARY_DIR}")
 

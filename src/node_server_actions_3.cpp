@@ -280,7 +280,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		if (!opts().disable_output) {
 			output_all(this, "final", output_cnt, true);
 		}
-		if (get_analytic() != nullptr) {
+		if (get_analytic() != nullptr || opts().problem == AMR_MMS) {
       if (!opts().disable_analytic) { // Pure performance measurements - skip analytics 
           compare_analytic();
       }
@@ -541,7 +541,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			output_all(this, "final", output_cnt, true);
 		}
 
-		if (!opts().disable_analytic && get_analytic() != nullptr) {
+		if (!opts().disable_analytic && (get_analytic() != nullptr || opts().problem == AMR_MMS)) {
 			compare_analytic();
 			if (opts().gravity) {
 				solve_gravity(true, false);
@@ -590,7 +590,7 @@ void node_server::refined_step() {
 	timings::scope ts(timings_, timings::time_computation);
     const auto method = rk_method(opts().time_integrator);
     const int stages = unitiger_time::stages(method);
-    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy";
+    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy" && opts().problem != AMR_MMS;
 	all_hydro_bounds();
 	timestep_t tstep;
 	tstep.dt = std::numeric_limits<real>::max();
@@ -629,7 +629,7 @@ future<void> node_server::nonrefined_step() {
 
     const auto method = rk_method(opts().time_integrator);
     const int stages = unitiger_time::stages(method);
-    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy";
+    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy" && opts().problem != AMR_MMS;
 	dt_.dt = ZERO;
 
 	all_hydro_bounds();
@@ -758,8 +758,8 @@ future<real> node_server::local_step(integer steps) {
           if (opts().print_times_per_timestep)
             timestep_util::add_time_per_timestep(time_elapsed);
 
-          hpx::threads::run_as_os_thread([=]() {
-            printf("%i %e %e %e %e\n", local_step_num, double(current_time), double(dt_.dt), time_elapsed, rotational_time);
+          hpx::threads::run_as_os_thread([local_step_num, t=current_time, dt=dt_.dt, time_elapsed, rotation=rotational_time]() {
+            printf("%i %e %e %e %e\n", local_step_num, double(t), double(dt), time_elapsed, double(rotation));
           });  // do not wait for output to finish
         }
         ++step_num;

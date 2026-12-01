@@ -162,6 +162,16 @@ public:
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));
 	}
+    // Bit 2*d+s identifies a physical block face. The masks distinguish
+    // fine leaves adjacent to an aunt from coarse leaves adjacent to nieces.
+    std::pair<unsigned,unsigned> coarse_fine_face_masks() const {
+        unsigned fine=0,coarse=0;
+        for (const auto f : geo::face::full_set()) {
+            if (!aunts[f].empty()) fine |= 1u<<int(f);
+            if (nieces[f]==1) coarse |= 1u<<int(f);
+        }
+        return {fine,coarse};
+    }
 	bool refined() const {
 		return is_refined;
 	}

@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/mms_profile.hpp"
+#include "octotiger/test_problems/amr/mms.hpp"
 #include "octotiger/unitiger/convergence_norms.hpp"
 #include "octotiger/unitiger/time_integrator.hpp"
 
@@ -26,6 +27,34 @@ std::unique_ptr<double[]> buffer(int size) {
     std::fill_n(data.get(), size, std::numeric_limits<double>::signaling_NaN());
 #endif
     return data;
+}
+
+// The production potential field evolves separately from gas energy without
+// gravity. Compare every field, including virtual physical ghost cells, to
+// the independently evaluated Unitiger continuum equations in that form.
+void check_amr_samples(int n) {
+    const double h=1.0/n;
+    unitiger_mms::profile gas(n,solver::legacy);
+    auto expected=buffer(n*n*n);
+    for (const auto t : {0.0,time0}) {
+        for (const auto which : {amr_mms::quantity::state,amr_mms::quantity::forcing}) {
+            const auto a=amr_mms::sample(h,t,which);
+            if (a!=amr_mms::sample(h,t,which)) throw std::runtime_error("AMR unnecessarily rebuilt an RK snapshot");
+            for (int f=0; f<fields; ++f) {
+                if (which==amr_mms::quantity::state) gas.state(t,f,expected.get());
+                else gas.source(t,f,expected.get());
+                const int ghosts=which==amr_mms::quantity::state ? 3 : 0;
+                for (int i=-ghosts; i<n+ghosts; ++i) for (int j=-ghosts; j<n+ghosts; ++j)
+                    for (int k=-ghosts; k<n+ghosts; ++k) {
+                    const auto x=[&](int q){return (q+0.5)*h-0.5;};
+                    const int wrapped=(((i+n)%n)*n+(j+n)%n)*n+(k+n)%n;
+                    const double v=a->field(f)[a->index(x(i),x(j),x(k))];
+                    if (!(std::abs(v-expected[wrapped])<1e-13))
+                        throw std::runtime_error("AMR manufactured average or gas-only forcing is inconsistent");
+                }
+            }
+        }
+    }
 }
 
 // A coarse cell average must equal the mean over its eight fine children,
@@ -206,6 +235,8 @@ void check_time_orders() {
 } // namespace
 
 int main() {
+    check_amr_samples(16);
+    check_amr_samples(10);
     check_maximum_norms();
     check_rk4_tableau();
     check_time_orders();
