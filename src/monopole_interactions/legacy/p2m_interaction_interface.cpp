@@ -7,7 +7,7 @@
 #include "octotiger/common_kernel/fmm_results.hpp"
 #include "octotiger/common_kernel/interactions_iterators.hpp"
 #include "octotiger/monopole_interactions/legacy/p2m_cpu_kernel.hpp"
-#include "octotiger/monopole_interactions/util/calculate_stencil.hpp"
+#include "octotiger/multipole_interactions/legacy/multipole_interaction_interface.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/real.hpp"
 
@@ -23,31 +23,15 @@ namespace fmm {
     namespace monopole_interactions {
 
         std::vector<multiindex<>>& p2m_interaction_interface::stencil() {
-            static thread_local std::vector<multiindex<>> stencil_;
-            static thread_local bool initialized = false;
-            if (!initialized) {
-                stencil_ = calculate_stencil().first;
-                initialized = true;
-            }
-            return stencil_;
-        }
-        std::vector<multiindex<>>& p2m_stencil() {
-            static thread_local std::vector<multiindex<>> stencil_;
-            static thread_local bool initialized = false;
-            if (!initialized) {
-                stencil_ = calculate_stencil().first;
-                initialized = true;
-            }
-            return stencil_;
-        }
-        std::vector<bool>& p2m_stencil_masks() {
-            static thread_local std::vector<bool> stencil_masks_;
-            static thread_local bool initialized = false;
-            if (!initialized) {
-                stencil_masks_ = calculate_stencil_masks(p2m_stencil()).first;
-                initialized = true;
-            }
-            return stencil_masks_;
+            static thread_local std::vector<multiindex<>> accepted = [] {
+                std::vector<multiindex<>> offsets;
+                const auto& stencil = multipole_interactions::multipole_interaction_interface::stencil();
+                for (std::size_t i = 0; i < stencil.stencil_elements.size(); ++i)
+                    if (stencil.stencil_phase_indicator[i])
+                        offsets.push_back(stencil.stencil_elements[i]);
+                return offsets;
+            }();
+            return accepted;
         }
 
         p2m_interaction_interface::p2m_interaction_interface() {
@@ -125,7 +109,8 @@ namespace fmm {
                     auto p2m_timer = apex::start(kernel_name);
 #endif
                     kernel.apply_stencil_neighbor(shape, start, end, moments, positions, centers,
-                        potential_expansions_SoA, angular_corrections_SoA, p2m_stencil_masks(), type, dir);
+                        potential_expansions_SoA, angular_corrections_SoA,
+                        multipole_interactions::multipole_interaction_interface::stencil_masks(), type, dir);
 #ifdef HPX_HAVE_APEX
                     apex::stop(p2m_timer);
 #endif

@@ -50,6 +50,59 @@ struct force_difference {
     }
 };
 
+// The probe is a coarse leaf whose neighbor on the negative x face contains
+// the whole sphere in its eight fine cells. Coordinates are binary fractions.
+struct amr_probe {
+    static constexpr long double coarse_dx = 1.0L / 16;
+    static constexpr vector3 target = {17.0L / 32, 21.0L / 32, 5.0L / 32};
+    static constexpr vector3 parent = {target[0] - coarse_dx, target[1], target[2]};
+    vector3 reference{};
+    std::array<vector3, 2> measured{};
+    int targets = 0, children = 0;
+    long double child_mass = 0, outside_mass = 0;
+    long double min_mass = std::numeric_limits<long double>::max(), max_mass = 0;
+
+    void add(long double dx, long double mass, const vector3& x, const std::array<vector3, 4>& g) {
+        if (x == target) {
+            if (dx != coarse_dx) throw std::runtime_error("probe is not a coarse leaf cell");
+            ++targets;
+            measured = {g[0], g[1]};
+        } else {
+            const vector3 r = {x[0] - target[0], x[1] - target[1], x[2] - target[2]};
+            const auto r2 = squared_norm(r);
+            // G in the CGS units of the saved density, coordinates and acceleration.
+            const auto scale = 6.67259e-8L * mass / (r2 * std::sqrt(r2));
+            for (int d = 0; d < 3; ++d) reference[d] += scale * r[d];
+        }
+        if (std::abs(x[0] - parent[0]) < coarse_dx / 2 &&
+            std::abs(x[1] - parent[1]) < coarse_dx / 2 && std::abs(x[2] - parent[2]) < coarse_dx / 2) {
+            if (dx != coarse_dx / 2) throw std::runtime_error("sphere is not on the fine side");
+            ++children;
+            child_mass += mass;
+            min_mass = std::min(min_mass, mass);
+            max_mass = std::max(max_mass, mass);
+        } else {
+            outside_mass += mass;
+        }
+    }
+
+    bool agrees() const {
+        if (targets != 1 || children != 8 || std::abs(child_mass - 1) > 0.01L ||
+            min_mass < 1e-6L || max_mass < 2 * min_mass || outside_mass > 1e-18L) {
+            throw std::runtime_error("expected one coarse probe and eight unequally populated fine sources");
+        }
+        bool success = true;
+        for (std::size_t mode = 0; mode < measured.size(); ++mode) {
+            vector3 delta;
+            for (int d = 0; d < 3; ++d) delta[d] = measured[mode][d] - reference[d];
+            const auto error = std::sqrt(squared_norm(delta) / squared_norm(reference));
+            std::cout << (mode == 0 ? "Cartesian" : "STF") << " coarse probe relative force error " << error << '\n';
+            success &= error < 128 * std::numeric_limits<double>::epsilon();
+        }
+        return success;
+    }
+};
+
 field_ptr read_field(DBfile* db, const std::string& name, int size) {
     field_ptr field(DBGetQuadvar(db, name.c_str()), &DBFreeQuadvar);
     if (!field || field->datatype != DB_DOUBLE || field->nvals != 1 || field->nels != size) {
@@ -61,9 +114,11 @@ field_ptr read_field(DBfile* db, const std::string& name, int size) {
 
 int main(int argc, char** argv) {
     // Argument order is raw/STF with correction off, then raw/STF with correction on.
-    if (argc != 5) throw std::runtime_error("expected four single-locality Silo data files");
+    const bool check_probe = argc == 4 && std::string(argv[1]) == "--amr-probe";
+    if (!check_probe && argc != 5) throw std::runtime_error("expected four Silo files or --amr-probe and two files");
+    amr_probe probe;
     std::vector<file_ptr> files;
-    for (int i = 1; i < argc; ++i) {
+    for (int i = check_probe ? 2 : 1; i < argc; ++i) {
         files.emplace_back(DBOpen(argv[i], DB_UNKNOWN, DB_READ), &DBClose);
         if (!files.back()) throw std::runtime_error("cannot open " + std::string(argv[i]));
     }
@@ -109,11 +164,15 @@ int main(int argc, char** argv) {
                     const vector3 position = {(x[i] + x[i + 1]) / 2, (y[j] + y[j + 1]) / 2, (z[k] + z[k + 1]) / 2};
                     const long double mass = volume * static_cast<const double*>(density->vals[0])[n];
                     std::array<vector3, 4> g;
-                    for (int mode = 0; mode < 4; ++mode) {
+                    for (std::size_t mode = 0; mode < files.size(); ++mode) {
                         for (int d = 0; d < 3; ++d) {
                             g[mode][d] = static_cast<const double*>(gravity[3 * mode + d]->vals[0])[n];
                         }
-                        totals[mode].add(mass, position, g[mode]);
+                        if (!check_probe) totals[mode].add(mass, position, g[mode]);
+                    }
+                    if (check_probe) {
+                        probe.add(x[1] - x[0], mass, position, g);
+                        continue;
                     }
                     differences[0].add(mass, g[0], g[1]);
                     differences[1].add(mass, g[2], g[3]);
@@ -122,6 +181,7 @@ int main(int argc, char** argv) {
         }
         count += size;
     }
+    if (check_probe) return probe.agrees() ? 0 : 1;
     const auto tolerance = 128 * std::numeric_limits<double>::epsilon();
     bool success = count != 0;
     std::cout << "Leaf cells " << count << '\n';

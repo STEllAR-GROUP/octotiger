@@ -145,19 +145,13 @@ namespace fmm {
             return std::pair<std::vector<multiindex<>>, std::vector<std::array<real, 4>>>(
                 superimposed_stencil, four_constants);
         }
-        std::pair<std::vector<bool>, std::vector<std::array<real, 4>>>
+        std::pair<std::vector<std::uint8_t>, std::vector<std::array<real, 4>>>
         calculate_stencil_masks(std::vector<multiindex<>> superimposed_stencil) {
 
             std::array<real, 4> four_constants_defaults = {0, 0, 0, 0};
-            std::vector<bool> stencil_masks(FULL_STENCIL_SIZE, false);
+            std::vector<std::uint8_t> stencil_masks(FULL_STENCIL_SIZE, outside_stencil);
             std::vector<std::array<real, 4>> four_constants_stencil(FULL_STENCIL_SIZE, four_constants_defaults);
-            for (auto stencil_element : superimposed_stencil) {
-                const int x = stencil_element.x + STENCIL_MAX;
-                const int y = stencil_element.y + STENCIL_MAX;
-                const int z = stencil_element.z + STENCIL_MAX;
-                size_t index = x * STENCIL_INX * STENCIL_INX + y * STENCIL_INX + z;
-                stencil_masks[index] = true;
-            }
+            const real theta = opts().theta;
             for (auto stencil_element : superimposed_stencil) {
                 const real x = stencil_element.x;
                 const real y = stencil_element.y;
@@ -171,9 +165,10 @@ namespace fmm {
                 four[2] = y / r3;
                 four[3] = z / r3;
                 size_t index = (x + STENCIL_MAX) * STENCIL_INX * STENCIL_INX + (y + STENCIL_MAX) * STENCIL_INX + (z + STENCIL_MAX);
+                stencil_masks[index] = -four[0] <= theta ? multipole_accepted : direct_only;
                 four_constants_stencil[index] = four;
             }
-            return std::pair<std::vector<bool>, std::vector<std::array<real, 4>>>(stencil_masks, four_constants_stencil);
+            return std::pair<std::vector<std::uint8_t>, std::vector<std::array<real, 4>>>(stencil_masks, four_constants_stencil);
 
         }
 

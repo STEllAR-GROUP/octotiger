@@ -20,8 +20,33 @@
 #include <utility>
 #include <vector>
 
-using multipole_pass_type = std::pair<multipole_field, fmm_field<3>>;
-using expansion_pass_type = std::pair<fmm_field<20>, fmm_field<3>>;
+// Boundary point masses travel with the existing upward, lateral, and downward
+// packets. Directions and cell indices are implicit in the shared tree geometry.
+using amr_mass_packets = std::vector<fmm_field<1>>;
+
+template <class Field>
+struct gravity_pass {
+    Field first;
+    fmm_field<3> second;
+    amr_mass_packets near_masses;
+
+    template <class Archive>
+    void serialize(Archive& arc, unsigned) { arc & first & second & near_masses; }
+};
+using multipole_pass_type = gravity_pass<multipole_field>;
+using expansion_pass_type = gravity_pass<fmm_field<20>>;
+
+inline std::uint32_t gravity_direction_bit(geo::direction dir) {
+    return std::uint32_t{1} << dir.flat_index();
+}
+
+inline bool gravity_child_touches(geo::octant child, geo::direction outward) {
+    for (auto d : geo::dimension::full_set()) {
+        if ((outward[d] < 0 && child[d] != 0) || (outward[d] > 0 && child[d] != 1))
+            return false;
+    }
+    return true;
+}
 
 using semaphore = hpx::counting_semaphore_var<hpx::spinlock>;
 
@@ -30,6 +55,7 @@ struct gravity_boundary_type
     std::shared_ptr<multipole_field> M;
     std::shared_ptr<std::vector<real>> m;
     std::shared_ptr<fmm_field<3>> x;
+    amr_mass_packets near_masses;
     semaphore* local_semaphore = nullptr;
 
     void allocate(bool monopole) {
@@ -46,6 +72,7 @@ struct gravity_boundary_type
         arc& M;
         arc& m;
         arc& x;
+        if (M) arc & near_masses;
     }
 };
 #if defined(OCTOTIGER_LEGACY_VC)

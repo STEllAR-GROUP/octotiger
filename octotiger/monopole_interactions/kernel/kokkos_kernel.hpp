@@ -44,14 +44,8 @@ namespace fmm {
                 auto p2p_stencil_pair = monopole_interactions::calculate_stencil();
                 auto p2p_stencil_mask_pair =
                     monopole_interactions::calculate_stencil_masks(p2p_stencil_pair.first);
-                auto p2p_stencil_mask = p2p_stencil_mask_pair.first;
-                for (auto i = 0; i < FULL_STENCIL_SIZE; ++i) {
-                    if (p2p_stencil_mask[i]) {
-                        stencil_masks[i] = true;
-                    } else {
-                        stencil_masks[i] = false;
-                    }
-                }
+                for (std::size_t i = 0; i < FULL_STENCIL_SIZE; ++i)
+                    stencil_masks[i] = p2p_stencil_mask_pair.first[i];
             }
             return stencil_masks;
         }
@@ -620,7 +614,7 @@ namespace fmm {
                                     if (stencil_flat_index - i >= 0 &&
                                         stencil_flat_index - i < FULL_STENCIL_SIZE)
                                         mask_helper_array[i] = static_cast<double>(
-                                            devicemasks[stencil_flat_index - i]);
+                                            devicemasks[stencil_flat_index - i] == multipole_accepted);
                                     else
                                         mask_helper_array[i] = 0, 0;
                                     if (cell_index_unpadded.z + i < cells_start.z ||
@@ -847,7 +841,7 @@ namespace fmm {
                                     if (stencil_flat_index - i >= 0 &&
                                         stencil_flat_index - i < FULL_STENCIL_SIZE)
                                         mask_helper_array[i] = static_cast<double>(
-                                            devicemasks[stencil_flat_index - i]);
+                                            devicemasks[stencil_flat_index - i] == multipole_accepted);
                                     else
                                         mask_helper_array[i] = 0, 0;
                                     if (cell_index_unpadded.z + i < cells_start.z ||

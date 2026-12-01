@@ -97,6 +97,10 @@ private:
 	 *  Only aunts in the 6 face directions are required. Used for AMR boundary handling. */
 	std::vector<node_client> aunts;
 
+	// Both masks are rebuilt with the tree. Directions point from a refined
+	// block towards a same-level leaf (or from a child’s parent towards it).
+	std::uint32_t gravity_leaf_neighbors = 0;
+	std::uint32_t gravity_aunts = 0;
 	std::vector<std::array<bool, geo::direction::count()>> amr_flags;
 	hpx::spinlock mtx;
 	hpx::spinlock prolong_mtx;
@@ -255,7 +259,8 @@ public:
 	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, get_child_client, get_child_client_action);
 
 	int form_tree(hpx::id_type, hpx::id_type = hpx::invalid_id,
-				  std::vector<hpx::id_type> = std::vector<hpx::id_type>(geo::direction::count())); /**/
+				  std::vector<hpx::id_type> = std::vector<hpx::id_type>(geo::direction::count()),
+				  std::uint32_t gravity_aunts = 0); /**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, form_tree, form_tree_action);
 
 	analytic_t compare_analytic(); /**/

@@ -11,20 +11,53 @@
 
 namespace octotiger {
 namespace fmm {
+    namespace amr_gravity {
+        __global__ void boundary_kernel(const device_boundary* boundaries, const double* weights,
+            const double* masses, double inv_leaf_dx, double* output) {
+            evaluate_target(boundaries[blockIdx.y], blockIdx.x * blockDim.x + threadIdx.x,
+                weights, masses, inv_leaf_dx, output);
+        }
+
+#ifdef OCTOTIGER_HAVE_HIP
+        static hipError_t launch_hip(dim3 blocks, unsigned threads, const device_boundary* boundaries,
+            const double* weights, const double* masses, double inv_leaf_dx, double* output,
+            hipStream_t stream) {
+            hipLaunchKernelGGL(boundary_kernel, blocks, dim3(threads), 0, stream,
+                boundaries, weights, masses, inv_leaf_dx, output);
+            return hipGetLastError();
+        }
+#endif
+        void launch_native_boundaries(
+            stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
+            unsigned contacts, unsigned max_targets, const device_boundary* boundaries,
+            const double* weights, const double* masses, double inv_leaf_dx, double* output) {
+            constexpr unsigned threads = 64;
+            const dim3 blocks((max_targets + threads - 1) / threads, contacts);
+#ifdef OCTOTIGER_HAVE_HIP
+            hpx::apply(executor.interface, launch_hip, blocks, threads, boundaries, weights,
+                masses, inv_leaf_dx, output);
+#else
+            void* args[] = {&boundaries, &weights, &masses, &inv_leaf_dx, &output};
+            auto launch_function = cudaLaunchKernel<decltype(boundary_kernel)>;
+            hpx::apply(executor.interface, launch_function,
+                boundary_kernel, blocks, dim3(threads), static_cast<void**>(args), 0);
+#endif
+        }
+    }
     namespace monopole_interactions {
         // This disables the constant memory optimization when the stencil gets too large
         // Note: This renders the CUDA versions non-functional -- however there is a mechanism
         // in place which throws an error if a user tries to use the CUDA kernel in this configuration
         constexpr size_t constant_stencil_size = (FULL_STENCIL_SIZE > 1331) ? 1 : FULL_STENCIL_SIZE;
         // __constant__ octotiger::fmm::multiindex<> device_stencil_const[P2P_PADDED_STENCIL_SIZE];
-        __device__ __constant__ bool device_stencil_masks[constant_stencil_size];
+        __device__ __constant__ std::uint8_t device_stencil_masks[constant_stencil_size];
         __device__ __constant__ double device_four_constants[constant_stencil_size * 4];
 
-        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<bool[]> stencil_masks,
+        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<std::uint8_t[]> stencil_masks,
             std::unique_ptr<double[]> four_constants_tmp) {
             cudaSetDevice(gpu_id);
             cudaMemcpyToSymbol(monopole_interactions::device_stencil_masks, stencil_masks.get(),
-                full_stencil_size / sizeof(double) * sizeof(bool));
+                full_stencil_size / sizeof(double) * sizeof(std::uint8_t));
             cudaMemcpyToSymbol(monopole_interactions::device_four_constants,
                 four_constants_tmp.get(), full_stencil_size * 4);
         }
@@ -288,7 +321,7 @@ namespace fmm {
                         const size_t stencil_flat_index =
                             stencil_element.x * STENCIL_INX * STENCIL_INX +
                             stencil_element.y * STENCIL_INX + stencil_element.z;
-                        if (!device_stencil_masks[stencil_flat_index])
+                        if (device_stencil_masks[stencil_flat_index] != multipole_accepted)
                             continue;
 
                         multiindex<> partner_index_coarse(interaction_partner_index);
@@ -406,7 +439,7 @@ namespace fmm {
                         const size_t stencil_flat_index =
                             stencil_element.x * STENCIL_INX * STENCIL_INX +
                             stencil_element.y * STENCIL_INX + stencil_element.z;
-                        if (!device_stencil_masks[stencil_flat_index])
+                        if (device_stencil_masks[stencil_flat_index] != multipole_accepted)
                             continue;
 
                         multiindex<> partner_index_coarse(interaction_partner_index);

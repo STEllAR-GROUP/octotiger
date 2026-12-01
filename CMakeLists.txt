@@ -195,6 +195,7 @@ set(source_files
     src/grid_amr.cpp
     src/grid.cpp
     src/grid_fmm.cpp
+    src/amr_gravity.cpp
     src/grid_output.cpp
     src/grid_scf.cpp
     src/lane_emden.cpp
@@ -295,6 +296,10 @@ set(header_files
     octotiger/util.hpp
     octotiger/common_kernel/fmm_results.hpp
     octotiger/common_kernel/multipole_input.hpp
+    octotiger/common_kernel/amr_gravity.hpp
+    octotiger/common_kernel/amr_gravity_device.hpp
+    octotiger/common_kernel/amr_gravity_dispatch.hpp
+    octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp
     octotiger/common_kernel/helper.hpp
     octotiger/common_kernel/interaction_constants.hpp
     octotiger/common_kernel/interactions_iterators.hpp
@@ -577,6 +582,7 @@ if(OCTOTIGER_WITH_KOKKOS)
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
     src/grid_fmm.cpp
+    src/amr_gravity.cpp
     src/grid_output.cpp
     src/grid_scf.cpp 
     src/node_client.cpp

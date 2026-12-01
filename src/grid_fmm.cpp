@@ -424,7 +424,7 @@ void grid::compute_stf_interactions(gsolve_type type, const std::vector<interact
 
 void grid::compute_stf_boundary_interactions(gsolve_type type, const geo::direction& dir,
 		bool monopole, const gravity_boundary_type& data) {
-	const auto& list = is_leaf || monopole ? ilist_d_bnd[dir] : ilist_n_bnd[dir];
+	const auto& list = is_leaf && monopole ? ilist_d_bnd[dir] : ilist_n_bnd[dir];
 	const integer origin = hindex(H_BW, H_BW, H_BW);
 	hpx::experimental::for_loop(for_loop_policy, 0, list.size(), [&](std::size_t si) {
 		const auto& entry = list[si];
@@ -759,11 +759,11 @@ void grid::compute_boundary_interactions(gsolve_type type, const geo::direction 
 		if (!is_monopole) {
 			compute_boundary_interactions_multipole_multipole(type, ilist_n_bnd[dir], mpoles);
 		} else {
-			compute_boundary_interactions_monopole_multipole(type, ilist_d_bnd[dir], mpoles);
+			compute_boundary_interactions_monopole_multipole(type, ilist_n_bnd[dir], mpoles);
 		}
 	} else {
 		if (!is_monopole) {
-			compute_boundary_interactions_multipole_monopole(type, ilist_d_bnd[dir], mpoles);
+			compute_boundary_interactions_multipole_monopole(type, ilist_n_bnd[dir], mpoles);
 		} else {
 			compute_boundary_interactions_monopole_monopole(type, ilist_d_bnd[dir], mpoles);
 		}

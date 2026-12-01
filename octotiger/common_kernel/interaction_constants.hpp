@@ -32,6 +32,10 @@ namespace fmm {
     constexpr uint64_t INNER_CELLS = detail::const_pow(INNER_CELLS_PER_DIRECTION, DIMENSION);
 
 
+    // A leaf accepts every populated offset for P2P. A source represented by a
+    // multipole must additionally satisfy the cell-level opening criterion.
+    enum leaf_stencil_entry : std::uint8_t { outside_stencil, direct_only, multipole_accepted };
+
     constexpr uint64_t SOA_PADDING = 19;    // to prevent some of the 4k aliasing
 
 

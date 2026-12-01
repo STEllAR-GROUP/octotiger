@@ -11,6 +11,7 @@
 #include "octotiger/real.hpp"
 
 #include <array>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -21,7 +22,7 @@ namespace fmm {
         std::pair<std::vector<multiindex<>>, std::vector<std::array<real, 4>>> calculate_stencil();
 
         OCTOTIGER_EXPORT
-        std::pair<std::vector<bool>, std::vector<std::array<real, 4>>> calculate_stencil_masks(
+        std::pair<std::vector<std::uint8_t>, std::vector<std::array<real, 4>>> calculate_stencil_masks(
             std::vector<multiindex<>> superimposed_stencil);
 
     }    // namespace monopole_interactions

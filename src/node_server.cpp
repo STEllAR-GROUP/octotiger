@@ -15,6 +15,7 @@
 
 #include "octotiger/monopole_interactions/monopole_kernel_interface.hpp"
 #include "octotiger/multipole_interactions/multipole_kernel_interface.hpp"
+#include "octotiger/common_kernel/amr_gravity_dispatch.hpp"
 
 #include "octotiger/unitiger/hydro_impl/hydro_boundary_exchange.hpp"
 
@@ -27,6 +28,8 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <mutex>
 #include <streambuf>
 #include <sys/stat.h>
 #if !defined(_MSC_VER)
@@ -613,6 +616,72 @@ void copy_octant(const fmm_field<Components>& src, integer src_offset,
 }
 }
 
+namespace {
+namespace amr = octotiger::fmm::amr_gravity;
+
+fmm_field<1> pack_gravity_masses(const std::vector<real>& masses,
+		const std::vector<amr::cell_index>& cells, const amr::cell_index* wire_index = nullptr) {
+	fmm_field<1> packet(cells.size());
+	for (std::size_t i = 0; i < cells.size(); ++i) {
+		const auto index = wire_index ? wire_index[cells[i]] : cells[i];
+		assert(index < masses.size());
+		packet.data()[i] = masses[index];
+	}
+	return packet;
+}
+
+// All three legs use parent-to-coarse direction order, then child octant order.
+// The coarse leaf receives one packet for each touching child with opened pairs.
+template <class F>
+void for_open_children(geo::direction parent_to_coarse, F&& visit) {
+	for (auto ci : geo::octant::full_set()) {
+		if (gravity_child_touches(ci, parent_to_coarse)) {
+			const auto& pairs = amr::get_plan(parent_to_coarse.flip(), ci);
+			if (!pairs.coarse_cells.empty()) visit(ci, pairs);
+		}
+	}
+}
+
+template <class F>
+void for_gravity_aunts(std::uint32_t mask, geo::octant ci, F&& visit) {
+	if (!mask) return;
+	for (auto dir : geo::direction::full_set()) {
+		if (mask & gravity_direction_bit(dir)) {
+			const auto& pairs = amr::get_plan(dir.flip(), ci);
+			if (!pairs.coarse_cells.empty()) visit(pairs);
+		}
+	}
+}
+
+void forward_coarse_masses(grid& owner, geo::direction dir, const std::vector<real>& masses,
+		std::vector<amr_mass_packets>& child_packets) {
+	// A local peer lends the complete field. An off-locality peer sends only
+	// boundary cells in interaction-list order.
+	const amr::cell_index* wire_index = nullptr;
+	if (masses.size() != G_N3) {
+		struct indices {
+			std::once_flag initialized;
+			std::vector<amr::cell_index, boost::noinit_adaptor<std::allocator<amr::cell_index>>> values;
+		};
+		static indices cache[geo::direction::count()];
+		auto& map = cache[dir];
+		std::call_once(map.initialized, [&] {
+			const auto& list = owner.get_ilist_n_bnd(dir);
+			assert(list.size() == masses.size());
+			map.values.resize(G_N3);
+#ifndef NDEBUG
+			std::fill(map.values.begin(), map.values.end(), std::numeric_limits<amr::cell_index>::max());
+#endif
+			for (std::size_t i = 0; i < list.size(); ++i) map.values[list[i].second] = i;
+		});
+		wire_index = map.values.data();
+	}
+	for_open_children(dir, [&](auto ci, const auto& pairs) {
+		child_packets[ci].push_back(pack_gravity_masses(masses, pairs.coarse_cells, wire_index));
+	});
+}
+} // namespace
+
 void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly) {
 	if (!opts().gravity) {
 		return;
@@ -625,6 +694,8 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 		grid_ptr->egas_to_etot();
 	}
 	multipole_pass_type m_out;
+	std::vector<amr_mass_packets> child_packets;
+	if (gravity_leaf_neighbors) child_packets.resize(NCHILD);
 
 #ifdef HPX_HAVE_APEX
   auto step_1_timer = apex::start("gravity_solver_step1");
@@ -645,9 +716,10 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 		for (auto &ci : geo::octant::full_set()) {
 			future<multipole_pass_type> m_in_future = child_gravity_channels[ci].get_future();
 
-			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, ci, type](future<multipole_pass_type> &&fut) {
+			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, &child_packets, ci, type](future<multipole_pass_type> &&fut) {
 				const integer offset = octant_offset(ci);
 				auto m_in = fut.get();
+				if (!child_packets.empty()) child_packets[ci] = std::move(m_in.near_masses);
 				copy_octant<INX / 2, INX>(m_in.first, 0, m_out.first, offset);
 				if (type == RHO) {
 					copy_octant<INX / 2, INX>(m_in.second, 0, m_out.second, offset);
@@ -658,6 +730,9 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 		m_out = grid_ptr->compute_multipoles(type, std::move(m_out));
 	} else {
 		m_out = grid_ptr->compute_multipoles(type);
+		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](const auto& pairs) {
+			m_out.near_masses.push_back(pack_gravity_masses(grid_ptr->get_mon(), pairs.fine_cells));
+		});
 	}
 
 	if (my_location.level() != 0) {
@@ -665,6 +740,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 
 	if (!aonly) {
+		std::array<unsigned, NCHILD> next_packet{};
 		for (auto const &dir : geo::direction::full_set()) {
 			if (!neighbors[dir].empty()) {
 				auto ndir = dir.flip();
@@ -672,6 +748,11 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 //             const auto gid = neighbors[dir].get_gid();
 				const bool is_local = neighbors[dir].is_local();
 				auto data = grid_ptr->get_gravity_boundary(dir, is_local);
+				if (gravity_leaf_neighbors & gravity_direction_bit(dir)) {
+					for_open_children(dir, [&](auto ci, const auto&) {
+						data.near_masses.push_back(std::move(child_packets[ci].at(next_packet[ci]++)));
+					});
+				}
 				if (is_local) {
 					data.local_semaphore = &neighbor_signals[dir];
 				} else {
@@ -747,37 +828,41 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
   apex::stop(step_2_timer);
 #endif
 
-	/* old-style interaction calculation
-	// computes inner interactions
-	grid_ptr->compute_interactions(type);
-	// waits for boundary data and then computes boundary interactions
-	for (auto const &dir : geo::direction::full_set()) {
-		if (!is_direction_empty[dir]) {
-			neighbor_gravity_type &neighbor_data = all_neighbor_interaction_data[dir];
-			grid_ptr->compute_boundary_interactions(type, neighbor_data.direction, neighbor_data.is_monopole, neighbor_data.data);
-		}
-	} */
-
-	/**************************************************************************/
-	// now that all boundary information has been processed, signal all non-empty neighbors
-	// note that this was done before during boundary calculations
+	for (auto& packets : child_packets) packets.clear();
+	std::vector<amr::boundary_input> near;
+	// Move each owned packet before releasing locally borrowed same-level fields.
+	amr_mass_packets near_storage;
 #ifdef HPX_HAVE_APEX
-  auto step_3_timer = apex::start("gravity_solver_step3");
+	auto step_3_timer = apex::start("gravity_solver_step3");
 #endif
-	for (auto const &dir : geo::direction::full_set()) {
-
-		if (!neighbors[dir].empty()) {
-			neighbor_gravity_type &neighbor_data = all_neighbor_interaction_data[dir];
-			if (neighbor_data.data.local_semaphore != nullptr) {
-				neighbor_data.data.local_semaphore->signal();
-			}
+	for (auto dir : geo::direction::full_set()) {
+		if (neighbors[dir].empty()) continue;
+		auto& data = all_neighbor_interaction_data[dir].data;
+		if (gravity_leaf_neighbors & gravity_direction_bit(dir))
+			forward_coarse_masses(*grid_ptr, dir, *data.m, child_packets);
+		if (!data.near_masses.empty()) {
+			std::size_t i = 0;
+			for_open_children(dir.flip(), [&](auto, const auto& pairs) {
+				near_storage.push_back(std::move(data.near_masses.at(i++)));
+				assert(near_storage.back().size() == pairs.fine_cells.size());
+				near.push_back({&pairs, near_storage.back().data(), false});
+			});
+			assert(i == data.near_masses.size());
 		}
+		if (data.local_semaphore) data.local_semaphore->signal();
 	}
-	/***************************************************************************/
-
 	all_neighbor_interaction_data.clear();
+
 	if (my_location.level() != 0) {
 		auto l_in = parent_gravity_channel.get_future().get();
+		std::size_t i = 0;
+		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](const auto& pairs) {
+			const auto& masses = l_in.near_masses.at(i++);
+			assert(masses.size() == pairs.coarse_cells.size());
+			near.push_back({&pairs, masses.data(), true});
+		});
+		assert(i == l_in.near_masses.size());
+		if (!near.empty()) amr::apply_boundaries(near, grid_ptr->get_dx(), L);
 		grid_ptr->compute_expansions_in_place(type, &l_in);
 	} else {
 		grid_ptr->compute_expansions_in_place(type);
@@ -786,6 +871,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	if (is_refined) {
 		for (auto const &ci : geo::octant::full_set()) {
 			expansion_pass_type l_out;
+			if (!child_packets.empty()) l_out.near_masses = std::move(child_packets[ci]);
 			l_out.first.resize(INX * INX * INX / NCHILD);
 			if (type == RHO) {
 				l_out.second.resize(INX * INX * INX / NCHILD);

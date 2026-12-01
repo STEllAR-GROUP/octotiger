@@ -459,15 +459,17 @@ void node_server::force_nodes_to_exist(std::vector<node_location> &&locs) {
 typedef node_server::form_tree_action form_tree_action_type;
 HPX_REGISTER_ACTION (form_tree_action_type);
 
-future<int> node_client::form_tree(hpx::id_type &&id1, hpx::id_type &&id2, std::vector<hpx::id_type> &&ids) {
-	return hpx::async<typename node_server::form_tree_action>(get_unmanaged_gid(), std::move(id1), std::move(id2), std::move(ids));
+future<int> node_client::form_tree(hpx::id_type &&id1, hpx::id_type &&id2, std::vector<hpx::id_type> &&ids, std::uint32_t gravity_aunts) {
+	return hpx::async<typename node_server::form_tree_action>(get_unmanaged_gid(), std::move(id1), std::move(id2), std::move(ids), gravity_aunts);
 }
 
 bool operator!=(const node_client &nc, const hpx::id_type &id) {
 	return nc.get_gid() != id;
 }
 
-int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::vector<hpx::id_type> neighbor_gids) {
+int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::vector<hpx::id_type> neighbor_gids, std::uint32_t aunt_mask) {
+	gravity_aunts = aunt_mask;
+	gravity_leaf_neighbors = 0;
 	int amr_bnd = 0;
 
 	std::fill(nieces.begin(), nieces.end(), 0);
@@ -486,6 +488,10 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 	parent = std::move(parent_gid);
 	if (is_refined) {
 		std::array<future<int>, NCHILD> cfuts;
+		std::array<std::uint32_t, NCHILD> child_coarse;
+#ifndef NDEBUG
+		child_coarse.fill(~std::uint32_t{0});
+#endif
 		integer index = 0;
 		amr_flags.resize(NCHILD);
 		for (integer cx = 0; cx != 2; ++cx) {
@@ -515,13 +521,17 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 							}
 						}
 					}
-					cfuts[index++] = hpx::dataflow(hpx::launch::async, [this, ci](std::array<future<hpx::id_type>, geo::direction::count()> &&cns) {
+					cfuts[index++] = hpx::dataflow(hpx::launch::async, [this, ci, &child_coarse](std::array<future<hpx::id_type>, geo::direction::count()> &&cns) {
+						std::uint32_t coarse = 0;
 						std::vector < hpx::id_type > child_neighbors(geo::direction::count());
 						for (auto dir : geo::direction::full_set()) {
 							child_neighbors[dir] = GET(cns[dir]);
 							amr_flags[ci][dir] = bool(child_neighbors[dir] == hpx::invalid_id);
+							if (amr_flags[ci][dir] && !neighbors[dir].empty() && gravity_child_touches(ci, dir))
+								coarse |= gravity_direction_bit(dir);
 						}
-						return GET(children[ci].form_tree(hpx::unmanaged(children[ci].get_gid()), me.get_gid(), std::move(child_neighbors)));
+						child_coarse[ci] = coarse;
+						return GET(children[ci].form_tree(hpx::unmanaged(children[ci].get_gid()), me.get_gid(), std::move(child_neighbors), coarse));
 					}, std::move(child_neighbors_f));
 				}
 			}
@@ -532,6 +542,7 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 		constexpr auto full_set = geo::octant::full_set();
 		for (auto &ci : full_set) {
 			const auto &flags = amr_flags[ci];
+			gravity_leaf_neighbors |= child_coarse[ci];
 			for (auto dir : geo::direction::full_set()) {
 				if (dir.is_face()) {
 					if (flags[dir]) {

@@ -24,10 +24,6 @@ namespace octotiger {
 namespace fmm {
     namespace monopole_interactions {
 
-        /// The stencil is used to identify which neighbors to interact with
-        static OCTOTIGER_EXPORT std::vector<multiindex<>>& p2m_stencil();
-        /// Uses a cube with true/flags instead of the spherical multiindex stencil
-        static OCTOTIGER_EXPORT std::vector<bool>& p2m_stencil_masks();
         void compute_p2m_interactions_neighbors_only(const std::vector<real>& monopoles,
             std::vector<std::shared_ptr<fmm_field<3>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,

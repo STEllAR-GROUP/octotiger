@@ -237,8 +237,8 @@ namespace fmm {
             for (size_t inner_stencil_index = 0; inner_stencil_index < STENCIL_BLOCKING &&
                  outer_stencil_index + inner_stencil_index < stencil.stencil_elements.size();
                  inner_stencil_index += 1) {
-                const bool phase_one =
-                    stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index];
+                if (!stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index])
+                    continue;
                 const multiindex<>& stencil_element =
                     stencil.stencil_elements[outer_stencil_index + inner_stencil_index];
                 const multiindex<> interaction_partner_index(cell_index.x + stencil_element.x,
@@ -274,11 +274,9 @@ namespace fmm {
                 Y[1] = center_of_masses_SoA.value<1, m2m_vector>(interaction_partner_flat_index);
                 Y[2] = center_of_masses_SoA.value<2, m2m_vector>(interaction_partner_flat_index);
 
-                m2m_vector::mask_type mask_phase_one(phase_one);
 
                 Vc::where(mask, m_partner[0]) =
                     m2m_vector(mons.data() + interaction_partner_flat_index);
-                mask = mask & mask_phase_one;    // do not load multipoles outside the inner stencil
                 Vc::where(mask, m_partner[0]) = m_partner[0] +
                     local_expansions_SoA.value<0, m2m_vector>(interaction_partner_flat_index);
                 Vc::where(mask, m_partner[1]) =
@@ -423,8 +421,8 @@ namespace fmm {
             for (size_t inner_stencil_index = 0; inner_stencil_index < STENCIL_BLOCKING &&
                  outer_stencil_index + inner_stencil_index < stencil.stencil_elements.size();
                  inner_stencil_index += 1) {
-                const bool phase_one =
-                    stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index];
+                if (!stencil.stencil_phase_indicator[outer_stencil_index + inner_stencil_index])
+                    continue;
                 const multiindex<>& stencil_element =
                     stencil.stencil_elements[outer_stencil_index + inner_stencil_index];
                 const multiindex<> interaction_partner_index(cell_index.x + stencil_element.x,
@@ -460,11 +458,9 @@ namespace fmm {
                 Y[1] = center_of_masses_SoA.value<1, m2m_vector>(interaction_partner_flat_index);
                 Y[2] = center_of_masses_SoA.value<2, m2m_vector>(interaction_partner_flat_index);
 
-                m2m_vector::mask_type mask_phase_one(phase_one);
 
                 Vc::where(mask, m_partner[0]) =
                     m2m_vector(mons.data() + interaction_partner_flat_index);
-                mask = mask & mask_phase_one;    // do not load multipoles outside the inner stencil
                 Vc::where(mask, m_partner[0]) = m_partner[0] +
                     local_expansions_SoA.value<0, m2m_vector>(interaction_partner_flat_index);
                 Vc::where(mask, m_partner[1]) =
@@ -616,7 +612,6 @@ namespace fmm {
                             continue;
                         }
                         calculated++;
-                        const bool phase_one = inner_mask[index];
                         const multiindex<> stencil_element(stencil_x, stencil_y, stencil_z);
                         const multiindex<> interaction_partner_index(
                             cell_index.x + stencil_element.x, cell_index.y + stencil_element.y,
@@ -652,12 +647,8 @@ namespace fmm {
                         for (size_t c = 0; c < NDIM; ++c)
                             Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
-                        m2m_vector::mask_type mask_phase_one(phase_one);
-
                         Vc::where(mask, m_partner[0]) =
                             pack.load(mons + interaction_partner_flat_index);
-                        mask = mask &
-                            mask_phase_one;    // do not load multipoles outside the inner stencil
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
                             pack.load(local_expansions_SoA + interaction_partner_flat_index);
                         for (size_t c = 1; c < SourceComponents; ++c)
@@ -723,7 +714,6 @@ namespace fmm {
                             cell_index.x + stencil_element.x, cell_index.y + stencil_element.y,
                             cell_index.z + stencil_element.z);
 
-                        const bool phase_one = inner_mask[index];
 
                         const size_t interaction_partner_flat_index =
                             to_flat_index_padded(interaction_partner_index);    // iii1n
@@ -755,12 +745,8 @@ namespace fmm {
                         for (size_t c = 0; c < NDIM; ++c)
                             Y[c] = pack.load(center_of_masses_SoA + c * stride + interaction_partner_flat_index);
 
-                        m2m_vector::mask_type mask_phase_one(phase_one);
-
                         Vc::where(mask, m_partner[0]) =
                             pack.load(mons + interaction_partner_flat_index);
-                        mask = mask &
-                            mask_phase_one;    // do not load multipoles outside the inner stencil
                         Vc::where(mask, m_partner[0]) = m_partner[0] +
                             pack.load(local_expansions_SoA + interaction_partner_flat_index);
                         for (size_t c = 1; c < SourceComponents; ++c)
