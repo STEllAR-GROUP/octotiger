@@ -148,9 +148,27 @@ inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const 
         & (internal > 0.0) & sx::isfinite(internal)};
 }
 
+// Select a four-point face from either half of an eight-lane state.
+template<int half>
+inline face_pack side_half(const point_pack<2>& values) {
+    return sx::split<face_pack>(values)[half];
+}
+template<int half>
+inline face_pack::mask_type side_half(const point_pack<2>::mask_type& values) {
+    return sx::split<face_pack::mask_type>(values)[half];
+}
+template<int half>
+inline side<face_pack> side_half(const side<point_pack<2>>& v) {
+    return {side_half<half>(v.rho), side_half<half>(v.energy), side_half<half>(v.velocity),
+        side_half<half>(v.pressure), side_half<half>(v.sound), side_half<half>(v.transverse),
+        side_half<half>(v.valid)};
+}
+inline point_pack<2> join_sides(const face_pack& left, const face_pack& right) {
+    return sx::static_simd_cast<point_pack<2>>(sx::concat(left,right));
+}
 #endif
 
-template<std::size_t faces>
+template<std::size_t faces, bool side_lanes=false>
 void hllc_faces(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
         int nf, int dim, const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
         const std::array<double*,faces>& flux, lanes<faces>& speed, fallback_counts* counts) {
@@ -165,8 +183,22 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
         return;
     }
     const pack w(face_speed.data(), sx::element_aligned);
-    const auto l = primitive(left, dim, w);
-    const auto r = primitive(right, dim, w);
+    // Four independent left traces occupy lanes 0-3, the four matching
+    // right traces lanes 4-7. Each pair shares one physical face velocity.
+    const auto primitives = [&] {
+        if constexpr (side_lanes) {
+            static_assert(faces == 1);
+            return primitive<2>({left[0],right[0]}, dim, join_sides(w,w));
+        } else return std::array{primitive(left,dim,w), primitive(right,dim,w)};
+    }();
+    const auto l = [&] {
+        if constexpr (side_lanes) return side_half<0>(primitives);
+        else return primitives[0];
+    }();
+    const auto r = [&] {
+        if constexpr (side_lanes) return side_half<1>(primitives);
+        else return primitives[1];
+    }();
     const pack davis_l = sx::min(l.velocity-l.sound, r.velocity-r.sound);
     const pack davis_r = sx::max(l.velocity+l.sound, r.velocity+r.sound);
     mask valid = l.valid & r.valid & sx::isfinite(davis_l) & sx::isfinite(davis_r)
@@ -248,6 +280,12 @@ void hllc_face4(const double* left, const double* right, int nf, int dim,
         const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
         double* flux, std::array<double,4>& speed, fallback_counts* counts) {
     hllc_faces<1>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts);
+}
+
+void hllc_face4_sides8(const double* left, const double* right, int nf, int dim,
+        const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
+        double* flux, std::array<double,4>& speed, fallback_counts* counts) {
+    hllc_faces<1,true>({left}, {right}, nf, dim, point, face_speed, {flux}, speed, counts);
 }
 
 void hllc_face8(const std::array<const double*,2>& left, const std::array<const double*,2>& right,

@@ -210,8 +210,20 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim) {
     }
     unitiger_riemann::fallback_counts counts{7,11}, expected_counts=counts;
     if constexpr (Lanes==4) {
+        std::array<double,4*fields> point_flux;
+        std::array<double,4> point_speed;
+        auto point_counts=counts;
         unitiger_riemann::hllc_face4(left[0].data(),right[0].data(),fields,dim,points,face_speed,
+            point_flux.data(),point_speed,&point_counts);
+        unitiger_riemann::hllc_face4_sides8(left[0].data(),right[0].data(),fields,dim,points,face_speed,
             flux[0].data(),max_speed,&counts);
+        for (int q=0; q<4; ++q) {
+            near("side-packed vs point-packed speed",max_speed[q],point_speed[q]);
+            for (int f=0; f<fields; ++f)
+                near("side-packed vs point-packed flux",flux[0][4*f+q],point_flux[4*f+q]);
+        }
+        if (counts.hll!=point_counts.hll || counts.exact!=point_counts.exact)
+            throw std::runtime_error("Side packing changed HLL/exact lane counts");
     } else {
         unitiger_riemann::hllc_face8({left[0].data(),left[1].data()},{right[0].data(),right[1].data()},
             fields,dim,points,face_speed,{flux[0].data(),flux[1].data()},max_speed,&counts);

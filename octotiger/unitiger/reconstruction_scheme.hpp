@@ -3,6 +3,16 @@
 
 namespace unitiger_reconstruction {
 
+enum class hllc_layout { faces, sides };
+
+struct simd_options {
+    int width;
+    hllc_layout layout;
+
+    constexpr simd_options(int lanes = 4, hllc_layout packing = hllc_layout::faces)
+        : width(lanes), layout(packing) {}
+};
+
 enum class scheme { weno3, legacy, weno2, weno1, weno4 };
 
 constexpr const char* name(scheme selected) {

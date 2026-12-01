@@ -149,12 +149,15 @@ def main(binary, problem):
         run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
         run(binary, directory, "sod", "--time_integrator=other", error="Unknown time integrator")
         run(binary, directory, "sod", "--simd-width=3", error="4 or 8")
+        run(binary, directory, "sod", "--hllc-layout=other", error="faces or sides")
         for suite in ("convergence", "--convergence"):
             run(binary, directory, suite, error="sets its own final time")
         run(binary, directory, "contact-wave", "--convergence", error="single problem")
-        run(binary, directory, "sod", "--simd-width=4", "-C")
+        run(binary, directory, "sod", "--simd-width=4", "--hllc-layout=faces", "-C")
         check_evolution(directory, problem)
-        run(binary, directory, "--problem", "sod", "--simd-width=8", "--compare")
+        run(binary, directory, "--problem", "sod", "--simd-width=8", "--hllc-layout=faces", "--compare")
+        for width in (4, 8):
+            run(binary, directory, "sod", f"--simd-width={width}", "--hllc-layout=sides", "--compare")
         run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3",
             "--time_integrator=rk3", "--compare")
         run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")

@@ -451,7 +451,7 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
 template<int N, class Flux>
 timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux,
         const hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts,
-        stage_capture<3>* capture) {
+        stage_capture<3>* capture, hllc_layout layout) {
     using geo = cell_geometry<3,N>;
     using unitiger_weno::detail::scratch;
     static_assert(geo::H_BW >= 3 && geo::H_DNZ == 1);
@@ -467,7 +467,8 @@ timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, F
     double* const traces = storage.get()+offsets[3]*face_size;
     double* const point_flux = traces+cells_per_batch*trace_size;
     const double dx = x[0][strides[0]]-x[0][0];
-    auto solve4 = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
+    const auto face4 = layout == hllc_layout::sides ? unitiger_riemann::hllc_face4_sides8 : unitiger_riemann::hllc_face4;
+    auto solve4 = [=](auto&... args) { face4(args..., counts); };
     timestep_t timestep{};
     int best_face = std::numeric_limits<int>::max();
     if (capture) prepare_capture<3,N,4>(*capture, nf);
@@ -494,7 +495,7 @@ timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, F
                     const std::array<const double*,2> left = {waiting, dim == 2 ? upper : waiting+face_size};
                     const std::array<const double*,2> right = {lower, pair ? lower+trace_size : nullptr};
                     if (pos >= 0) {
-                        if (pair) {
+                        if (pair && layout == hllc_layout::faces) {
                             scratch<std::array<double,8>,3> point;
                             scratch<double,8> frame_speed, speed;
                             for (int d = 0; d < 3; ++d) for (int q = 0; q < 4; ++q) {
@@ -510,7 +511,9 @@ timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, F
                                 finish_face4(left[p],right[p],nf,dim,cell+p,point,4*p,out[p],
                                     speed.data()+4*p,flux,timestep,&best_face);
                         } else {
-                            integrate_face4(waiting,lower,nf,dim,cell,x,dx,omega,point_flux,flux,timestep,solve4,&best_face);
+                            for (int p = 0; p < (pair ? 2 : 1); ++p)
+                                integrate_face4(left[p],right[p],nf,dim,cell+p,x,dx,omega,
+                                    point_flux,flux,timestep,solve4,&best_face);
                         }
                         if (capture) {
                             for (int p = 0; p < (pair ? 2 : 1); ++p) for (int q = 0; q < 4; ++q) {
@@ -551,7 +554,7 @@ template<int D, int N, class Physics, class Flux>
 timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
         hydro_computer<D,N,Physics>& computer, const hydro::state_type& u, Flux& f,
         hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts = nullptr,
-        stage_capture<D>* capture = nullptr, int simd_width = 4) {
+        stage_capture<D>* capture = nullptr, simd_options simd = {}) {
     if (reconstruction == scheme::legacy) {
         const auto& q = computer.reconstruct(u, x, omega);
         if (capture) capture->traces = &q;
@@ -570,9 +573,10 @@ timestep_t stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
     if (riemann == unitiger_riemann::solver::legacy)
         return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, legacy);
     if constexpr (D == 3 && std::is_same_v<Physics, physics<3>>) {
-        if (simd_width == 8)
-            return detail::paired_weno_flux<N>(reconstruction,u,f,x,omega,counts,capture);
-        auto solve = [counts](auto&... args) { unitiger_riemann::hllc_face4(args..., counts); };
+        if (simd.width == 8)
+            return detail::paired_weno_flux<N>(reconstruction,u,f,x,omega,counts,capture,simd.layout);
+        const auto face4 = simd.layout == hllc_layout::sides ? unitiger_riemann::hllc_face4_sides8 : unitiger_riemann::hllc_face4;
+        auto solve = [=](auto&... args) { face4(args..., counts); };
         return detail::weno_flux<D,N,Physics,true>(reconstruction, u, f, x, omega, capture, solve);
     } else {
         return detail::weno_flux<D,N,Physics>(reconstruction, u, f, x, omega, capture, hllc);
