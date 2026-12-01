@@ -134,6 +134,8 @@ With 8³ blocks the graded cases use spacings of 1/16 and 1/32, then 1/32 and 1/
 
 To run one graded case, use `octotiger --problem=amr_mms --min_level=1 --max_level=2 --reconstruct=weno3 --time_integrator=rk3 --disable_output=on`. At the final time, the solver writes `production-mms.json` with leaf counts, interface face counts and norms.
 
+The single-thread study at revision `547dfdd3a` measured whole-domain density L1 orders of 0.93, 1.80, 3.03 and 4.27 for WENO1 through WENO4. In the coarse–fine interface strip, WENO3 and WENO4 reached 3.16 and 4.19. [Full convergence report](mms-results/octotiger-amr-mms-2026-12-01_031307.txt) · [Convergence figure](mms-results/octotiger-amr-mms-2026-12-01_031307.png)
+
 ### Measuring shock tube convergence
 
 Run `unitiger sod-convergence` (or `unitiger --sod-convergence`) for a planar, one-dimensional Sod shock tube. The diaphragm at the center of [−2.5, 2.5] separates gas initially at rest with density and pressure (1, 1) on the left and (0.125, 0.1) on the right. Unitiger evolves 16, 32, 64, 128, 256, and 512 cells to time 1 with the selected time integrator at full-step CFL 1/6 for RK1–RK3 or 1 for RK4. At this time all waves are inside the domain.

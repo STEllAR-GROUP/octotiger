@@ -117,7 +117,7 @@ def main():
         print("Absolute L1 is a volume-weighted mean and L2 is RMS. Linf is the largest cell error.", file=out)
         print("Relative errors divide by the matching exact norm. Momentum is the Euclidean vector error.", file=out)
         print("The combined interface strip is one fine-cell width on each side, with overlap-volume weighting.", file=out)
-        print("Logs and solver JSON for each run are in the adjacent directory of the same name.", file=out, flush=True)
+        print("The adjacent directory contains each run's numerical results in JSON. Re-running the driver also writes the solver logs.", file=out, flush=True)
         grids = (True, False) if args.with_uniform else (True,)
         for order, graded in itertools.product(args.orders, grids):
             previous = None
