@@ -2407,7 +2407,10 @@ real grid::source_fe_limit() const {
             // A cold equilibrium can have zero thermal energy and finite gravity.
             if (internal <= opts().dual_energy_sw1*U[egas_i][u]) internal = ZERO;
         } else if (opts().eos == IPR) {
-            internal -= opts().ipr_eint_floor;
+            // A floor-active atmosphere still has finite material energy. A
+            // source increment consumes that energy, not its roundoff-sized
+            // excess over the floor used by the EOS temperature inversion.
+            internal = std::max(internal, opts().ipr_eint_floor);
         } else if (internal <= opts().dual_energy_sw1*U[egas_i][u]) {
             internal = std::pow(U[tau_i][u], fgamma);
         }
