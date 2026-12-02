@@ -2384,7 +2384,13 @@ void grid::set_physical_boundaries(const geo::face &face, real t, unsigned physi
 // e_internal(h) = e_internal(0) + h*(S_E-v.S_m) - h^2*|S_m|^2/(2*rho).
 real grid::source_fe_limit() const {
     real limit = std::numeric_limits<real>::max();
-    if (!opts().gravity && omega == 0 && opts().driving_rate == 0 && opts().entropy_driving_rate == 0)
+    // For a cold WD the material energy includes a density-dependent ground
+    // state. Gravity does work through the potential flux and FMM energy
+    // update. Testing its momentum impulse alone against the thermal excess
+    // gives a spurious cooling rate even in hydrostatic equilibrium.
+    const bool coupled_gravity = opts().gravity && opts().eos == WD;
+    if ((!opts().gravity || coupled_gravity) && omega == 0 &&
+            opts().driving_rate == 0 && opts().entropy_driving_rate == 0)
         return limit;
     const real fraction = std::min(ONE, opts().dt_max);
     if (!(fraction > ZERO)) return limit;
@@ -2394,8 +2400,14 @@ real grid::source_fe_limit() const {
         const real rho = U[rho_i][u];
         real internal = U[egas_i][u];
         real linear = dUdt[egas_i][s], quadratic = 0;
+        if (coupled_gravity && omega != 0.) {
+            const auto& gravity = G[gindex(i,j,k)];
+            linear -= (-omega*X[YDIM][u]*rho*gravity[gx_i] + omega*X[XDIM][u]*rho*gravity[gy_i]);
+        }
         for (int d = 0; d < NDIM; ++d) {
-            const real momentum = U[sx_i+d][u], force = dUdt[sx_i+d][s];
+            const real momentum = U[sx_i+d][u];
+            real force = dUdt[sx_i+d][s];
+            if (coupled_gravity) force -= rho*G[gindex(i,j,k)][gx_i+d];
             const real velocity = momentum / rho;
             internal -= HALF*momentum*velocity;
             linear -= velocity*force;
@@ -2516,7 +2528,7 @@ void grid::compute_sources(real t, real rotational_time) {
 							}
 							ei = std::pow(tau, fgamma);
 							const real dtau = ff * tau;
-							dei = dtau * ei / tau * fgamma;
+							dei = ff * ei * fgamma;
 							src[tau_i][iii0] += dtau;
 						}
 						src[egas_i][iii0] += dei;
