@@ -48,6 +48,7 @@ public:
 	bool v1309;
 	bool rad_implicit;
 	bool rewrite_silo;
+	bool silo_ghost_zones;
 	bool correct_am_grav;
 	// Retained for legacy configuration and serialized-option compatibility.
 	bool correct_am_hydro;
@@ -286,6 +287,7 @@ public:
 		arc & code_to_g;
 		arc & code_to_s;
 		arc & code_to_cm;
+		arc & silo_ghost_zones;
 	}
 
 	OCTOTIGER_EXPORT bool process_options(int argc, char *argv[]);

@@ -256,6 +256,24 @@ std::string grid::gravity_units_name(const std::string &nm) {
 	}
 }
 
+std::vector<silo_var_t> grid::hydro_ghost_data() const {
+	std::vector<silo_var_t> data;
+	for (auto const &field : str_to_index_hydro) {
+		silo_var_t values(field.first, H_NX);
+		real const unit = convert_hydro_units(field.second);
+		int output_index = 0;
+		for (int z = 0; z < H_NX; z++) {
+			for (int y = 0; y < H_NX; y++) {
+				for (int x = 0; x < H_NX; x++) {
+					values(output_index++) = U[field.second][hindex(x, y, z)] * unit;
+				}
+			}
+		}
+		data.push_back(std::move(values));
+	}
+	return data;
+}
+
 std::vector<silo_var_t> grid::var_data() const {
 	std::vector<silo_var_t> s;
 	real unit;

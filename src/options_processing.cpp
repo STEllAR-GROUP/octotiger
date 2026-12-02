@@ -102,9 +102,10 @@ bool options::process_options(int argc, char *argv[]) {
 	("entropy_driving_time", po::value<real>(&(opts().entropy_driving_time))->default_value(0.0), "entropy driving rate time")                 //
 	("entropy_driving_rate", po::value<real>(&(opts().entropy_driving_rate))->default_value(0.0), "entropy loss driving rate")      //
 	("future_wait_time", po::value<integer>(&(opts().future_wait_time))->default_value(-1), "")      //
-	("silo_offset_x", po::value<integer>(&(opts().silo_offset_x))->default_value(0), "")      //
-	("silo_offset_y", po::value<integer>(&(opts().silo_offset_y))->default_value(0), "")      //
-	("silo_offset_z", po::value<integer>(&(opts().silo_offset_z))->default_value(0), "")      //
+	("silo_offset_x", po::value<integer>(&(opts().silo_offset_x))->default_value(0), "Deprecated: shift hydro output indices in x; use silo_ghost_zones for ghost inspection")      //
+	("silo_offset_y", po::value<integer>(&(opts().silo_offset_y))->default_value(0), "Deprecated: shift hydro output indices in y; use silo_ghost_zones for ghost inspection")      //
+	("silo_offset_z", po::value<integer>(&(opts().silo_offset_z))->default_value(0), "Deprecated: shift hydro output indices in z; use silo_ghost_zones for ghost inspection")      //
+	("silo_ghost_zones", po::value<bool>(&(opts().silo_ghost_zones))->default_value(false), "Write a diagnostic hydro mesh including stored ghost zones")      //
 	("amrbnd_order", po::value<integer>(&(opts().amrbnd_order))->default_value(1), "amr boundary interpolation order")        //
 	("scf_output_frequency", po::value<integer>(&(opts().scf_output_frequency))->default_value(25), "Frequency of SCF output")        //
 	("scf_rho_floor", po::value<real>(&(opts().scf_rho_floor))->default_value(1.0e-12), "scf density floor")     //
@@ -241,6 +242,10 @@ bool options::process_options(int argc, char *argv[]) {
 			"the angular-momentum hydro correction has been removed." << std::endl;
 		opts().correct_am_hydro = false;
 	}
+	if (opts().silo_offset_x != 0 || opts().silo_offset_y != 0 || opts().silo_offset_z != 0) {
+		std::cerr << "WARNING: silo_offset_x, silo_offset_y, and silo_offset_z are deprecated; "
+			"use silo_ghost_zones=1 for ghost-zone inspection. Legacy offsets remain active." << std::endl;
+	}
   opts().detected_intel_compiler = false;
 
 #ifdef __VERSION__
@@ -325,6 +330,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(rotating_star_amr);
 		SHOW(rotating_star_x);
 		SHOW(scf_output_frequency);
+		SHOW(silo_ghost_zones);
 		SHOW(silo_num_groups);
 		SHOW(stop_step);
 		SHOW(stop_time);
