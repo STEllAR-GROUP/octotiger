@@ -219,21 +219,25 @@ public:
             double lo=std::min(pl,pr), hi=std::max(pl,pr);
             double flo=residual(lo), fhi=hi==lo ? flo : residual(hi);
             if (flo>0.) {
-                const double ltail=ul-l.at(0.).delta,rtail=ur+r.at(0.).delta;
-                if (ltail<=rtail) {
-                    vacuum=true;
-                    edges={ul-l.upstream.sound,ltail,0.5*ltail+0.5*rtail,rtail,ur+r.upstream.sound};
-                    return;
-                }
+                // A mild double rarefaction brackets above p_min/2. Reserve
+                // integration of both fans to vacuum for stronger expansions.
                 hi=lo; fhi=flo;
-                double ratio=0.5;
-                do {
-                    lo=hi*ratio;
-                    if (lo==0.) throw std::runtime_error("EOS Riemann star pressure underflow");
-                    flo=residual(lo);
-                    if (flo>0.) {hi=lo; fhi=flo;}
-                    ratio=std::max(ratio*ratio,1.e-80);
-                } while (flo>0.);
+                lo=0.5*hi; flo=residual(lo);
+                if (flo>0.) {
+                    const double ltail=ul-l.at(0.).delta,rtail=ur+r.at(0.).delta;
+                    if (ltail<=rtail) {
+                        vacuum=true;
+                        edges={ul-l.upstream.sound,ltail,0.5*ltail+0.5*rtail,rtail,ur+r.upstream.sound};
+                        return;
+                    }
+                    double ratio=0.25;
+                    do {
+                        hi=lo; fhi=flo; lo=hi*ratio;
+                        if (lo==0.) throw std::runtime_error("EOS Riemann star pressure underflow");
+                        flo=residual(lo);
+                        ratio=std::max(ratio*ratio,1.e-80);
+                    } while (flo>0.);
+                }
             } else if (fhi<0.) {
                 do {
                     lo=hi; flo=fhi; hi*=2.;
