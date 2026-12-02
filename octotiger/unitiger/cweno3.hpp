@@ -186,6 +186,50 @@ double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
     return internal;
 }
 
+// Specific tracer, potential, and velocity are bounded on the one-cell
+// stencil surrounding a cold donor. All CWENO orders use these samples.
+template<int D,class Phys,class T>
+struct cold_face_bounds {
+    static constexpr int first=Phys::tau_i, end=Phys::sx_i+D;
+    T density_min;
+    scratch<T,end-first> low,high;
+
+    template<class Read>
+    cold_face_bounds(const std::array<int,D>& stride,Read read) {
+        using std::min;
+        using std::max;
+        density_min=read(Phys::rho_i,0);
+        const T inv=T(1.)/density_min;
+        for (int f=first; f<end; ++f) low[f-first]=high[f-first]=read(f,0)*inv;
+        const auto sample=[&](int offset) {
+            const T rho=read(Phys::rho_i,offset), irho=T(1.)/rho;
+            density_min=min(density_min,rho);
+            for (int f=first; f<end; ++f) {
+                const T specific=read(f,offset)*irho;
+                low[f-first]=min(low[f-first],specific);
+                high[f-first]=max(high[f-first],specific);
+            }
+        };
+        for (int d=0; d<D; ++d) {
+            sample(-stride[d]);
+            sample(stride[d]);
+        }
+        if constexpr (D>1) {
+            for (int corner=0; corner<(1<<D); ++corner) {
+                int offset=0;
+                for (int d=0; d<D; ++d) offset+=corner&(1<<d) ? stride[d] : -stride[d];
+                sample(offset);
+            }
+        }
+    }
+
+    T bounded(int f,T r,T value) const {
+        using std::min;
+        using std::max;
+        return min(max(value,r*low[f-first]),r*high[f-first]);
+    }
+};
+
 template<class Phys,class Mean,class Differences>
 double linear_positivity_scale(const Mean& mean,const Differences& difference,int nf,int nodes) {
     const double tau=mean[Phys::tau_i];
@@ -205,9 +249,9 @@ double linear_positivity_scale(const Mean& mean,const Differences& difference,in
     return theta;
 }
 
-template<int D, class Phys, bool Children = false, class Mean, class Differences, class Store>
+template<int D, class Phys, bool Children = false, class Mean, class Differences, class Store, class Bounds = std::nullptr_t>
 void store_admissible_points(const Mean& mean, const Differences& difference, int nf,
-        double internal, Store&& store) {
+        double internal, Store&& store, Bounds get_bounds=nullptr) {
     constexpr int groups = Children ? 1 : 2*D;
     constexpr int points = Children ? 1 << D : 1 << (D-1), nodes = groups*points;
     const double rho = mean[Phys::rho_i], energy = mean[Phys::egas_i], tau = mean[Phys::tau_i];
@@ -223,18 +267,35 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
         // use the EOS energy. The child means must still average to U.
         if (Phys::A_!=0. && internal-floor<=Phys::de_switch_1*energy) {
             theta=linear_positivity_scale<Phys>(mean,difference,nf,nodes);
+            const auto bounds=get_bounds();
+            // Enforce the local atmospheric density on the whole polynomial
+            // so species still sum to density. No division by a tiny face
+            // density is needed to limit its velocity or concentrations.
+            for (int p=0; p<nodes; ++p) {
+                const double dr=difference(p,Phys::rho_i);
+                if (rho+theta*dr<bounds.density_min) {
+                    const double margin=1.-8.*std::numeric_limits<double>::epsilon();
+                    theta=std::min(theta,margin*(bounds.density_min-rho)/dr);
+                }
+            }
             const double mismatch=unitiger_eos::wd_trace_mismatch<Phys>(rho,internal-floor,tau);
             for (int p=0; p<nodes; ++p) {
                 const auto value=[&](int f) {return mean[f]+theta*difference(p,f);};
                 const double r=value(Phys::rho_i);
                 double kinetic=0.;
+                const double t=bounds.bounded(Phys::tau_i,r,value(Phys::tau_i));
+                const auto save=[&](int f,double x){store(p/(2*points),(p/points)%2,p%points,f,x);};
+                save(Phys::rho_i,r);
+                save(Phys::tau_i,t);
+                save(Phys::pot_i,bounds.bounded(Phys::pot_i,r,value(Phys::pot_i)));
                 for (int d=0; d<D; ++d) {
-                    const double m=value(Phys::sx_i+d);
+                    const int f=Phys::sx_i+d;
+                    const double m=bounds.bounded(f,r,value(f));
+                    save(f,m);
                     kinetic+=(0.5*m)*(m/r);
                 }
-                const double e=unitiger_eos::wd_trace_energy<Phys>(r,kinetic,value(Phys::tau_i),mismatch);
-                for (int f=0; f<nf; ++f)
-                    store(p/(2*points),(p/points)%2,p%points,f,f==Phys::egas_i ? e : value(f));
+                save(Phys::egas_i,unitiger_eos::wd_trace_energy<Phys>(r,kinetic,t,mismatch));
+                for (int f=Phys::sx_i+D; f<nf; ++f) save(f,value(f));
             }
             return;
         }
@@ -401,7 +462,10 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
     }
 
     detail::store_admissible_points<D,Phys,Children>(mean,
-        [&](int point, int f) { return q[f][point]; }, nf, internal, store);
+        [&](int point, int f) { return q[f][point]; }, nf, internal, store,[&] {
+            return detail::cold_face_bounds<D,Phys,double>(stride,
+                [&](int f,int off) {return u[f][center+off];});
+        });
 }
 
 } // namespace unitiger_weno

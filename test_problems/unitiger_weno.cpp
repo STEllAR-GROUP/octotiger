@@ -323,10 +323,10 @@ void check_packed_donors() {
     constexpr int trace_size=6*nf*4;
     constexpr std::array<int,3> strides{60,12,1};
     constexpr int first=2*strides[0]+2*strides[1]+2;
-    enum class fixture { smooth, dual_low, dual_high, positivity, cold_gradient, cold_mixed };
+    enum class fixture { smooth, dual_low, dual_high, positivity, cold_gradient, cold_mixed, cold_surface };
     for (auto kind : {fixture::smooth, fixture::dual_low, fixture::dual_high, fixture::positivity,
-            fixture::cold_gradient, fixture::cold_mixed}) {
-        const bool cold_profile=kind==fixture::cold_gradient || kind==fixture::cold_mixed;
+            fixture::cold_gradient, fixture::cold_mixed, fixture::cold_surface}) {
+        const bool cold_profile=kind==fixture::cold_gradient || kind==fixture::cold_mixed || kind==fixture::cold_surface;
         if (cold_profile && phys::A_==0.) continue;
         hydro::state_type u(nf);
         for (auto& field : u) field.reserve(5*5*12);
@@ -367,6 +367,18 @@ void check_packed_donors() {
                     v[phys::spc_i]-=v[phys::spc_i+1];
                 }
             }
+            if (kind==fixture::cold_surface) {
+                const double rho=std::max(1.e-10,.02*(4.-z-.4*x-.3*y));
+                v=density_only(rho);
+                v[phys::pot_i]=rho*(2.+.025*x-.01*y+.03*z);
+                v[phys::tau_i]=rho*(.008+.0004*z);
+                v[phys::egas_i]=unitiger_eos::cold_curve<phys>(rho).e;
+                for (int d=0; d<3; ++d) {
+                    const double vel=.01*d+.002*(x+d*y+z);
+                    v[phys::sx_i+d]=rho*vel;
+                    v[phys::egas_i]+=.5*rho*vel*vel;
+                }
+            }
             for (int f=0; f<nf; ++f) u[f].push_back(v[f]);
         }
         for (auto method : {scheme::weno3,scheme::weno4}) {
@@ -392,6 +404,17 @@ void check_packed_donors() {
                     near("two donor face states",pair[(lane%2)*trace_size+i],scalar[i],tolerance);
                     near("four donor face states",half[(lane%4)*trace_size+i],scalar[i],tolerance);
                     near("eight donor face states",wide[lane*trace_size+i],scalar[i],tolerance);
+                }
+                if (kind==fixture::cold_surface) {
+                    const auto bounds=unitiger_weno::detail::cold_face_bounds<3,phys,double>(strides,
+                        [&](int f,int off){return u[f][first+lane+off];});
+                    for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
+                        const auto v=[&](int f){return wide[lane*trace_size+4*(face*nf+f)+q];};
+                        const double rho=v(phys::rho_i);
+                        if (rho<bounds.density_min*(1.-1.e-12)) throw std::runtime_error("Subatmospheric WD trace");
+                        for (int f=phys::tau_i; f<phys::sx_i+3; ++f)
+                            near("WD surface specific state",v(f)/rho,bounds.bounded(f,rho,v(f))/rho,1.e-13);
+                    }
                 }
                 if (kind==fixture::cold_mixed && lane==4) {
                     for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
@@ -793,7 +816,6 @@ void check_cold_wd_traces() {
     using unitiger_reconstruction::scheme;
     constexpr int n=5;
     using g=cell_geometry<1,n>;
-    constexpr double velocity=.125;
     ph::set_degenerate_eos(.25,1.);
     hydro_computer<1,n,ph> computer;
     hydro::x_type x(1);
@@ -802,7 +824,8 @@ void check_cold_wd_traces() {
 #ifndef NDEBUG
     for (auto& field : flux[0]) field.fill(std::numeric_limits<double>::signaling_NaN());
 #endif
-    for (double thermal : {0.,.0001,-.01}) {
+    for (double boost : {0.,.5}) for (double thermal : {0.,.0001,-.01}) {
+        const double velocity=.125+boost, phi=5.*boost;
         const bool gradient=thermal==0.;
         const double tau=gradient ? 0. : .008;
         const auto density=[&](double at) {return gradient ? 1.+.1*at : 1.;};
@@ -814,6 +837,7 @@ void check_cold_wd_traces() {
                 if (f==ph::rho_i || f==ph::spc_i) v=rho;
                 if (f==ph::egas_i) v=.5*rho*velocity*velocity+unitiger_eos::cold_curve<ph>(rho).e+thermal;
                 if (f==ph::sx_i) v=rho*velocity;
+                if (f==ph::pot_i) v=rho*phi;
                 if (f==ph::tau_i) v=tau;
                 u[f].push_back(v);
             }
@@ -829,9 +853,11 @@ void check_cold_wd_traces() {
                 const double energy=.5*rho*velocity*velocity+cold.e+(thermal<0. ? etau : thermal);
                 near("WD face density",capture.gauss[ph::rho_i][side][face],rho,3.e-14);
                 near("WD face energy",capture.gauss[ph::egas_i][side][face],energy,3.e-14);
+                const double fpot=flux[0][ph::pot_i][g::H_BW+face];
+                near("WD shared potential flux",fpot,phi*flux[0][ph::rho_i][g::H_BW+face],3.e-14);
                 if (method!=scheme::weno1 || !gradient)
                     near("WD shared energy flux",flux[0][ph::egas_i][g::H_BW+face],
-                        velocity*(energy+cold.p+(ph::fgamma_-1.)*etau),3.e-13);
+                        velocity*(energy+cold.p+(ph::fgamma_-1.)*etau)+fpot,3.e-13);
             }
         }
     }

@@ -324,7 +324,10 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
     detail::blend_cubic_faces<D,Children>(q, nf, norm, h,
         [](double value) { return value > 0.0 && std::isfinite(value); });
     detail::store_admissible_points<D,Phys,Children>(mean,
-        [&](int point, int f) { return q[f][L::modes+point]; }, nf, internal, store);
+        [&](int point, int f) { return q[f][L::modes+point]; }, nf, internal, store,[&] {
+            return detail::cold_face_bounds<D,Phys,double>(stride,
+                [&](int f,int off) {return u[f][center+off];});
+        });
 }
 
 } // namespace unitiger_weno

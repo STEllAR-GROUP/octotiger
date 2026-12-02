@@ -45,7 +45,7 @@ inline void compute_cweno4_batch(const hydro::state_type& u, int first,
     blend_cubic_faces<3>(q, ctx.nf, norm, cell_pack(h), [](const cell_pack& value) {
         return all_of((value > 0.0) && isfinite(value));
     });
-    ctx.finish(q,L::modes);
+    ctx.finish(q,L::modes,u,first,strides);
 }
 
 } // namespace unitiger_weno::detail

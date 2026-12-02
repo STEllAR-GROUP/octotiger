@@ -9,6 +9,7 @@
 #include "octotiger/unitiger/cweno_jacobian.hpp"
 
 #include "octotiger/unitiger/eos_thermo_simd.hpp"
+#include <optional>
 
 namespace unitiger_weno::detail {
 
@@ -84,7 +85,7 @@ struct batch_context {
     }
 
     template<class Rows>
-    void finish(Rows& q, int offset) const {
+    void finish(Rows& q, int offset,const hydro::state_type& u,int first,const std::array<int,3>& stride) const {
         const cell_pack rho = mean[Phys::rho_i], tau = mean[Phys::tau_i];
         typename cell_pack::mask_type valid(true);
         for (int p = offset; p < offset+nodes; ++p) {
@@ -94,6 +95,12 @@ struct batch_context {
         for (int f = Phys::spc_i; f < nf; ++f)
             for (int p = offset; p < offset+nodes; ++p) valid &= mean[f]+q[f][p] >= 0.0;
         const bool project=Phys::A_!=0. && sx::any_of(thermo.dual);
+        std::optional<cold_face_bounds<3,Phys,cell_pack>> bounds;
+        if (project && sx::all_of(valid)) {
+            bounds.emplace(stride,[&](int f,int off) {return load_cells<cell_pack>(u[f].data()+first+off);});
+            for (int p=offset; p<offset+nodes; ++p)
+                valid &= !thermo.dual || rho+q[Phys::rho_i][p]>=bounds->density_min;
+        }
         if (sx::all_of(valid) && !(project && sx::all_of(thermo.dual))) {
             const bool nonideal=Phys::A_!=0. || Phys::IPR_RC_!=0.;
             const cell_pack deficit=nonideal ? unitiger_eos::specific_deficit<Phys>(rho,internal) : cell_pack(0.);
@@ -128,6 +135,8 @@ struct batch_context {
                     [&](int p, int f) { return double(q[f][offset+p][lane]); }, nf, internal[lane],
                     [&](int axis, int side, int p, int f, double v) {
                         traces[(lane*nodes+4*(2*axis+side))*nf+4*f+p] = v;
+                    },[&] {
+                        return cold_face_bounds<3,Phys,double>(stride,[&](int f,int off) {return u[f][first+lane+off];});
                     });
             }
             return;
@@ -138,16 +147,20 @@ struct batch_context {
                 return unitiger_eos::lanes<cell_pack>::choose(thermo.dual,value,cell_pack(0.));
             };
             const cell_pack mismatch=unitiger_eos::wd_trace_mismatch<Phys>(rho,dual_value(internal-cold),dual_value(tau));
-            // Reuse the fitted energy row for absolute face energies. Keep
-            // its original conservative evaluation in any warm lanes.
+            // Overwrite the fitted energy, tracer, potential and momentum rows
+            // with absolute face values. Warm lanes retain their original traces.
             for (int p=offset; p<offset+nodes; ++p) {
                 const cell_pack r=rho+q[Phys::rho_i][p];
+                for (int f=Phys::tau_i; f<Phys::sx_i+3; ++f) {
+                    const cell_pack raw=mean[f]+q[f][p];
+                    q[f][p]=unitiger_eos::lanes<cell_pack>::choose(thermo.dual,bounds->bounded(f,r,raw),raw);
+                }
                 cell_pack kinetic(0.);
                 for (int d=0; d<3; ++d) {
-                    const cell_pack m=mean[Phys::sx_i+d]+q[Phys::sx_i+d][p];
+                    const cell_pack m=q[Phys::sx_i+d][p];
                     kinetic+=(0.5*m)*(m/r);
                 }
-                const cell_pack e=unitiger_eos::wd_trace_energy<Phys>(r,kinetic,dual_value(tau+q[Phys::tau_i][p]),mismatch);
+                const cell_pack e=unitiger_eos::wd_trace_energy<Phys>(r,kinetic,dual_value(q[Phys::tau_i][p]),mismatch);
                 q[Phys::egas_i][p]=unitiger_eos::lanes<cell_pack>::choose(thermo.dual,e,
                     mean[Phys::egas_i]+q[Phys::egas_i][p]);
             }
@@ -156,7 +169,8 @@ struct batch_context {
         for (int face = 0; face < 6; ++face) {
             for (int f = 0; f < nf; ++f) {
                 const int p = offset+4*face;
-                const cell_pack base=project && f==Phys::egas_i ? cell_pack(0.) : mean[f];
+                const bool absolute=project && f>=Phys::egas_i && f<Phys::sx_i+3;
+                const cell_pack base=absolute ? cell_pack(0.) : mean[f];
                 const std::array<cell_pack,4> value = {base+q[f][p], base+q[f][p+1],
                     base+q[f][p+2], base+q[f][p+3]};
                 for (int lane = 0; lane < Width; ++lane) {

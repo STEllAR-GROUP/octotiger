@@ -67,7 +67,7 @@ inline void compute_cweno3_batch(const hydro::state_type& u, int first,
             q[f][(2*axis+side)*4+point] = v;
         });
     }
-    ctx.finish(q,0);
+    ctx.finish(q,0,u,first,stride);
 }
 
 } // namespace unitiger_weno::detail
