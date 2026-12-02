@@ -42,9 +42,9 @@ def benchmark_lock(path, exclusive):
         yield
 
 
-def validate(data, level, graded, order, eos):
-    if data["time"] != 1 or data["target_time"] != 1 or data["steps"] <= 0:
-        raise ValueError("Run did not reach t=1")
+def validate(data, level, graded, order, eos, target_time=1.):
+    if data["time"] != target_time or data["target_time"] != target_time or data["steps"] <= 0:
+        raise ValueError(f"Run did not reach t={target_time:g}")
     top = level + int(graded)
     if (data["reconstruct"], data["time_integrator"].lower(), data["riemann"]) != method(order):
         raise ValueError("Run used a different numerical method")

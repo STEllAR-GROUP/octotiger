@@ -76,9 +76,9 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann, bool restore_integrator) {
+void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann, bool restore_integrator, bool restore_face_exchange) {
 	std::optional<std::array<real,2>> wd_ab;
-	const auto func = [&fname, &db, &wd_ab, restore_reconstruction, restore_riemann, restore_integrator]() {
+	const auto func = [&fname, &db, &wd_ab, restore_reconstruction, restore_riemann, restore_integrator, restore_face_exchange]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -130,6 +130,7 @@ void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstr
 			};
 			if (restore_reconstruction) read_method("hydro_reconstruction", opts().hydro_reconstruction);
 			if (restore_riemann) read_method("hydro_riemann", opts().hydro_riemann);
+            if (restore_face_exchange) read_method("hydro_face_exchange", opts().hydro_face_exchange);
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().radiation = ri(db, "radiation");

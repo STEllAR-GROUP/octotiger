@@ -22,6 +22,7 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/unitiger/eos_thermo.hpp"
 #include "octotiger/unitiger/weno_halo.hpp"
+#include "octotiger/weno_amr_exchange.hpp"
 #include "octotiger/unitiger/weno_wall.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
@@ -925,12 +926,9 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 }
 
 namespace {
-const unitiger_reconstruction::halo_direction* weno_packet(const geo::direction& dir, bool energy_only) {
+const unitiger_reconstruction::halo_direction* weno_packet(const geo::direction& dir, bool energy_only,unsigned faces=0) {
 	if (energy_only || opts().hydro_reconstruction == "legacy") return nullptr;
-	static const unitiger_reconstruction::halo_plan halo(
-		unitiger_reconstruction::parse_scheme(opts().hydro_reconstruction), INX, grid::configured_ghost_width(),
-		opts().hydro_riemann == "hllc-shock");
-	return &halo[dir];
+    return &weno_amr::hydro_packet(dir,faces);
 }
 }
 
@@ -940,7 +938,7 @@ bool grid::has_same_level_hydro_boundary(const geo::direction& dir, bool energy_
 }
 
 void grid::copy_hydro_boundary(const grid& neighbor, const geo::direction& dir, bool energy_only) {
-	if (const auto* packet = weno_packet(dir, energy_only)) {
+	if (const auto* packet = weno_packet(dir, energy_only, trace_face_mask_)) {
 		for (integer f = 0; f < opts().n_fields; ++f) {
 			for (const auto span : packet->spans)
 				std::copy_n(neighbor.U[f].data()+span.first+packet->source_offset, span.count, U[f].data()+span.first);
@@ -960,7 +958,7 @@ void grid::copy_hydro_boundary(const grid& neighbor, const geo::direction& dir, 
 
 void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
 	PROFILE();
-	if (const auto* packet = weno_packet(dir, energy_only)) {
+	if (const auto* packet = weno_packet(dir, energy_only, trace_face_mask_)) {
 		if (data.size() != std::size_t(packet->cells)*opts().n_fields)
 			throw std::runtime_error("WENO halo size differs between sender and receiver");
 		auto cursor = data.begin();
@@ -990,10 +988,10 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 	}
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, unsigned receiver_traces) {
 	PROFILE();
 
-	if (const auto* packet = weno_packet(dir.flip(), energy_only)) {
+	if (const auto* packet = weno_packet(dir.flip(), energy_only, receiver_traces)) {
 		std::vector<real> data;
 		data.reserve(std::size_t(packet->cells)*opts().n_fields);
 		for (integer f = 0; f < opts().n_fields; ++f) {
@@ -2204,7 +2202,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t, unsigned physi
 			for (int d = dim+1; d < NDIM; ++d)
 				if (dir[d] && (physical_faces & (1u << (2*d+(dir[d]>0))))) later_face = true;
 			if (later_face) continue;
-			for (const auto span : weno_packet(dir,false)->spans) {
+			for (const auto span : weno_packet(dir,false,trace_face_mask_)->spans) {
 				for (int cell=span.first; cell<span.first+span.count; ++cell) {
 					if (mms) {
 						mms->copy(U,cell,X[0][cell],X[1][cell],X[2][cell]);

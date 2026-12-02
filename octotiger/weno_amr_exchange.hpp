@@ -4,10 +4,13 @@
 #include "octotiger/node_location.hpp"
 
 class grid;
+namespace unitiger_reconstruction { struct halo_direction; }
 
 namespace weno_amr {
 // Called after form_tree has rebuilt connections on every locality.
 void rebuild();
+unsigned trace_faces(const node_location&);
+const unitiger_reconstruction::halo_direction& hydro_packet(const geo::direction&, unsigned receiver_faces);
 void register_counters();
 std::pair<real,real> amr_error(const node_location&,grid&);
 void publish_restriction(const node_location&, std::size_t cycle, const std::vector<real>& restricted);

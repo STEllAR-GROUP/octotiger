@@ -232,6 +232,7 @@ public:
 	std::string hydro_riemann = "auto";
 	int hydro_simd_width = 0;
 	std::string hydro_hllc_layout = "auto";
+    std::string hydro_face_exchange = "halo";
 
 	std::vector<real> atomic_mass;
 	std::vector<real> atomic_number;
@@ -313,6 +314,7 @@ public:
 		arc & hydro_riemann;
 		arc & hydro_simd_width;
 		arc & hydro_hllc_layout;
+        arc & hydro_face_exchange;
 		arc & entropy_driving_rate;
 		arc & entropy_driving_time;
 		arc & driving_rate;

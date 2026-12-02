@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <map>
 #include <set>
+#include <unordered_map>
 
 namespace weno_amr {
 namespace {
@@ -78,6 +79,8 @@ hpx::spinlock lock;
 std::size_t generation=0;
 std::atomic<std::uint64_t> parcels_sent{0}, raw_bytes{0}, child_bytes{0}, energy_bytes{0}, energy_parcels{0};
 std::vector<id> resident_blocks;
+using face_map = std::unordered_map<id,unsigned char>;
+face_map known_trace_faces;
 scheme method;
 std::vector<point> offsets;
 std::array<int,125> stencil_index;
@@ -340,7 +343,7 @@ void make_energy_level(int level,const blocks& coarse,const blocks& fine,
 }
 
 void make_level(int level,const blocks& coarse,const blocks& fine,
-        const unitiger_reconstruction::halo_plan& mask,const std::vector<bool>& halo) {
+        const std::vector<bool>& halo) {
     const int rank=hpx::get_locality_id(), ranks=options::all_localities.size();
     const int extent=1<<level;
     std::map<point,donor> donors;
@@ -351,7 +354,7 @@ void make_level(int level,const blocks& coarse,const blocks& fine,
         for (const auto dir : geo::direction::full_set()) {
             const point peer{b[0]+int(dir[0]),b[1]+int(dir[1]),b[2]+int(dir[2])};
             if (std::any_of(peer.begin(),peer.end(),[=](int n){return n<0||n>=extent;}) || fine.count(peer)) continue;
-            for (const auto span : mask[dir].spans) for (int c=span.first; c<span.first+span.count; ++c) {
+            for (const auto span : hydro_packet(dir,trace_faces(node_location(block))).spans) for (int c=span.first; c<span.first+span.count; ++c) {
                 point x{INX*b[0]+c/(pitch*pitch)-ghost_width,INX*b[1]+(c/pitch)%pitch-ghost_width,
                         INX*b[2]+c%pitch-ghost_width};
                 const point parent=block_coordinate(x,2), pb=block_coordinate(parent,INX);
@@ -432,17 +435,55 @@ void make_level(int level,const blocks& coarse,const blocks& fine,
     register_routes(level,plan,requests);
 }
 
-void make_plan(mesh m) {
+// Mesh construction has the complete tree on the root. The usual sparse
+// neighborhood sent to a peer need not contain its neighbors' children.
+face_map leaf_trace_faces(const std::map<int,blocks>& levels) {
+    face_map result;
+    if (opts().hydro_face_exchange!="traces" || method==scheme::weno1) return result;
+    for (const auto& [level,nodes] : levels) {
+        const auto children=levels.find(level+1);
+        const auto leaf=[&](const point& p) {
+            return children==levels.end() || !children->second.count({2*p[0],2*p[1],2*p[2]});
+        };
+        for (const auto& [p,owner] : nodes) {
+            if (!leaf(p)) continue;
+            unsigned char mask=0;
+            for (int face=0;face<6;++face) {
+                point other=p;
+                other[face/2] += (face%2) ? 1 : -1;
+                if (nodes.count(other) && leaf(other)) mask |= 1u<<face;
+            }
+            if (mask) result.emplace(owner.first,mask);
+        }
+    }
+    return result;
+}
+unsigned mask_for(const face_map& map,id block) {
+    const auto it=map.find(block);
+    return it==map.end() ? 0 : it->second;
+}
+void make_plan(mesh m,std::vector<unsigned char> masks) {
     m[hpx::get_locality_id()]=std::move(resident_blocks);
     std::map<int,blocks> levels;
     for (int rank=0;rank<int(m.size());++rank) for (id block : m[rank]) {
         const node_location loc(block);
         levels[loc.level()][point{int(loc[0]),int(loc[1]),int(loc[2])}]={block,rank};
     }
-    const unitiger_reconstruction::halo_plan plan(method,INX,ghost_width,opts().hydro_riemann=="hllc-shock");
+    known_trace_faces.clear();
+    if (m.size()==1) known_trace_faces=leaf_trace_faces(levels);
+    else if (!masks.empty()) {
+        std::size_t i=0;
+        for (const auto& rank : m) for (id block : rank) {
+            const auto faces=masks.at(i++);
+            if (faces) known_trace_faces.emplace(block,faces);
+        }
+        if (i!=masks.size()) throw std::logic_error("Incorrect WENO face topology size");
+    }
+    // Only use halo replicas guaranteed present on every possible donor block.
+    const unsigned guaranteed=opts().hydro_face_exchange=="traces" ? 63u : 0u;
     std::vector<bool> halo(pitch*pitch*pitch);
-    for (const auto& dir : plan.directions) for (auto span : dir.spans)
-        std::fill_n(halo.begin()+span.first,span.count,true);
+    for (const auto dir : geo::direction::full_set())
+        for (auto span : hydro_packet(dir,guaranteed).spans) std::fill_n(halo.begin()+span.first,span.count,true);
     const bool low_order=method==scheme::weno1 || method==scheme::weno2;
     const unitiger_reconstruction::halo_plan missing(method,INX,ghost_width,opts().hydro_riemann=="hllc-shock",true);
     const blocks empty;
@@ -450,7 +491,7 @@ void make_plan(mesh m) {
     for (const auto& [level,fine] : levels) {
         if (std::none_of(fine.begin(),fine.end(),[rank](const auto& n) {return n.second.second==rank;})) continue;
         const blocks& coarse=level ? levels.at(level-1) : empty;
-        if (level) make_level(level,coarse,fine,plan,halo);
+        if (level) make_level(level,coarse,fine,halo);
         if (low_order) make_energy_level(level,coarse,fine,missing,halo);
     }
 }
@@ -460,10 +501,24 @@ void make_plan(mesh m) {
 HPX_PLAIN_ACTION(weno_amr::make_plan,weno_plan_action);
 namespace weno_amr {
 
+unsigned trace_faces(const node_location& loc) {
+    return mask_for(known_trace_faces,loc.to_id());
+}
+
+const unitiger_reconstruction::halo_direction& hydro_packet(const geo::direction& dir,unsigned faces) {
+    static const unitiger_reconstruction::halo_catalog catalog(
+        unitiger_reconstruction::parse_scheme(opts().hydro_reconstruction),INX,grid::configured_ghost_width(),
+        opts().hydro_riemann=="hllc-shock",opts().hydro_face_exchange=="traces");
+    return catalog.packet(dir,faces);
+}
+
 void register_counters() {
-    const auto add = [](const char* name,std::atomic<std::uint64_t>& counter,const char* description) {
-        hpx::performance_counters::install_counter_type(name,[&counter](bool reset) {
-            return reset ? counter.exchange(0,std::memory_order_relaxed) : counter.load(std::memory_order_relaxed);
+    const auto sample = [](std::atomic<std::uint64_t>& counter, bool reset) -> std::int64_t {
+        return reset ? counter.exchange(0,std::memory_order_relaxed) : counter.load(std::memory_order_relaxed);
+    };
+    const auto add = [sample](const char* name,std::atomic<std::uint64_t>& counter,const char* description) {
+        hpx::performance_counters::install_counter_type(name,[sample,&counter](bool reset) {
+            return sample(counter,reset);
         },description);
     };
     add("/octotiger/weno-energy-bytes",energy_bytes,"Scalar final-stage energy halo payload bytes");
@@ -471,6 +526,10 @@ void register_counters() {
     add("/octotiger/weno-amr-parcels",parcels_sent,"Remote WENO coarse/fine stage packets sent");
     add("/octotiger/weno-amr-coarse-bytes",raw_bytes,"Payload bytes sent as coarse conserved cell averages");
     add("/octotiger/weno-amr-child-bytes",child_bytes,"Payload bytes sent as prolonged child averages");
+    hpx::performance_counters::install_counter_type("/octotiger/weno-amr-traffic", [sample](bool reset) {
+        return std::vector<std::int64_t>{sample(parcels_sent,reset), sample(raw_bytes,reset),
+            sample(child_bytes,reset), sample(energy_parcels,reset), sample(energy_bytes,reset)};
+    }, "Remote coarse/fine messages, coarse bytes, prolonged child bytes, final energy messages and final energy bytes");
 }
 
 void rebuild() {
@@ -478,7 +537,7 @@ void rebuild() {
     const auto gen=generation+1;
     if (ranks.size()==1) {
         reset_mesh(gen);
-        make_plan(mesh(1));
+        make_plan(mesh(1),{});
         return;
     }
     std::vector<hpx::future<std::vector<id>>> parts;
@@ -490,6 +549,7 @@ void rebuild() {
         const node_location loc(b);
         levels[loc.level()][{int(loc[0]),int(loc[1]),int(loc[2])}]={b,r};
     }
+    const auto faces=leaf_trace_faces(levels);
     std::vector<hpx::future<void>> plans;
     for (int r=0;r<int(ranks.size());++r) {
         // Send each receiver just the relevant remote block IDs. Its local
@@ -513,7 +573,12 @@ void rebuild() {
         }
         mesh neighbors(ranks.size());
         for (int a=0;a<int(ranks.size());++a) neighbors[a].assign(boundary[a].begin(),boundary[a].end());
-        plans.push_back(hpx::async<weno_plan_action>(ranks[r],std::move(neighbors)));
+        std::vector<unsigned char> masks;
+        if (!faces.empty()) {
+            for (int a=0;a<int(ranks.size());++a)
+                for (id b : a==r ? m[a] : neighbors[a]) masks.push_back(mask_for(faces,b));
+        }
+        plans.push_back(hpx::async<weno_plan_action>(ranks[r],std::move(neighbors),std::move(masks)));
     }
     for (auto& f : plans) f.get();
 }
