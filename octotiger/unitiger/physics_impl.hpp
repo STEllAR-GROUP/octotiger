@@ -72,21 +72,41 @@ safe_real physics<NDIM>::get_mu_average(std::vector<safe_real> u) {
 
 template<int NDIM>
 template<class Field>
-std::pair<double, double> physics<NDIM>::helmholtzPressureAndSoundSpeed(Field const &field) {
-	double const rho = field(rho_i);
+void physics<NDIM>::helmholtzInputs(Field const &field, double &rho, double &internal, double &abar,
+		double &zbar) {
+	rho = field(rho_i);
 	double momentumSquared = 0.0;
 	for (int d = 0; d < NDIM; ++d) {
 		double const momentum = field(sx_i + d);
 		momentumSquared += momentum * momentum;
 	}
-	double const internal = helmholtz_internal_energy(
+	internal = helmholtz_internal_energy(
 		field(egas_i), 0.5 * momentumSquared / rho, field(tau_i), fgamma_, de_switch_1);
 	auto const composition = helmholtz_composition(rho, [&](int s) { return field(spc_i + s); });
-	return helmholtzEos_->pressure_and_soundspeed(rho, internal, composition.first, composition.second);
+	abar = composition.first;
+	zbar = composition.second;
 }
 
 template<int NDIM>
-void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
+template<class Field>
+std::pair<double, double> physics<NDIM>::helmholtzPressureAndSoundSpeed(Field const &field) {
+	double rho, internal, abar, zbar;
+	helmholtzInputs(field, rho, internal, abar, zbar);
+	return helmholtzEos_->pressure_and_soundspeed(rho, internal, abar, zbar);
+}
+
+template<int NDIM>
+template<class Field>
+std::array<std::pair<double, double>, 4> physics<NDIM>::helmholtzPressureAndSoundSpeedBatch(Field const &field) {
+	std::array<double, 4> rho, internal, abar, zbar;
+	for (size_t lane = 0; lane < rho.size(); ++lane) {
+		helmholtzInputs([&](int f) { return field(lane, f); }, rho[lane], internal[lane], abar[lane], zbar[lane]);
+	}
+	return helmholtzEos_->pressure_and_soundspeed_batch(rho, internal, abar, zbar);
+}
+
+template<int NDIM>
+void physics<NDIM>::to_prim(std::vector<safe_real> const &u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
 	if (helmholtzEos_ != nullptr) {
 		auto const result = helmholtzPressureAndSoundSpeed([&](int f) { return u[f]; });
 		p = result.first;
@@ -176,11 +196,18 @@ template<int NDIM>
 template<int INX>
 void physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap,
 		std::array<safe_real, NDIM> &x, std::array<safe_real, NDIM> &vg) {
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
-	safe_real p, v, v0, c;
+	safe_real p, v0, c;
 	to_prim(U, p, v0, c, dim);
-	v = v0 - vg[dim];
+	physicalFluxFromPrimitive<INX>(U, F, dim, am, ap, x, vg, p, v0, c);
+}
+
+template<int NDIM>
+template<int INX>
+void physics<NDIM>::physicalFluxFromPrimitive(std::vector<safe_real> const &U, std::vector<safe_real> &F,
+		int dim, safe_real &am, safe_real &ap, std::array<safe_real, NDIM> const &x,
+		std::array<safe_real, NDIM> const &vg, safe_real p, safe_real v0, safe_real c) {
+	static constexpr auto levi_civita = cell_geometry<NDIM, INX>::levi_civita();
+	auto const v = v0 - vg[dim];
 	am = v - c;
 	ap = v + c;
 #pragma ivdep
@@ -189,7 +216,7 @@ void physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<s
 	}
 	F[sx_i + dim] += p;
 	F[egas_i] += v0 * p;
-	for (int n = 0; n < geo.NANGMOM; n++) {
+	for (int n = 0; n < cell_geometry<NDIM, INX>::NANGMOM; n++) {
 #pragma ivdep
 		for (int m = 0; m < NDIM; m++) {
 			F[lx_i + n] += levi_civita[n][m][dim] * x[m] * p;

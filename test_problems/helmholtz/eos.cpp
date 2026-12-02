@@ -1,7 +1,9 @@
 // Check the public Helmholtz EOS against Timmes's ion and electron-positron gas.
 // Distributed under the Boost Software License, Version 1.0 (see LICENSE).
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -17,10 +19,39 @@ void expectNear(char const *name, double actual, double expected, double relativ
         std::exit(EXIT_FAILURE);
     }
 }
+
+void checkBatch(helm_eos &eos) {
+    // Non-CGS code units. The four lanes cover the floor, degeneracy, hydrogen, and pairs.
+    eos.set_units(16.0, 2.0, 4.0);
+    std::array<double, 4> const rho = {0.5e6, 0.5e8, 0.415, 0.185};
+    std::array<double, 4> internal = {2.0 * 0.99 * 4.301762234023554e22,
+        2.0 * 4.873012603661104e25, 2.0 * 1.2488316456868492e13, 2.0 * 4.142551894184698e23};
+    std::array<double, 4> const abar = {12.0, 12.0, 1.0, 12.0};
+    std::array<double, 4> const zbar = {6.0, 6.0, 1.0, 6.0};
+    auto const batch = eos.states_from_energy(rho, internal, abar, zbar);
+    expectNear("batch temperature floor", batch[0].temperature, 3000.0, 0.0);
+    for (size_t lane = 0; lane < batch.size(); ++lane) {
+        auto const scalar = eos.state_from_energy(rho[lane], internal[lane], abar[lane], zbar[lane]);
+        expectNear("batch temperature", batch[lane].temperature, scalar.temperature, 2.0e-9);
+        expectNear("batch pressure", batch[lane].pressure, scalar.pressure, 2.0e-12);
+        expectNear("batch sound speed", batch[lane].soundSpeed, scalar.soundSpeed, 2.0e-12);
+    }
+
+    // One lane above the upper boundary must propagate the same error as a scalar inversion.
+    internal[1] = 4.0 * 1.3240094589222392e38;
+    try {
+        eos.states_from_energy(rho, internal, abar, zbar);
+    } catch (std::out_of_range const &) {
+        return;
+    }
+    std::fprintf(stderr, "Batch accepted an energy above the upper table boundary\n");
+    std::exit(EXIT_FAILURE);
+}
 }
 
 int main() {
     auto eos = std::make_unique<helm_eos>();
+    checkBatch(*eos);
     eos->set_units(1.0, 1.0, 1.0);
     constexpr double kAbar = 12.0;
     constexpr double kZbar = 6.0;

@@ -9,6 +9,7 @@
 #define OCTOTIGER_STELLAR_EOS_HPP_
 
 #include <array>
+#include <cstddef>
 #include <utility>
 
 class stellar_eos {
@@ -29,6 +30,15 @@ public:
 	virtual double kappa_R(double rho, double T, double X, double Z);
 	virtual double kappa_p(double rho, double T, double X, double Z);
 	virtual double B_p(double rho, double T);
+	virtual std::array<std::pair<double, double>, 4> pressure_and_soundspeed_batch(
+			std::array<double, 4> const &rho, std::array<double, 4> const &internal,
+			std::array<double, 4> const &abar, std::array<double, 4> const &zbar) {
+		std::array<std::pair<double, double>, 4> result;
+		for (size_t lane = 0; lane < result.size(); ++lane) {
+			result[lane] = pressure_and_soundspeed(rho[lane], internal[lane], abar[lane], zbar[lane]);
+		}
+		return result;
+	}
 };
 
 #endif /* OCTOTIGER_STELLAR_EOS_HPP_ */

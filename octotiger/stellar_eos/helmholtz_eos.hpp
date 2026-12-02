@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/stellar_eos/stellar_eos.hpp"
@@ -7,11 +8,20 @@
 class OCTOTIGER_EXPORT helm_eos: public stellar_eos {
 private:
 
-	typedef struct {
-		double p, e, cs, cv, abar, zbar, rho, T, s;
-	} eos_t;
+    template<class Real>
+    struct EosValues {
+        Real p, e, cs, cv, abar, zbar, rho, T, s;
+    };
+    using eos_t = EosValues<double>;
+
+    template<class Lanes>
+    void evaluate(EosValues<typename Lanes::Value> &state) const;
+
+    double pressureDensitySlope(double density, double temperature, double ionAbundance,
+            double electronFraction, int densityCell, int temperatureCell) const;
 
 	double erg_to_code = 1.0, dyne_to_code = 1.0;
+	double densityToCgs_ = 1.0;  // g/cm³ per code density unit.
 
 	static constexpr int IMAX = 1081;
 	static constexpr int JMAX = 401;
@@ -32,8 +42,6 @@ private:
 	void compute_T(eos_t*);
 	void read_helm_table();
 
-	void eos_to_code(eos_t *eos);
-
 public:
 	struct State {
 		double temperature;  // Gas temperature in kelvin.
@@ -41,11 +49,23 @@ public:
 		double soundSpeed;   // Newtonian adiabatic sound speed in code units.
 	};
 	State state_from_energy(double rho, double ene, double abar, double zbar);
+	// Each lane supplies mass density and internal energy density in code units.
+	std::array<State, 4> states_from_energy(std::array<double, 4> const &rho,
+			std::array<double, 4> const &internal, std::array<double, 4> const &abar,
+			std::array<double, 4> const &zbar);
+	std::array<std::pair<double, double>, 4> pressure_and_soundspeed_batch(
+			std::array<double, 4> const &rho, std::array<double, 4> const &internal,
+			std::array<double, 4> const &abar, std::array<double, 4> const &zbar) override;
 	helm_eos();
-	double pressure_from_energy(double rho, double ene, double abar, double zbar);
-	std::pair<double, double> pressure_and_soundspeed(double rho, double ene, double abar, double zbar);
-	double T_from_energy(double rho, double ene, double abar, double zbar);
-	virtual void set_units(double g, double cm, double s);
+	double pressure_from_energy(double rho, double ene, double abar, double zbar) override;
+	std::pair<double, double> pressure_and_soundspeed(double rho, double ene, double abar, double zbar) override;
+	double T_from_energy(double rho, double ene, double abar, double zbar) override;
+	void set_units(double g, double cm, double s) override;
+
+private:
+    std::array<State, 4> statesFromEnergyAvx2(std::array<double, 4> const &rho,
+            std::array<double, 4> const &internal, std::array<double, 4> const &abar,
+            std::array<double, 4> const &zbar);
 };
 
 OCTOTIGER_EXPORT helm_eos &get_helmholtz_eos();

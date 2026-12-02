@@ -68,6 +68,8 @@ option(OCTOTIGER_WITH_DOCU "Enable the target to build the documentation" OFF)
 
 option(OCTOTIGER_WITH_FAST_FP_CONTRACT "Enable fp-contract=fast for CPU- and fmad for GPU kernels. Causes results of CPU and GPU to slightly differ (<1e-19) " OFF) # about 1e-20 in level 3 sod test
 
+option(OCTOTIGER_WITH_HELMHOLTZ_FAST_MATH "Allow reassociation in Helmholtz EOS interpolation" OFF)
+
 # Options for comparing different backends
 option(OCTOTIGER_WITH_MONOPOLE_HOST_HPX_EXECUTOR 
   "Use Kokkos HPX backend for host execution of monopole kernels (ON) or serial host backend (OFF)" OFF)
@@ -261,7 +263,6 @@ set(source_files
     src/multipole_interactions/util/calculate_stencil.cpp
     src/multipole_interactions/legacy/multipole_cpu_kernel.cpp
     src/radiation/rad_grid.cpp
-    src/stellar_eos/helmholtz.cpp
     src/stellar_eos/ideal.cpp
     src/stellar_eos/segretain.cpp
     src/stellar_eos/stellar_eos.cpp
@@ -383,9 +384,20 @@ add_hpx_library(
 )
 
 include(GNUInstallDirs)
-set_property(SOURCE src/stellar_eos/helmholtz.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+add_library(helmholtz STATIC src/stellar_eos/helmholtz.cpp)
+set_target_properties(helmholtz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(helmholtz PRIVATE "${PROJECT_SOURCE_DIR}")
+target_compile_definitions(helmholtz PRIVATE OCTOTIGER_EXPORTS
     OCTOTIGER_HELMHOLTZ_BUILD_TABLE="${PROJECT_SOURCE_DIR}/helmholtz.table.dat"
     OCTOTIGER_HELMHOLTZ_INSTALL_TABLE="${CMAKE_INSTALL_FULL_DATADIR}/octotiger/helmholtz.table.dat")
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  if(OCTOTIGER_WITH_HELMHOLTZ_FAST_MATH)
+    target_compile_options(helmholtz PRIVATE -ffast-math)
+  else()
+    # Reassociation loses digits in derivatives of the tabulated free energy.
+    target_compile_options(helmholtz PRIVATE -fno-fast-math -fno-math-errno -fno-trapping-math)
+  endif()
+endif()
 install(FILES helmholtz.table.dat DESTINATION "${CMAKE_INSTALL_DATADIR}/octotiger")
 
 # Octo-Tiger library
@@ -401,6 +413,8 @@ add_hpx_library(
     ${header_files}
 )
 
+target_link_libraries(octolib PRIVATE helmholtz)
+
 set(hydro_header_files
     octotiger/unitiger/hydro.hpp
     octotiger/unitiger/physics.hpp
@@ -413,6 +427,7 @@ set(hydro_header_files
     octotiger/unitiger/hydro_impl/hydro.hpp
     octotiger/unitiger/hydro_impl/reconstruct.hpp
     octotiger/unitiger/hydro_impl/flux.hpp
+    octotiger/unitiger/hydro_impl/helmholtz_flux_slab.hpp
     octotiger/unitiger/hydro_impl/hydro_performance_counters.hpp
     octotiger/unitiger/radiation/radiation_physics.hpp
     octotiger/unitiger/radiation/radiation_physics_impl.hpp
@@ -559,6 +574,21 @@ octotiger_require_strict_fp(
   src/grid.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
+
+# Keep the AVX2 kernel in a separate translation unit so the scalar entry point
+# can select it at runtime on hosts that support it.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$")
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-mavx2" OCTOTIGER_COMPILER_HAS_MAVX2)
+  if(OCTOTIGER_COMPILER_HAS_MAVX2)
+    target_sources(helmholtz PRIVATE src/stellar_eos/helmholtz_batch.cpp)
+    set_property(SOURCE src/stellar_eos/helmholtz.cpp APPEND PROPERTY
+      COMPILE_DEFINITIONS OCTOTIGER_HAVE_HELMHOLTZ_AVX2)
+    set_property(SOURCE src/stellar_eos/helmholtz_batch.cpp APPEND PROPERTY
+      COMPILE_OPTIONS -mavx2)
+  endif()
+endif()
 
 # Hydro library
 add_hpx_library(
@@ -728,6 +758,7 @@ if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
   else()
     set(octotiger_host_fp_contract off)
   endif()
+  target_compile_options(helmholtz PRIVATE "-ffp-contract=${octotiger_host_fp_contract}")
   foreach(target octolib hydrolib)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math;-ffp-contract=${octotiger_host_fp_contract}>")

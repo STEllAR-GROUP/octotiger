@@ -13,6 +13,7 @@
 #include "octotiger/options.hpp"
 #include "octotiger/stellar_eos/helmholtz_eos.hpp"
 #include "octotiger/unitiger/hydro.hpp"
+#include "octotiger/unitiger/hydro_impl/helmholtz_flux_slab.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
 
 namespace {
@@ -28,6 +29,57 @@ void expectNear(char const *name, double actual, double expected) {
     if (!(std::abs(actual - expected) <= 1.0e-10 * std::abs(expected))) {
         std::fprintf(stderr, "%s: got %.17g, expected %.17g\n", name, actual, expected);
         std::exit(EXIT_FAILURE);
+    }
+}
+
+// Echo the cell and direction so indexing errors are visible even at halo faces.
+struct SlabProbe {
+    template<class Field>
+    static auto helmholtzPressureAndSoundSpeedBatch(Field const &field) {
+        std::array<std::pair<double, double>, 4> states;
+        for (size_t lane = 0; lane < states.size(); ++lane) {
+            states[lane] = {field(lane, 0), field(lane, 1)};
+        }
+        return states;
+    }
+};
+
+void checkRollingSlab() {
+    // An odd extent also exercises a partially filled four-lane batch.
+    constexpr int n = 3;
+    using Geo = cell_geometry<3, n>;
+    Geo const geo;
+    hydro::recon_type<3> q;
+    for (int field = 0; field < 2; ++field) {
+        q.emplace_back(Geo::NDIR, std::vector<double>(Geo::H_N3));
+    }
+    for (int d = 0; d < Geo::NDIR; ++d) {
+        for (int cell = 0; cell < Geo::H_N3; ++cell) {
+            q[0][d][cell] = cell;
+            q[1][d][cell] = d;
+        }
+    }
+    HelmholtzFluxSlab<n> slab;
+    for (int x = Geo::H_BW - 1; x <= Geo::H_BW + n; ++x) {
+        slab.fill<SlabProbe>(x, q);
+        for (int dim = 0; dim < 3; ++dim) {
+            auto const face = geo.face_pts()[dim];
+            for (int cell : geo.get_indexes(3, face[0])) {
+                if (cell / Geo::H_DNX == x) {
+                    for (int point = 0; point < Geo::NFACEDIR; ++point) {
+                        int const dir = face[point];
+                        int const left = cell - Geo::H_DN[dim];
+                        int const flipped = Geo::flip_dim(dir, dim);
+                        if (slab.get(cell, dir) != std::pair<double, double>{cell, dir} ||
+                            slab.get(left, flipped) != std::pair<double, double>{left, flipped}) {
+                            std::fprintf(stderr, "Incorrect rolling slab state at face %d, %d, %d\n",
+                                cell, dim, point);
+                            std::exit(EXIT_FAILURE);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -61,6 +113,7 @@ void checkOutput(std::vector<silo_var_t> const &fields, char const *name,
 }
 
 int main() {
+    checkRollingSlab();
     auto &options = opts();
     options.eos = HELMHOLTZ;
     options.n_species = 2;

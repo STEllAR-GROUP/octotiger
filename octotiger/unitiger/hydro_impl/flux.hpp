@@ -6,6 +6,10 @@
 #ifndef OCTOTIGER____FLUX____HPP123
 #define OCTOTIGER____FLUX____HPP123
 
+#include <algorithm>
+#include <type_traits>
+
+#include "octotiger/unitiger/hydro_impl/helmholtz_flux_slab.hpp"
 #include "octotiger/unitiger/physics.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
 #include "octotiger/common_kernel/struct_of_array_data.hpp"
@@ -32,21 +36,18 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 	static constexpr auto levi_civita = geo.levi_civita();
 
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
+	int max_index = 0;
+	auto processFaces = [&](int dim, auto firstFace, auto lastFace, auto const &fluxSide) {
 
-  int max_index = 0;
-	for (int dim = 0; dim < NDIM; dim++) {
-
-		const auto indices = geo.get_indexes(3, geo.face_pts()[dim][0]);
-
-		// zero-initialize F
-		for (int f = 0; f < nf_; f++) {
-#pragma ivdep
-			for (const auto &i : indices) {
+		std::array<int, geo.NFACEDIR> leftDirections;
+		for (int fi = 0; fi < geo.NFACEDIR; ++fi) {
+			leftDirections[fi] = geo.flip_dim(faces[dim][fi], dim);
+		}
+		for (auto face = firstFace; face != lastFace; ++face) {
+			int const i = *face;
+			for (int f = 0; f < nf_; ++f) {
 				F[dim][f][i] = 0.0;
 			}
-		}
-
-		for (const auto &i : indices) {
 			safe_real ap = 0.0, am = 0.0;
 			safe_real this_ap, this_am;
 			for (int fi = 0; fi < geo.NFACEDIR; fi++) {
@@ -59,7 +60,7 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				// why store this?
 				for (int f = 0; f < nf_; f++) { 
 					UR[f] = Q[f][d][i];
-					UL[f] = Q[f][geo::flip_dim(d, dim)][i - geo.H_DN[dim]];
+					UL[f] = Q[f][leftDirections[fi]][i - geo.H_DN[dim]];
 				}
 				std::array < safe_real, NDIM > x;
 				std::array < safe_real, NDIM > vg;
@@ -79,8 +80,8 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				safe_real amr, apr, aml, apl;
 				static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
 
-				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
-				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
+				fluxSide(UR, FR, amr, apr, x, vg, dim, i, d);
+				fluxSide(UL, FL, aml, apl, x, vg, dim, i - geo.H_DN[dim], leftDirections[fi]);
 				this_ap = std::max(std::max(apr, apl), safe_real(0.0));
 				this_am = std::min(std::min(amr, aml), safe_real(0.0));
 #pragma ivdep
@@ -106,7 +107,9 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				}
 			}
 			const auto this_amax = std::max(ap, safe_real(-am));
-			if (this_amax > ts.a) {
+			// Preserve dimension-major visitation order when wave speeds tie.
+			if (this_amax > ts.a || (this_amax == ts.a && ts.a > 0.0 &&
+			    (dim < ts.dim || (dim == ts.dim && i < max_index)))) {
 				ts.a = this_amax;
 				ts.x = X[0][i];
 				ts.y = X[1][i];
@@ -114,9 +117,45 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				ts.ur = UL;
 				ts.ul = UR;
 				ts.dim = dim;
-        max_index = i;
+				max_index = i;
 			}
 		}
+	};
+
+#ifndef FACE_ONLY_HYDRO
+	if constexpr (NDIM == 3 && std::is_same_v<PHYS, physics<3>>) {
+		if (PHYS::usesHelmholtz()) {
+			HelmholtzFluxSlab<INX> slab;
+			auto cachedFlux = [&](auto const &state, auto &flux, auto &minus, auto &plus,
+			        auto const &position, auto const &velocityGrid, int dim, int cell, int dir) {
+				auto const &[pressure, soundSpeed] = slab.get(cell, dir);
+				auto const velocity = state[PHYS::sx_i + dim] / state[PHYS::rho_i];
+				PHYS::template physicalFluxFromPrimitive<INX>(state, flux, dim, minus, plus,
+				    position, velocityGrid, pressure, velocity, soundSpeed);
+			};
+			for (int x = geo.H_BW - 1; x <= geo.H_BW + INX; ++x) {
+				slab.template fill<PHYS>(x, Q);
+				if (x == geo.H_BW - 1) {
+					continue;
+				}
+				for (int dim = 0; dim < NDIM; ++dim) {
+					auto const &indices = geo.get_indexes(3, faces[dim][0]);
+					auto const first = std::lower_bound(indices.begin(), indices.end(), x * geo.H_DNX);
+					auto const last = std::lower_bound(first, indices.end(), (x + 1) * geo.H_DNX);
+					processFaces(dim, first, last, cachedFlux);
+				}
+			}
+			return ts;
+		}
+	}
+#endif
+	auto physicalFlux = [](auto const &state, auto &flux, auto &minus, auto &plus,
+	        auto &position, auto &velocityGrid, int dim, int, int) {
+		PHYS::template physical_flux<INX>(state, flux, dim, minus, plus, position, velocityGrid);
+	};
+	for (int dim = 0; dim < NDIM; ++dim) {
+		auto const &indices = geo.get_indexes(3, faces[dim][0]);
+		processFaces(dim, indices.begin(), indices.end(), physicalFlux);
 	}
 
 	return ts;
