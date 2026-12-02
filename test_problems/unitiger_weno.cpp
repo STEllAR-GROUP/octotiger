@@ -323,8 +323,11 @@ void check_packed_donors() {
     constexpr int trace_size=6*nf*4;
     constexpr std::array<int,3> strides{60,12,1};
     constexpr int first=2*strides[0]+2*strides[1]+2;
-    enum class fixture { smooth, dual_low, dual_high, positivity };
-    for (auto kind : {fixture::smooth, fixture::dual_low, fixture::dual_high, fixture::positivity}) {
+    enum class fixture { smooth, dual_low, dual_high, positivity, cold_gradient, cold_mixed };
+    for (auto kind : {fixture::smooth, fixture::dual_low, fixture::dual_high, fixture::positivity,
+            fixture::cold_gradient, fixture::cold_mixed}) {
+        const bool cold_profile=kind==fixture::cold_gradient || kind==fixture::cold_mixed;
+        if (cold_profile && phys::A_==0.) continue;
         hydro::state_type u(nf);
         for (auto& field : u) field.reserve(5*5*12);
         for (int x=-2; x<=2; ++x) for (int y=-2; y<=2; ++y) for (int z=-2; z<=9; ++z) {
@@ -349,6 +352,20 @@ void check_packed_donors() {
                 v[phys::tau_i]=std::pow(thermal,1.0/phys::fgamma_);
                 v[phys::spc_i+1]=0.07*std::max(0,z-1);
                 v[phys::spc_i]-=v[phys::spc_i+1];
+            }
+            if (cold_profile) {
+                const double rho=1.+.02*x+.03*y+.04*z;
+                v=density_only(rho);
+                v[phys::tau_i]=0.;
+                v[phys::sx_i]=.125*rho;
+                v[phys::egas_i]=unitiger_eos::cold_curve<phys>(rho).e+.5*.125*.125*rho;
+                if (kind==fixture::cold_mixed) {
+                    if ((z&1)!=0) v[phys::egas_i]+=.2;
+                    // A one-sided positive species jump touches the zero
+                    // species in donor 4, so its polynomial must be limited.
+                    v[phys::spc_i+1]=z>4 ? .1 : 0.;
+                    v[phys::spc_i]-=v[phys::spc_i+1];
+                }
             }
             for (int f=0; f<nf; ++f) u[f].push_back(v[f]);
         }
@@ -375,6 +392,23 @@ void check_packed_donors() {
                     near("two donor face states",pair[(lane%2)*trace_size+i],scalar[i],tolerance);
                     near("four donor face states",half[(lane%4)*trace_size+i],scalar[i],tolerance);
                     near("eight donor face states",wide[lane*trace_size+i],scalar[i],tolerance);
+                }
+                if (kind==fixture::cold_mixed && lane==4) {
+                    for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
+                        const auto v=[&](int f) {return wide[lane*trace_size+4*(face*nf+f)+q];};
+                        near("linearly limited cold mixed-pack donor",v(phys::rho_i),u[phys::rho_i][first+lane],3.e-14);
+                        near("zero species at mixed-pack interface",v(phys::spc_i+1),0.,3.e-14);
+                    }
+                }
+                if (kind==fixture::cold_gradient) {
+                    for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
+                        const auto r=face_point(face/2,face%2,q);
+                        const double rho=1.+.02*r[0]+.03*r[1]+.04*(lane+r[2]);
+                        const auto v=[&](int f) {return wide[lane*trace_size+4*(face*nf+f)+q];};
+                        near("cold Gauss density",v(phys::rho_i),rho,2.e-14);
+                        near("cold Gauss material energy",v(phys::egas_i),
+                            unitiger_eos::cold_curve<phys>(rho).e+.5*.125*.125*rho,3.e-14);
+                    }
                 }
                 if (kind!=fixture::positivity) continue;
                 for (int face=0; face<6; ++face) for (int q=0; q<4; ++q) {
@@ -752,6 +786,58 @@ void check_minmod_admissibility() {
 
 }
 
+// The flux is shared by the two cells. In a cold affine profile WENO2/3/4
+// must reconstruct identical physical traces and the Euler flux at each face.
+void check_cold_wd_traces() {
+    using ph=physics<1>;
+    using unitiger_reconstruction::scheme;
+    constexpr int n=5;
+    using g=cell_geometry<1,n>;
+    constexpr double velocity=.125;
+    ph::set_degenerate_eos(.25,1.);
+    hydro_computer<1,n,ph> computer;
+    hydro::x_type x(1);
+    for (int i=0; i<g::H_N3; ++i) x[0].push_back((i-g::H_BW+.5)/n);
+    std::array<std::array<std::array<double,g::H_N3>,ph::spc_i+5>,1> flux;
+#ifndef NDEBUG
+    for (auto& field : flux[0]) field.fill(std::numeric_limits<double>::signaling_NaN());
+#endif
+    for (double thermal : {0.,.0001,-.01}) {
+        const bool gradient=thermal==0.;
+        const double tau=gradient ? 0. : .008;
+        const auto density=[&](double at) {return gradient ? 1.+.1*at : 1.;};
+        hydro::state_type u(ph::field_count());
+        for (int i=0; i<g::H_N3; ++i) {
+            const double rho=density(x[0][i]);
+            for (int f=0; f<ph::field_count(); ++f) {
+                double v=0.;
+                if (f==ph::rho_i || f==ph::spc_i) v=rho;
+                if (f==ph::egas_i) v=.5*rho*velocity*velocity+unitiger_eos::cold_curve<ph>(rho).e+thermal;
+                if (f==ph::sx_i) v=rho*velocity;
+                if (f==ph::tau_i) v=tau;
+                u[f].push_back(v);
+            }
+        }
+        for (auto method : {scheme::weno1,scheme::weno2,scheme::weno3,scheme::weno4}) {
+            unitiger_reconstruction::stage_capture<1> capture;
+            unitiger_reconstruction::stage_flux(method,unitiger_riemann::solver::hllc,computer,u,flux,x,0.,nullptr,&capture);
+            for (int face=0; face<=n; ++face) for (int side=0; side<2; ++side) {
+                const double at=(face+(method==scheme::weno1 ? side-.5 : 0.))/n;
+                const double rho=density(at);
+                const auto cold=unitiger_eos::cold_curve<ph>(rho);
+                const double etau=std::pow(tau,ph::fgamma_);
+                const double energy=.5*rho*velocity*velocity+cold.e+(thermal<0. ? etau : thermal);
+                near("WD face density",capture.gauss[ph::rho_i][side][face],rho,3.e-14);
+                near("WD face energy",capture.gauss[ph::egas_i][side][face],energy,3.e-14);
+                if (method!=scheme::weno1 || !gradient)
+                    near("WD shared energy flux",flux[0][ph::egas_i][g::H_BW+face],
+                        velocity*(energy+cold.p+(ph::fgamma_-1.)*etau),3.e-13);
+            }
+        }
+    }
+    ph::set_degenerate_eos(0.,1.);
+}
+
 // Perturb independent thermodynamic coordinates, including composition
 // at fixed density. Isentropic c² checks below use du/drho=(u+p)/rho.
 void check_nonideal_thermodynamics() {
@@ -818,5 +904,6 @@ int main() {
         check_face_quadrature<3>(scheme,4);
         check_face_quadrature<3>(scheme,8);
     }
+    check_cold_wd_traces();
     check_nonideal_thermodynamics();
 }

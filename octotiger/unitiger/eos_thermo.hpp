@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace unitiger_eos {
 
@@ -154,6 +155,30 @@ inline thermal_state<T> recover(T rho, T internal, T energy, T tau, T q) {
     return {lanes<T>::choose((rho>0.) && (tau>=0.) && (thermal>=0.) && isfinite(internal) && isfinite(energy) && isfinite(p),p,invalid),
         cold.dpdr+Phys::fgamma_*gm1*thermal/rho,T(0.),dpdu,cold.dpdr-dpdu*cold.h,
         T(0.),dtau,dual};
+}
+
+// A dual-energy WD donor can carry a resolved thermal energy different from
+// tau^gamma. Its specific difference travels with the reconstructed density.
+// A subcold conservative energy belongs to the cell's gravity/dual-energy
+// bookkeeping and supplies no negative thermal energy to a Riemann problem.
+template<class Phys,class T>
+inline T wd_trace_mismatch(T rho,T thermal,T tau) {
+    using std::pow;
+    if (lanes<T>::all(thermal<0.)) return T(0.);
+    const T tracer=lanes<T>::all(tau==0.) ? T(0.) : pow(tau,Phys::fgamma_);
+    return lanes<T>::choose(thermal>=0.,(thermal-tracer)/rho,T(0.));
+}
+
+template<class Phys,class T>
+inline T wd_trace_energy(T rho,T kinetic,T tau,T mismatch) {
+    using std::isfinite;
+    using std::pow;
+    const T tracer=lanes<T>::all(tau==0.) ? T(0.) : pow(tau,Phys::fgamma_);
+    const T thermal=tracer+rho*mismatch;
+    const T energy=kinetic+cold_curve<Phys>(rho).e+lanes<T>::choose(thermal<0.,T(0.),thermal);
+    if (!lanes<T>::all((rho>0.) && isfinite(rho) && (tau>=0.) && isfinite(energy)))
+        throw std::domain_error("Invalid cold white-dwarf face state");
+    return energy;
 }
 
 template<class Phys, class T>

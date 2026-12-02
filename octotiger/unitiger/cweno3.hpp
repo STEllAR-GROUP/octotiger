@@ -186,6 +186,25 @@ double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
     return internal;
 }
 
+template<class Phys,class Mean,class Differences>
+double linear_positivity_scale(const Mean& mean,const Differences& difference,int nf,int nodes) {
+    const double tau=mean[Phys::tau_i];
+    double theta=1.;
+    for (int point = 0; point < nodes; ++point) {
+        const auto du = [&](int f) { return difference(point,f); };
+        const auto constrain = [&](int f, bool positive) {
+            if (du(f) < 0.0 && (positive ? mean[f]+theta*du(f) <= 0.0 : mean[f]+theta*du(f) < 0.0)) {
+                constexpr double margin = 1.0 - 8.0*std::numeric_limits<double>::epsilon();
+                theta = std::min(theta, std::max(0.0, -margin*mean[f]/du(f)));
+            }
+        };
+        constrain(Phys::rho_i, true);
+        constrain(Phys::tau_i, tau > 0.0);
+        for (int f = Phys::spc_i; f < nf; ++f) constrain(f, false);
+    }
+    return theta;
+}
+
 template<int D, class Phys, bool Children = false, class Mean, class Differences, class Store>
 void store_admissible_points(const Mean& mean, const Differences& difference, int nf,
         double internal, Store&& store) {
@@ -197,7 +216,30 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
     // and tracer constraints; then check the concave internal energy.
     double theta = 1.0;
     const bool nonideal=Phys::A_!=0. || Phys::IPR_RC_!=0.;
-    const double deficit=nonideal ? unitiger_eos::specific_deficit<Phys>(rho,internal) : 0.;
+    const double floor=Phys::A_!=0. ? unitiger_eos::cold_curve<Phys>(rho).e : Phys::IPR_eint_floor;
+    if constexpr (!Children) {
+        // On the cold EOS curve a conservative energy polynomial can cross
+        // below e_cold(rho) even for a smooth density profile. Face values
+        // use the EOS energy. The child means must still average to U.
+        if (Phys::A_!=0. && internal-floor<=Phys::de_switch_1*energy) {
+            theta=linear_positivity_scale<Phys>(mean,difference,nf,nodes);
+            const double mismatch=unitiger_eos::wd_trace_mismatch<Phys>(rho,internal-floor,tau);
+            for (int p=0; p<nodes; ++p) {
+                const auto value=[&](int f) {return mean[f]+theta*difference(p,f);};
+                const double r=value(Phys::rho_i);
+                double kinetic=0.;
+                for (int d=0; d<D; ++d) {
+                    const double m=value(Phys::sx_i+d);
+                    kinetic+=(0.5*m)*(m/r);
+                }
+                const double e=unitiger_eos::wd_trace_energy<Phys>(r,kinetic,value(Phys::tau_i),mismatch);
+                for (int f=0; f<nf; ++f)
+                    store(p/(2*points),(p/points)%2,p%points,f,f==Phys::egas_i ? e : value(f));
+            }
+            return;
+        }
+    }
+    const double deficit=nonideal && internal<floor ? (internal-floor)/rho : 0.;
     double upper_floor=Phys::IPR_eint_floor;
     if (Phys::A_!=0.) {
         double max_rho=rho;
@@ -242,18 +284,7 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
             return;
         }
     }
-    for (int point = 0; point < nodes; ++point) {
-        const auto du = [&](int f) { return difference(point,f); };
-        const auto constrain = [&](int f, bool positive) {
-            if (du(f) < 0.0 && (positive ? mean[f]+theta*du(f) <= 0.0 : mean[f]+theta*du(f) < 0.0)) {
-                constexpr double margin = 1.0 - 8.0*std::numeric_limits<double>::epsilon();
-                theta = std::min(theta, std::max(0.0, -margin*mean[f]/du(f)));
-            }
-        };
-        constrain(Phys::rho_i, true);
-        constrain(Phys::tau_i, tau > 0.0);
-        for (int f = Phys::spc_i; f < nf; ++f) constrain(f, false);
-    }
+    theta=linear_positivity_scale<Phys>(mean,difference,nf,nodes);
     for (int point = 0; point < nodes; ++point) {
         const auto du = [&](int f) { return difference(point,f); };
         while (theta > 0.0) {

@@ -165,6 +165,13 @@ void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const ce
         const double scale = trace[Physics::rho_i]/species_mass;
         for (int f = Physics::spc_i; f < nf; ++f) trace[f] *= scale;
     }
+    if (Physics::A_!=0. && mid.dual) {
+        const double donor_rho=mid.q[Physics::rho_i];
+        const double thermal=mid.q[nf]-unitiger_eos::cold_curve<Physics>(donor_rho).e;
+        const double mismatch=unitiger_eos::wd_trace_mismatch<Physics>(donor_rho,thermal,u[Physics::tau_i][cell]);
+        trace[Physics::egas_i]=unitiger_eos::wd_trace_energy<Physics>(rho,kinetic,trace[Physics::tau_i],mismatch);
+        return;
+    }
     // Invert the pressure using the actual reconstructed composition. With
     // entropy recovery active, separately retain the limited conserved energy.
     double internal = pressure/gm1, cold = 0.0;
@@ -275,6 +282,23 @@ timestep_t midpoint_flux(const hydro::state_type& u,
                         left[f] = u[f][cell-stride];
                         right[f] = u[f][cell];
                     }
+                }
+                if (Physics::A_!=0.) {
+                    // A constant reconstruction already preserves any physical
+                    // conservative state. A subcold donor uses its tracer EOS.
+                    const auto project_subcold=[&](auto& trace) {
+                        const double rho=trace[Physics::rho_i];
+                        double kinetic=0.;
+                        for (int d=0; d<D; ++d) {
+                            const double m=trace[Physics::sx_i+d];
+                            kinetic+=(0.5*m)*(m/rho);
+                        }
+                        if (trace[Physics::egas_i]-kinetic<unitiger_eos::cold_curve<Physics>(rho).e)
+                            trace[Physics::egas_i]=unitiger_eos::wd_trace_energy<Physics>(
+                                rho,kinetic,trace[Physics::tau_i],0.);
+                    };
+                    project_subcold(left);
+                    project_subcold(right);
                 }
                 integrate(cell);
             }

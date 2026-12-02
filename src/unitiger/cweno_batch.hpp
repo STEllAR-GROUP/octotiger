@@ -84,7 +84,7 @@ struct batch_context {
     }
 
     template<class Rows>
-    void finish(const Rows& q, int offset) const {
+    void finish(Rows& q, int offset) const {
         const cell_pack rho = mean[Phys::rho_i], tau = mean[Phys::tau_i];
         typename cell_pack::mask_type valid(true);
         for (int p = offset; p < offset+nodes; ++p) {
@@ -93,7 +93,8 @@ struct batch_context {
         }
         for (int f = Phys::spc_i; f < nf; ++f)
             for (int p = offset; p < offset+nodes; ++p) valid &= mean[f]+q[f][p] >= 0.0;
-        if (sx::all_of(valid)) {
+        const bool project=Phys::A_!=0. && sx::any_of(thermo.dual);
+        if (sx::all_of(valid) && !(project && sx::all_of(thermo.dual))) {
             const bool nonideal=Phys::A_!=0. || Phys::IPR_RC_!=0.;
             const cell_pack deficit=nonideal ? unitiger_eos::specific_deficit<Phys>(rho,internal) : cell_pack(0.);
             cell_pack upper_floor(Phys::IPR_eint_floor);
@@ -110,7 +111,11 @@ struct batch_context {
                     kinetic += (0.5*m)*(m/r);
                 }
                 const cell_pack ei = e-kinetic;
-                if (nonideal) valid &= unitiger_eos::admissible_trace<Phys>(r,ei,e,deficit,upper_floor);
+                if (nonideal) {
+                    auto admissible=unitiger_eos::admissible_trace<Phys>(r,ei,e,deficit,upper_floor);
+                    if (project) admissible |= thermo.dual;
+                    valid &= admissible;
+                }
                 else valid &= sx::isfinite(ei) && (ei > 0.0) && ((ei > Phys::de_switch_1*e) || (tau+q[Phys::tau_i][p] > 0.0));
             }
         }
@@ -127,12 +132,33 @@ struct batch_context {
             }
             return;
         }
+        if (project) {
+            const cell_pack cold=unitiger_eos::cold_curve<Phys>(rho).e;
+            const auto dual_value=[&](cell_pack value) {
+                return unitiger_eos::lanes<cell_pack>::choose(thermo.dual,value,cell_pack(0.));
+            };
+            const cell_pack mismatch=unitiger_eos::wd_trace_mismatch<Phys>(rho,dual_value(internal-cold),dual_value(tau));
+            // Reuse the fitted energy row for absolute face energies. Keep
+            // its original conservative evaluation in any warm lanes.
+            for (int p=offset; p<offset+nodes; ++p) {
+                const cell_pack r=rho+q[Phys::rho_i][p];
+                cell_pack kinetic(0.);
+                for (int d=0; d<3; ++d) {
+                    const cell_pack m=mean[Phys::sx_i+d]+q[Phys::sx_i+d][p];
+                    kinetic+=(0.5*m)*(m/r);
+                }
+                const cell_pack e=unitiger_eos::wd_trace_energy<Phys>(r,kinetic,dual_value(tau+q[Phys::tau_i][p]),mismatch);
+                q[Phys::egas_i][p]=unitiger_eos::lanes<cell_pack>::choose(thermo.dual,e,
+                    mean[Phys::egas_i]+q[Phys::egas_i][p]);
+            }
+        }
         // Transpose the cell lanes into the four Gauss lanes consumed by HLLC.
         for (int face = 0; face < 6; ++face) {
             for (int f = 0; f < nf; ++f) {
                 const int p = offset+4*face;
-                const std::array<cell_pack,4> value = {mean[f]+q[f][p], mean[f]+q[f][p+1],
-                    mean[f]+q[f][p+2], mean[f]+q[f][p+3]};
+                const cell_pack base=project && f==Phys::egas_i ? cell_pack(0.) : mean[f];
+                const std::array<cell_pack,4> value = {base+q[f][p], base+q[f][p+1],
+                    base+q[f][p+2], base+q[f][p+3]};
                 for (int lane = 0; lane < Width; ++lane) {
                     sx::fixed_size_simd<double,4> gauss([&](auto point) { return double(value[point][lane]); });
                     gauss.copy_to(traces+(lane*nodes+4*face)*nf+4*f, sx::element_aligned);
