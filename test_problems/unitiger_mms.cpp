@@ -59,14 +59,17 @@ void check_amr_samples(int n) {
 
 // A coarse cell average must equal the mean over its eight fine children,
 // for both the manufactured state and the volume-integrated forcing.
-void check_restriction(solver selected) {
+void check_restriction(solver selected, unitiger_mms::eos_parameters eos) {
     constexpr int n = 8, m = 2*n;
-    unitiger_mms::profile coarse(n, selected), fine(m, selected);
+    unitiger_mms::profile coarse(n,selected,unitiger_riemann::energy_flux::gas_plus_potential,eos);
+    unitiger_mms::profile fine(m,selected,unitiger_riemann::energy_flux::gas_plus_potential,eos);
     auto a = buffer(n*n*n), b = buffer(m*m*m);
     for (auto evaluate : {&unitiger_mms::profile::state, &unitiger_mms::profile::source}) {
         for (int f = 0; f < fields; ++f) {
             (coarse.*evaluate)(time0, f, a.get());
             (fine.*evaluate)(time0 + 1.0, f, b.get()); // one full time period
+            const auto bounds=std::minmax_element(a.get(),a.get()+n*n*n);
+            const double scale=std::max({1.0,std::abs(*bounds.first),std::abs(*bounds.second)});
             for (int i = 0; i < n; ++i) {
                 for (int j = 0; j < n; ++j) {
                     for (int k = 0; k < n; ++k) {
@@ -76,7 +79,7 @@ void check_restriction(solver selected) {
                                 for (int dk = 0; dk < 2; ++dk)
                                     sum += b[((2*i+di)*m + 2*j+dj)*m + 2*k+dk];
                         const double coarse_value = a[(i*n+j)*n+k];
-                        if (!(std::abs(coarse_value - sum/8) < 1e-11)) {
+                        if (!(std::abs(coarse_value - sum/8) < 1e-11*scale)) {
                             throw std::runtime_error("Inconsistent cell average or time periodicity");
                         }
                     }
@@ -89,11 +92,33 @@ void check_restriction(solver selected) {
 // Independent Euler flux in direction d, including the passive fields and
 // pressure torque in the angular-momentum flux. Use the local cell-average
 // state as a point value; the resulting truncation error vanishes with dx.
-double flux(const state& u, int d, int f, const std::array<double, 3>& x, solver selected) {
+double reference_pressure(const state& u,const unitiger_mms::eos_parameters& eos) {
+    const double rho=u[0], kinetic=(u[4]*u[4]+u[5]*u[5]+u[6]*u[6])/(2*rho);
+    const double eint=u[1]-kinetic;
+    if (eos.kind==unitiger_mms::material::wd) {
+        const long double x=std::cbrt(static_cast<long double>(rho)/eos.cold_b);
+        const long double pc=eos.cold_a*(x*(2*x*x-3)*std::sqrt(1+x*x)+3*std::asinh(x));
+        const long double ec=8*eos.cold_a/eos.cold_b*rho*(std::sqrt(1+x*x)-1)-pc;
+        return pc+0.4*(eint-ec);
+    }
+    if (eos.kind==unitiger_mms::material::ipr) {
+        double gas=0;
+        for (int s=0; s<5; ++s) gas+=eos.gas_constant*u[10+s]*eos.inverse_mu[s];
+        double lo=0,hi=std::min(0.4*eint/gas,std::pow(eint/eos.radiation_constant,0.25));
+        for (int i=0; i<50; ++i) {
+            const double t=(lo+hi)*0.5, t2=t*t;
+            if (gas*t/0.4+eos.radiation_constant*t2*t2>eint) hi=t;
+            else lo=t;
+        }
+        const double t=(lo+hi)*0.5;
+        return gas*t+eos.radiation_constant*std::pow(t,4)/3;
+    }
+    return 0.4*eint;
+}
+
+double flux(const state& u,double pressure,int d,int f,const std::array<double,3>& x,solver selected) {
     const double velocity = u[4+d]/u[0];
     double value = u[f]*velocity;
-    const double kinetic = (u[4]*u[4] + u[5]*u[5] + u[6]*u[6]) / (2*u[0]);
-    const double pressure = 0.4 * (u[1] - kinetic);
     if (f == 1) value += velocity*(pressure + (selected == solver::hllc ? u[3] : 0.0));
     if (f == 4+d) value += pressure;
     if (f >= 7 && f < 10) {
@@ -104,9 +129,9 @@ double flux(const state& u, int d, int f, const std::array<double, 3>& x, solver
     return value;
 }
 
-std::array<double, fields> residual(int n, solver selected) {
+std::array<double,fields> residual(int n,solver selected,unitiger_mms::eos_parameters eos) {
     const int count = n*n*n;
-    unitiger_mms::profile manufactured(n, selected);
+    unitiger_mms::profile manufactured(n,selected,unitiger_riemann::energy_flux::gas_plus_potential,eos);
     std::unique_ptr<state[]> u(new state[count]);
 #ifndef NDEBUG
     for (int i = 0; i < count; ++i) u[i].fill(std::numeric_limits<double>::signaling_NaN());
@@ -116,8 +141,10 @@ std::array<double, fields> residual(int n, solver selected) {
         manufactured.state(time0, f, a.get());
         for (int i = 0; i < count; ++i) u[i][f] = a[i];
     }
+    auto pressure=buffer(count);
     for (int i = 0; i < count; ++i) {
         const auto& cell = u[i];
+        pressure[i]=reference_pressure(cell,eos);
         const double internal = cell[1] - (cell[4]*cell[4] + cell[5]*cell[5] + cell[6]*cell[6]) / (2*cell[0]);
         if (!(cell[0] > 0 && internal > 0 && cell[2] > 0))
             throw std::runtime_error("Nonphysical manufactured thermodynamic state");
@@ -149,7 +176,8 @@ std::array<double, fields> residual(int n, solver selected) {
                             auto p = ijk;
                             p[d] = (p[d]+n+offset)%n;
                             // The pressure-torque lever arm is transverse to d.
-                            return flux(u[(p[0]*n+p[1])*n+p[2]], d, f, x, selected);
+                            const int idx=(p[0]*n+p[1])*n+p[2];
+                            return flux(u[idx],pressure[idx],d,f,x,selected);
                         };
                         divergence += (n/12.0)*(8*(shifted_flux(1)-shifted_flux(-1))
                             - (shifted_flux(2)-shifted_flux(-2)));
@@ -240,13 +268,19 @@ int main() {
     check_maximum_norms();
     check_rk4_tableau();
     check_time_orders();
-    for (auto selected : {solver::hllc, solver::legacy}) {
-        check_restriction(selected);
-        auto coarse = residual(16, selected), fine = residual(32, selected);
-        for (int f = 0; f < fields; ++f) {
-            std::printf("%s field %2d relative equation residual: %.3e -> %.3e\n",
-                unitiger_riemann::name(selected), f, coarse[f], fine[f]);
-            if (!(fine[f] < 1e-3 && fine[f] < 0.5*coarse[f] + 1e-8)) return 1;
+    using unitiger_mms::material;
+    for (auto kind : {material::ideal,material::wd,material::ipr}) {
+        unitiger_mms::eos_parameters eos;
+        eos.kind=kind;
+        for (auto selected : {solver::hllc, solver::legacy}) {
+            if (kind!=material::ideal && selected==solver::legacy) continue;
+            check_restriction(selected,eos);
+            auto coarse = residual(16,selected,eos), fine = residual(32,selected,eos);
+            for (int f = 0; f < fields; ++f) {
+                std::printf("EOS %d %s field %2d relative equation residual: %.3e -> %.3e\n",
+                    int(kind), unitiger_riemann::name(selected), f, coarse[f], fine[f]);
+                if (!(fine[f] < 1e-3 && fine[f] < 0.5*coarse[f] + 1e-8)) return 1;
+            }
         }
     }
 }

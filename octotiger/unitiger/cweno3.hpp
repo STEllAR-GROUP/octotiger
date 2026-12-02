@@ -166,6 +166,14 @@ double for_scaled_components(const Mean& mean, const Coefficients& q, int nf,
         kinetic += 0.5*m*velocity[d];
     }
     const double internal = energy-kinetic;
+    if (Phys::A_!=0. || Phys::IPR_RC_!=0.) {
+        const auto eos=unitiger_eos::recover<Phys>(rho,internal,energy,tau,
+            unitiger_eos::gas_coefficient<Phys>(mean,nf));
+        if (!(eos.p>0. && eos.sound2>0. && std::isfinite(eos.sound2)))
+            throw std::domain_error("Invalid nonideal CWENO donor thermodynamics");
+        project_eos_components<D,Phys>(mean,q,nf,velocity,inv_rho,kinetic*inv_rho,eos,add_indicator);
+        return internal;
+    }
     const bool dual = internal <= Phys::de_switch_1*energy;
     const double pressure = (gamma-1.0)*(dual ? std::pow(tau,gamma) : internal);
     if (!(pressure > 0.0 && std::isfinite(pressure) && tau >= 0.0))
@@ -188,6 +196,18 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
     // identities (including species closure). Start with the linear density
     // and tracer constraints; then check the concave internal energy.
     double theta = 1.0;
+    const bool nonideal=Phys::A_!=0. || Phys::IPR_RC_!=0.;
+    const double deficit=nonideal ? unitiger_eos::specific_deficit<Phys>(rho,internal) : 0.;
+    double upper_floor=Phys::IPR_eint_floor;
+    if (Phys::A_!=0.) {
+        double max_rho=rho;
+        for (int p=0; p<nodes; ++p) max_rho=std::max(max_rho,rho+difference(p,Phys::rho_i));
+        upper_floor=unitiger_eos::cold_curve<Phys>(max_rho).e;
+    }
+    const auto admissible=[&](double r,double ei,double e,double t) {
+        if (nonideal) return unitiger_eos::admissible_trace<Phys>(r,ei,e,deficit,upper_floor);
+        return std::isfinite(ei) && (ei>0. || internal<=0.) && (ei>Phys::de_switch_1*e || t>0.);
+    };
     // The bitwise reductions test independent Gauss nodes in parallel. Only
     // a rejected polynomial needs the sequential common-theta limiter.
     if constexpr (D == 3) {
@@ -211,8 +231,7 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
                     kinetic += (0.5*m)*(m/point_rho);
                 }
                 const double ei = e-kinetic;
-                rejected |= !std::isfinite(ei) | !((ei > 0.0) | (internal <= 0.0))
-                          | !((ei > Phys::de_switch_1*e) | (tau+difference(p,Phys::tau_i) > 0.0));
+                rejected |= !admissible(point_rho,ei,e,tau+difference(p,Phys::tau_i));
             }
         }
         if (rejected == 0) {
@@ -246,8 +265,7 @@ void store_admissible_points(const Mean& mean, const Differences& difference, in
                 ke += (0.5*m)*(m/point_rho);
             }
             const double ei = e-ke;
-            if (point_rho > 0 && std::isfinite(ei) && (ei > 0.0 || internal <= 0.0)
-                    && (ei > Phys::de_switch_1*e || tau+theta*du(Phys::tau_i) > 0.0)) break;
+            if (point_rho>0. && admissible(point_rho,ei,e,tau+theta*du(Phys::tau_i))) break;
             theta *= 0.5;
         }
     }
@@ -279,8 +297,6 @@ void reconstruct_cell(const State& u, int center, const std::array<int,D>& strid
     const int nf = static_cast<int>(u.size());
     if (nf < Phys::spc_i || nf > max_fields)
         throw std::runtime_error("CWENO3 state exceeds the configured hydro field layout");
-    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
-        throw std::runtime_error("Unitiger CWENO3 requires the ideal-gas EOS");
 
     detail::scratch<int,planes> corner;
     if constexpr (D >= 2) {

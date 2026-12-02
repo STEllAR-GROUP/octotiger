@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "octotiger/unitiger/mms_profile.hpp"
 #include "octotiger/unitiger/reconstruction_scheme.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
 #include "octotiger/unitiger/time_integrator.hpp"
@@ -30,6 +31,7 @@ struct grid_result {
 
 // Each resolution clips its final CFL step to the specified final time.
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3, unitiger_reconstruction::simd_options simd = {});
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator = unitiger_time::integrator::rk3, unitiger_reconstruction::simd_options simd = {},
+        unitiger_mms::material eos = unitiger_mms::material::ideal);
 
 } // namespace unitiger_mms

@@ -366,6 +366,7 @@ public:
 	void egas_to_etot();
 	void etot_to_egas();
 	void dual_energy_update();
+    void refresh_ipr_temperature();
 	void solve_gravity(gsolve_type = RHO);
 	multipole_pass_type compute_multipoles(gsolve_type, const multipole_pass_type* = nullptr);
 	void compute_interactions(gsolve_type);

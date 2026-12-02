@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/test_problems/amr/mms.hpp"
 #include "octotiger/unitiger/mms_profile.hpp"
+#include "octotiger/physcon.hpp"
 
 #include <cmath>
 #include <limits>
@@ -11,8 +12,24 @@
 namespace amr_mms {
 namespace {
 constexpr int fields = 15;
+unitiger_mms::eos_parameters selected_eos() {
+    unitiger_mms::eos_parameters eos;
+    if (opts().eos==WD) {
+        eos.kind=unitiger_mms::material::wd;
+        eos.cold_a=physcon().A;
+        eos.cold_b=physcon().B;
+    } else if (opts().eos==IPR) {
+        eos.kind=unitiger_mms::material::ipr;
+        eos.gas_constant=physcon().kb/physcon().mh;
+        eos.radiation_constant=4.0*physcon().sigma/physcon().c;
+        for (std::size_t s=0; s<eos.inverse_mu.size(); ++s)
+            eos.inverse_mu[s]=(opts().atomic_number.at(s)+1.0)/opts().atomic_mass.at(s);
+    }
+    return eos;
+}
+
 struct level {
-    explicit level(int n) : profile(n,unitiger_riemann::solver::hllc,unitiger_riemann::energy_flux::gas_only) {}
+    explicit level(int n) : profile(n,unitiger_riemann::solver::hllc,unitiger_riemann::energy_flux::gas_only,selected_eos()) {}
     unitiger_mms::profile profile;
     std::mutex mutex;
     std::array<std::shared_ptr<const snapshot>,2> last;

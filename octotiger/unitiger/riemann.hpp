@@ -2,7 +2,9 @@
 // https://github.com/dmarce1/mathlib/tree/4bbad342cd6c5d8a223c4f17c4b950663de1f50b/include/mathlib/riemann
 #pragma once
 
+#include "octotiger/unitiger/eos_thermo.hpp"
 #include "octotiger/unitiger/riemann_exact.hpp"
+#include "octotiger/unitiger/riemann_exact_eos.hpp"
 #include "octotiger/unitiger/riemann_solver.hpp"
 
 #include <algorithm>
@@ -65,14 +67,19 @@ side primitive(const std::vector<double>& u, int dim, double face_speed) {
         if (ideal_primitive<double,D,Phys>(u, dim, face_speed, a)
             || ideal_primitive<long double,D,Phys>(u, dim, face_speed, a)) return a;
     } else {
-        Phys::to_prim(u, a.pressure, a.velocity, a.sound, dim);
-        a.velocity -= face_speed;
+        const double normal = u[Phys::sx_i+dim]/rho;
+        a.velocity = normal-face_speed;
         a.transverse_kinetic = 0.0;
         for (int d = 0; d < D; ++d) {
             if (d == dim) continue;
             const double m = u[Phys::sx_i+d];
             a.transverse_kinetic += (0.5*m)*(m/rho);
         }
+        const double internal = u[Phys::egas_i] - ((0.5*u[Phys::sx_i+dim])*normal + a.transverse_kinetic);
+        const auto q = unitiger_eos::gas_coefficient<Phys>(u, u.size());
+        const auto thermo = unitiger_eos::recover<Phys>(rho, internal, u[Phys::egas_i], u[Phys::tau_i], q);
+        a.pressure = thermo.p;
+        a.sound = std::sqrt(thermo.sound2);
         if (a.pressure > 0.0 && std::isfinite(a.pressure) && a.sound > 0.0 && std::isfinite(a.sound)
             && std::isfinite(a.velocity) && std::isfinite(a.transverse_kinetic)) return a;
     }
@@ -102,7 +109,7 @@ bool star(const side& a, double face_speed, double wave,
     const double energy = ((wave-a.velocity) * a.u[Phys::egas_i]
         - a.pressure * (a.velocity+face_speed) + p*normal) / (wave-contact);
     const double internal_energy = energy - (0.5*rho*normal)*normal - (rho/a.rho)*a.transverse_kinetic;
-    if (!(rho > 0.0 && std::isfinite(rho) && internal_energy > 0.0 && std::isfinite(internal_energy))) return false;
+    if (!(rho > 0.0 && std::isfinite(rho) && unitiger_eos::admissible_internal<Phys>(rho, internal_energy, energy))) return false;
     result = {rho, energy, p};
     return true;
 }
@@ -166,15 +173,22 @@ bool hll(const side& l, const side& r, int dim, double face_speed,
         f.momentum[d] = fl*ml + fr*mr;
     }
     f.momentum[dim] += (sr*inv_width)*l.pressure - (sl*inv_width)*r.pressure;
-    return std::isfinite(intermediate_energy) && intermediate_energy > kinetic;
+    return unitiger_eos::admissible_internal<Phys>(rho, intermediate_energy-kinetic, intermediate_energy);
 }
 
 template<int D, class Phys>
 void exact(const side& l, const side& r, int dim, double face_speed, euler_flux<D>& f) {
-    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0) {
-        throw std::runtime_error("Exact Riemann fallback requires an ideal-gas equation of state");
+    exact_sample s;
+    long double internal;
+    if (Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0) {
+        s = sample_exact(l.rho, l.velocity, l.pressure, r.rho, r.velocity, r.pressure, Phys::fgamma_);
+        internal = s.pressure/(Phys::fgamma_-1.0L);
+    } else {
+        const auto state = sample_exact_nonideal<Phys>(l.rho,l.velocity,l.pressure,l.u,
+                                                       r.rho,r.velocity,r.pressure,r.u);
+        s = {state.rho, state.velocity, state.pressure, state.left};
+        internal = state.internal;
     }
-    const auto s = sample_exact(l.rho, l.velocity, l.pressure, r.rho, r.velocity, r.pressure, Phys::fgamma_);
     const auto& a = s.left ? l : r;
     const long double normal = s.velocity + face_speed;
     const long double mass = s.rho*s.velocity;
@@ -185,7 +199,7 @@ void exact(const side& l, const side& r, int dim, double face_speed, euler_flux<
         f.momentum[d] = static_cast<double>(mass*v + (d == dim ? s.pressure : 0.0L));
     }
     f.mass = static_cast<double>(mass);
-    f.energy = static_cast<double>(s.velocity * (s.pressure/(Phys::fgamma_-1.0L) + 0.5L*s.rho*speed_squared)
+    f.energy = static_cast<double>(s.velocity * (internal + 0.5L*s.rho*speed_squared)
                                    + normal*s.pressure);
 }
 

@@ -105,7 +105,7 @@ void write_error_table(std::ostream& out, const char* const* labels, const error
 }
 
 void run(const study_info& info, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator, unitiger_reconstruction::simd_options simd) {
+        unitiger_time::integrator integrator, unitiger_reconstruction::simd_options simd, unitiger_mms::material eos) {
     simd = unitiger_reconstruction::resolve_simd(reconstruction, simd.width, simd.layout);
     const auto now = std::time(nullptr);
     const std::tm local = *std::localtime(&now);
@@ -137,8 +137,8 @@ void run(const study_info& info, unitiger_riemann::solver selected, unitiger_rec
         << "Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.\n"
         << "Relative errors divide by the corresponding exact norm on the same grid.\n"
         << "Orders p = log2(coarse error / fine error).\n";
-    if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out, simd);
-    else unitiger_sod::run_study(info.experiment, selected, reconstruction, integrator, out);
+    if (mms) unitiger_mms::run_study(selected, reconstruction, integrator, out, simd, eos);
+    else unitiger_sod::run_study(info.experiment, selected, reconstruction, integrator, out, eos);
     out << "\nStudy complete.\n";
     out.close();
 }

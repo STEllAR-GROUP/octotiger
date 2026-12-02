@@ -294,8 +294,6 @@ void reconstruct_cell4(const State& u, int center, const std::array<int,D>& stri
     const int nf = static_cast<int>(u.size());
     if (nf < Phys::spc_i || nf > max_fields)
         throw std::runtime_error("CWENO4 state exceeds the configured hydro field layout");
-    if (Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
-        throw std::runtime_error("Unitiger CWENO4 requires the ideal-gas EOS");
 
     detail::scratch<int,L::cube> cells;
     cells[0] = center;

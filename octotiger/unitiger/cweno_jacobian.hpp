@@ -1,6 +1,8 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 
+#include "octotiger/unitiger/eos_thermo.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -46,6 +48,50 @@ inline void project_components(const Mean& mean, const Coefficients& q, int nf,
     // Its coefficients use the shared weights, but measuring them here
     // would make the Euler flux depend on the coordinate origin.
     for (int f = Phys::spc_i; f < nf; ++f) add_specific(f);
+}
+
+// Project the nonideal donor's material pressure differential. Each SIMD
+// lane carries its own frozen branch (including the WD dual-energy switch).
+template<int D, class Phys, class Mean, class Coefficients, class Vel, class T, class Accumulate>
+inline void project_eos_components(const Mean& mean, const Coefficients& q, int nf,
+        const Vel& vel, T irho, T specific_kinetic, const unitiger_eos::thermal_state<T>& eos,
+        Accumulate&& add) {
+    using std::abs;
+    using std::sqrt;
+    const T ip=T(1.)/eos.p, vscale=irho/sqrt(eos.sound2);
+    const T u_scale=unitiger_eos::lanes<T>::choose(abs(mean[Phys::egas_i])>eos.p,
+            abs(mean[Phys::egas_i]),eos.p);
+    const auto& density=q[Phys::rho_i];
+    const auto di=[&](int k) {
+        T d=q[Phys::egas_i][k]+specific_kinetic*density[k];
+        for (int a=0;a<D;++a) d-=vel[a]*q[Phys::sx_i+a][k];
+        return d;
+    };
+    add([&](int k) { return density[k]*irho; });
+    for (int a=0;a<D;++a)
+        add([&](int k) { return (q[Phys::sx_i+a][k]-vel[a]*density[k])*vscale; });
+    add([&](int k) {
+        T dp=eos.dpdu*di(k)+eos.dpdrho*density[k]+eos.dpdtau*q[Phys::tau_i][k];
+        if (Phys::IPR_RC_!=0.) {
+            T dq(0.);
+            for (int f=Phys::spc_i;f<nf;++f) dq+=q[f][k]/Phys::mu_[f-Phys::spc_i];
+            dp+=eos.dpdq*Phys::IPR_IC_*dq;
+        }
+        return dp*ip;
+    });
+    const auto add_specific=[&](int f) {
+        const T c=mean[f]*irho;
+        const T scale=f<Phys::spc_i
+            ? irho/unitiger_eos::lanes<T>::choose(abs(c)>1.,abs(c),T(1.)) : irho;
+        add([&](int k) {return (q[f][k]-c*density[k])*scale;});
+    };
+    // The cold dual-energy branch and the IPR energy floor decouple gas
+    // energy from pressure. Include that independent coordinate there.
+    if (!unitiger_eos::lanes<T>::all(eos.dpdu!=0.))
+        add([&](int k) {return unitiger_eos::lanes<T>::choose(eos.dpdu==0.,di(k)/u_scale,T(0.));});
+    add_specific(Phys::tau_i);
+    add_specific(Phys::pot_i);
+    for (int f=Phys::spc_i;f<nf;++f) add_specific(f);
 }
 
 } // namespace unitiger_weno::detail

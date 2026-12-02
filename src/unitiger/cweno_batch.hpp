@@ -8,7 +8,7 @@
 #include "octotiger/unitiger/cweno3.hpp"
 #include "octotiger/unitiger/cweno_jacobian.hpp"
 
-#include <experimental/simd>
+#include "octotiger/unitiger/eos_thermo_simd.hpp"
 
 namespace unitiger_weno::detail {
 
@@ -35,11 +35,13 @@ struct batch_context {
     scratch<cell_pack,3> velocity;
     cell_pack inv_rho, internal, specific_kinetic, velocity_scale, inv_internal;
 
+    unitiger_eos::thermal_state<cell_pack> thermo;
+
     batch_context(int fields, double* output) : nf(fields), traces(output) {}
 
-    // A mixed EOS branch is handled by the ordinary per-cell implementation.
+    // Resolve each donor thermodynamic branch independently across the pack.
     bool prepare(const hydro::state_type& u, int first) {
-        if (nf < Phys::spc_i || nf > max_fields || Phys::A_ != 0.0 || Phys::IPR_RC_ != 0.0)
+        if (nf < Phys::spc_i || nf > max_fields)
             return false;
         for (int f = 0; f < nf; ++f) mean[f] = load_cells<cell_pack>(u[f].data()+first);
         const cell_pack rho = mean[Phys::rho_i], energy = mean[Phys::egas_i];
@@ -52,11 +54,20 @@ struct batch_context {
             kinetic += (0.5*m)*velocity[d];
         }
         internal = energy-kinetic;
+        specific_kinetic = kinetic*inv_rho;
+        if (Phys::A_!=0. || Phys::IPR_RC_!=0.) {
+            cell_pack q(0.);
+            if (Phys::IPR_RC_!=0.) {
+                for (int f=Phys::spc_i; f<nf; ++f) q+=mean[f]/Phys::mu_[f-Phys::spc_i];
+                q*=Phys::IPR_IC_;
+            }
+            thermo=unitiger_eos::recover<Phys>(rho,internal,energy,mean[Phys::tau_i],q);
+            return sx::all_of((thermo.p>0.) && (thermo.sound2>0.) && sx::isfinite(thermo.sound2));
+        }
         const double gm1 = Phys::fgamma_-1.0;
         const cell_pack pressure = gm1*internal;
         if (!sx::all_of((internal > Phys::de_switch_1*energy) && (pressure > 0.0)
                 && sx::isfinite(pressure) && (mean[Phys::tau_i] >= 0.0))) return false;
-        specific_kinetic = kinetic*inv_rho;
         velocity_scale = inv_rho*(1.0/sx::sqrt(Phys::fgamma_*pressure*inv_rho));
         inv_internal = 1.0/(pressure/gm1);
         return true;
@@ -64,6 +75,10 @@ struct batch_context {
 
     template<class Coefficients, class Accumulate>
     void scaled_components(const Coefficients& q, Accumulate&& add) const {
+        if (Phys::A_!=0. || Phys::IPR_RC_!=0.) {
+            project_eos_components<3,Phys>(mean,q,nf,velocity,inv_rho,specific_kinetic,thermo,add);
+            return;
+        }
         project_components<3,Phys>(mean, q, nf, velocity, inv_rho, specific_kinetic,
             velocity_scale, inv_internal, false, add);
     }
@@ -79,6 +94,14 @@ struct batch_context {
         for (int f = Phys::spc_i; f < nf; ++f)
             for (int p = offset; p < offset+nodes; ++p) valid &= mean[f]+q[f][p] >= 0.0;
         if (sx::all_of(valid)) {
+            const bool nonideal=Phys::A_!=0. || Phys::IPR_RC_!=0.;
+            const cell_pack deficit=nonideal ? unitiger_eos::specific_deficit<Phys>(rho,internal) : cell_pack(0.);
+            cell_pack upper_floor(Phys::IPR_eint_floor);
+            if (Phys::A_!=0.) {
+                cell_pack max_rho=rho;
+                for (int p=offset; p<offset+nodes; ++p) max_rho=sx::max(max_rho,rho+q[Phys::rho_i][p]);
+                upper_floor=unitiger_eos::cold_curve<Phys>(max_rho).e;
+            }
             for (int p = offset; p < offset+nodes; ++p) {
                 const cell_pack r = rho+q[Phys::rho_i][p], e = mean[Phys::egas_i]+q[Phys::egas_i][p];
                 cell_pack kinetic(0.0);
@@ -87,7 +110,8 @@ struct batch_context {
                     kinetic += (0.5*m)*(m/r);
                 }
                 const cell_pack ei = e-kinetic;
-                valid &= sx::isfinite(ei) && (ei > 0.0) && ((ei > Phys::de_switch_1*e) || (tau+q[Phys::tau_i][p] > 0.0));
+                if (nonideal) valid &= unitiger_eos::admissible_trace<Phys>(r,ei,e,deficit,upper_floor);
+                else valid &= sx::isfinite(ei) && (ei > 0.0) && ((ei > Phys::de_switch_1*e) || (tau+q[Phys::tau_i][p] > 0.0));
             }
         }
         if (!sx::all_of(valid)) {

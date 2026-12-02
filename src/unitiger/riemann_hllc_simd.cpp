@@ -8,6 +8,7 @@
 
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
+#include "octotiger/unitiger/eos_thermo_simd.hpp"
 #endif
 
 namespace unitiger_riemann {
@@ -94,8 +95,8 @@ struct side {
     typename Pack::mask_type valid;
 };
 
-template<class pack, std::size_t faces>
-side<pack> primitive(const std::array<const double*,faces>& u, int dim,
+template<bool ideal, class pack, std::size_t faces>
+side<pack> primitive(const std::array<const double*,faces>& u, int nf, int dim,
         const pack& face_speed, std::size_t first) {
     using mask = typename pack::mask_type;
     const pack rho = load_field<pack>(u,Phys::rho_i,first);
@@ -111,14 +112,27 @@ side<pack> primitive(const std::array<const double*,faces>& u, int dim,
     const pack kinetic = (0.5*m)*normal + transverse;
     const pack energy = load_field<pack>(u,Phys::egas_i,first);
     pack internal = energy - kinetic;
-    const mask entropy = internal <= Phys::de_switch_1*energy;
-    if (sx::any_of(entropy)) {
-        // Only the dual-energy lanes need the fractional power.
-        for (std::size_t q = 0; q < pack::size(); ++q)
-            if (entropy[q]) internal[q] = std::pow(u[(first+q)/4][4*Phys::tau_i+(first+q)%4], Phys::fgamma_);
+    pack pressure, sound;
+    if constexpr (ideal) {
+        const mask entropy = internal <= Phys::de_switch_1*energy;
+        if (sx::any_of(entropy)) {
+            for (std::size_t q = 0; q < pack::size(); ++q)
+                if (entropy[q]) internal[q] = std::pow(u[(first+q)/4][4*Phys::tau_i+(first+q)%4], Phys::fgamma_);
+        }
+        pressure = (Phys::fgamma_-1.0)*internal;
+        sound = sx::sqrt(Phys::fgamma_*(pressure*inv));
+    } else {
+        pack q(0.0);
+        if (Phys::IPR_RC_ != 0.0) {
+            for (int f = Phys::spc_i; f < nf; ++f)
+                q += load_field<pack>(u,f,first) / Phys::mu_[f-Phys::spc_i];
+            q *= Phys::IPR_IC_;
+        }
+        const auto thermo = unitiger_eos::recover<Phys>(rho, internal, energy,
+            load_field<pack>(u,Phys::tau_i,first), q);
+        pressure = thermo.p;
+        sound = sx::sqrt(thermo.sound2);
     }
-    const pack pressure = (Phys::fgamma_-1.0)*internal;
-    const pack sound = sx::sqrt(Phys::fgamma_*(pressure*inv));
     const pack velocity = normal - face_speed;
     return {rho, inv, energy, velocity, pressure, sound, transverse,
         (rho > 0.0) & sx::isfinite(rho) & sx::isfinite(inv) & sx::isfinite(kinetic)
@@ -132,7 +146,7 @@ struct star_state {
     typename Pack::mask_type valid;
 };
 
-template<class Pack>
+template<bool ideal, class Pack>
 inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const Pack& wave,
         const Pack& contact, const Pack& q, const typename Pack::mask_type& upwind) {
     const Pack p = a.pressure + q*(contact-a.velocity);
@@ -144,18 +158,24 @@ inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const 
     const Pack energy = ((wave-a.velocity)*a.energy - a.pressure*(a.velocity+face_speed)
                          + p*normal) / denominator;
     const Pack internal = energy - (0.5*rho*normal)*normal - (rho/a.rho)*a.transverse;
-    return {rho, energy, p, (p > 0.0) & sx::isfinite(p) & (rho > 0.0) & sx::isfinite(rho)
-        & (internal > 0.0) & sx::isfinite(internal)};
+    auto valid = (p > 0.0) & sx::isfinite(p) & (rho > 0.0) & sx::isfinite(rho);
+    if constexpr (ideal) valid &= (internal > 0.0) & sx::isfinite(internal);
+    else {
+        // Supersonic lanes sample upstream. Keep their unused trial density
+        // inside the cold curve's domain during masked evaluation.
+        valid &= unitiger_eos::admissible_internal<Phys>(select(valid, rho, a.rho), internal, energy);
+    }
+    return {rho, energy, p, valid};
 }
 
-template<class pack, std::size_t faces>
+template<bool ideal, class pack, std::size_t faces>
 unsigned hllc_chunk(const std::array<const double*,faces>& left, const std::array<const double*,faces>& right,
         int nf, int dim, const std::array<lanes<faces>,3>& point, const lanes<faces>& face_speed,
         const std::array<double*,faces>& flux, lanes<faces>& speed, std::size_t first, energy_flux energy_form) {
     using mask = typename pack::mask_type;
     const pack w(face_speed.data()+first, sx::element_aligned);
-    const auto l = primitive(left,dim,w,first);
-    const auto r = primitive(right,dim,w,first);
+    const auto l = primitive<ideal>(left,nf,dim,w,first);
+    const auto r = primitive<ideal>(right,nf,dim,w,first);
     const pack davis_l = sx::min(l.velocity-l.sound, r.velocity-r.sound);
     const pack davis_r = sx::max(l.velocity+l.sound, r.velocity+r.sound);
     mask valid = l.valid & r.valid & sx::isfinite(davis_l) & sx::isfinite(davis_r)
@@ -169,8 +189,8 @@ unsigned hllc_chunk(const std::array<const double*,faces>& left, const std::arra
     const pack denominator = ql-qr;
     const pack contact = (r.pressure-l.pressure + ql*l.velocity - qr*r.velocity)
                          / select(upwind, pack(1.0), denominator);
-    const auto ls = star(l, w, sl, contact, ql, upwind);
-    const auto rs = star(r, w, sr, contact, qr, upwind);
+    const auto ls = star<ideal>(l, w, sl, contact, ql, upwind);
+    const auto rs = star<ideal>(r, w, sr, contact, qr, upwind);
     valid &= upwind | (sx::isfinite(denominator) & (denominator != 0.0)
             & (sl < contact) & (contact < sr) & ls.valid & rs.valid);
 
@@ -255,12 +275,14 @@ void hllc_faces(const std::array<const double*,faces>& left, const std::array<co
     // A boundary or an odd tail can supply just one four-point face.
     using pack = std::conditional_t<(native::size() <= points), native, sx::fixed_size_simd<double,points>>;
     static_assert(points % pack::size() == 0);
-    if (Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0) {
-        failed = 0;
-        for (std::size_t first = 0; first < points; first += pack::size())
-            failed |= hllc_chunk<pack>(left, right, nf, dim, point, face_speed, flux, speed, first, energy_form);
-        if (failed == 0) return;
+    failed = 0;
+    const bool ideal = Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0;
+    for (std::size_t first = 0; first < points; first += pack::size()) {
+        failed |= ideal
+            ? hllc_chunk<true,pack>(left, right, nf, dim, point, face_speed, flux, speed, first, energy_form)
+            : hllc_chunk<false,pack>(left, right, nf, dim, point, face_speed, flux, speed, first, energy_form);
     }
+    if (failed == 0) return;
 #endif
     recover(failed, left, right, nf, dim, point, face_speed, flux, speed, counts, energy_form);
 }

@@ -20,7 +20,10 @@
 #include <hpx/collectives/broadcast.hpp>
 #include <hpx/io_service/io_service_pool.hpp>
 
+#include <array>
+#include <cmath>
 #include <filesystem>
+#include <optional>
 #include <future>
 #include <mutex>
 #include <map>
@@ -74,7 +77,8 @@ static dir_map_type node_dir_;
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann, bool restore_integrator) {
-	const auto func = [&fname, &db, restore_reconstruction, restore_riemann, restore_integrator]() {
+	std::optional<std::array<real,2>> wd_ab;
+	const auto func = [&fname, &db, &wd_ab, restore_reconstruction, restore_riemann, restore_integrator]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -105,6 +109,14 @@ void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstr
 			opts().code_to_cm = rr(db, "code_to_cm");
 			opts().n_species = ri(db, "n_species");
 			opts().eos = eos_type(ri(db, "eos"));
+            if (opts().eos == WD && DBInqVarExists(db,"wd_eos_ab")) {
+                std::array<real,2> ab;
+                if (DBGetVarLength(db,"wd_eos_ab") != 2 || DBGetVarType(db,"wd_eos_ab") != db_type<real>::d ||
+                    DBReadVar(db,"wd_eos_ab",ab.data()) != 0 || !(ab[0]>0. && ab[1]>0.) ||
+                    !std::isfinite(ab[0]) || !std::isfinite(ab[1]))
+                    throw std::runtime_error("Invalid cold WD EOS coefficients in checkpoint");
+                wd_ab = ab;
+            }
 			opts().gravity = ri(db, "gravity");
 			opts().hydro = ri(db, "hydro");
 			const auto read_method = [db](const char* key, std::string& method) {
@@ -146,7 +158,13 @@ void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstr
 		func();
 	}
 	grid::set_omega(opts().omega, false);
-	set_units(1. / opts().code_to_g, 1. / opts().code_to_cm, 1. / opts().code_to_s, 1); /**/
+	set_units(1. / opts().code_to_g, 1. / opts().code_to_cm, 1. / opts().code_to_s, 1);
+    // Each locality reads the same two code-unit constants. Old checkpoints
+    // use the historical conversion above.
+    if (wd_ab) {
+        physcon().A = (*wd_ab)[0];
+        physcon().B = (*wd_ab)[1];
+    }
 
 }
 

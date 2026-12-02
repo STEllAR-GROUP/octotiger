@@ -80,7 +80,7 @@ struct face_output {
 };
 
 // q holds the actual cell primitives and a final independent E - kinetic
-// entry. The ideal-gas pressure uses each cell's own dual-energy decision.
+// entry. Pressure uses the donor EOS and its local dual-energy decision.
 struct cell_primitive {
     double* q;
     bool dual;
@@ -114,9 +114,16 @@ void read_primitive(cell_primitive& sample, const State& u, int cell, int dim, b
         if (!(q[Physics::egas_i] > 0.0 && std::isfinite(q[Physics::egas_i])))
             throw std::domain_error("Unitiger minmod requires positive finite cell pressure");
     } else {
-        // Nonideal EOSs already accept internal energy as their thermal
-        // coordinate. Their own pressure evaluation is used by the Riemann solver.
-        q[Physics::egas_i] = internal;
+        double gas = 0.0;
+        if (Physics::IPR_RC_ != 0.0) {
+            for (int f = Physics::spc_i; f < nf; ++f) gas += u[f][cell]/Physics::mu_[f-Physics::spc_i];
+            gas *= Physics::IPR_IC_;
+        }
+        const auto state = unitiger_eos::recover<Physics>(rho, internal, energy, u[Physics::tau_i][cell], gas);
+        q[Physics::egas_i] = state.p;
+        sample.dual = state.dual;
+        if (!(state.p > 0.0 && std::isfinite(state.sound2)))
+            throw std::domain_error("Unitiger minmod requires a physical EOS donor");
     }
 }
 
@@ -141,7 +148,7 @@ void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const ce
         for (int f = 0; f < nf; ++f) values[f] = limited(f);
     }
     const double rho = trace[Physics::rho_i];
-    const double thermal = trace[Physics::egas_i];
+    const double pressure = trace[Physics::egas_i];
     const double inv_rho = 1.0/rho;
     for (int f = Physics::tau_i; f < nf; ++f) trace[f] *= rho;
     double transverse = 0.0;
@@ -152,26 +159,34 @@ void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const ce
     const double normal = trace[Physics::sx_i+dim];
     const double kinetic = (0.5*normal)*(normal*inv_rho) + transverse;
     const double gm1 = Physics::fgamma_-1.0;
-    const double internal = mid.dual ? limited(nf) : (ideal ? thermal/gm1 : thermal);
-    const double energy = kinetic+internal;
-    trace[Physics::egas_i] = energy;
-    if (mid.dual) {
-        // Preserve conserved gas energy through its independently limited
-        // residual. In this branch the reconstructed pressure determines tau.
-        trace[Physics::tau_i] = thermal == mid.q[Physics::egas_i] ? u[Physics::tau_i][cell] :
-            std::pow(thermal/gm1, 1.0/Physics::fgamma_);
-    }
-    // Check the branch after rounding to the conserved state the solver
-    // actually reads. A switch here would replace the reconstructed pressure.
-    if (!(rho > 0.0 && std::isfinite(energy)) ||
-        (ideal && (((energy-kinetic) <= Physics::de_switch_1*energy) != mid.dual))) {
-        for (int f = 0; f < nf; ++f) trace[f] = u[f][cell];
-    }
     double species_mass = 0.0;
     for (int f = Physics::spc_i; f < nf; ++f) species_mass += trace[f];
     if (species_mass > 0.0 && species_mass != trace[Physics::rho_i]) {
         const double scale = trace[Physics::rho_i]/species_mass;
         for (int f = Physics::spc_i; f < nf; ++f) trace[f] *= scale;
+    }
+    // Invert the pressure using the actual reconstructed composition. With
+    // entropy recovery active, separately retain the limited conserved energy.
+    double internal = pressure/gm1, cold = 0.0;
+    bool physical = rho > 0.0;
+    if (!ideal) {
+        double sound2;
+        const double q = unitiger_eos::gas_coefficient<Physics>(trace,nf);
+        physical = unitiger_eos::from_pressure<Physics>(rho,pressure,q,internal,sound2);
+        if (Physics::A_ != 0.0) cold = unitiger_eos::cold_curve<Physics>(rho).e;
+    }
+    if (mid.dual) {
+        const double thermal = std::max(0.0, internal-cold);
+        if (ideal && pressure == mid.q[Physics::egas_i]) trace[Physics::tau_i] = u[Physics::tau_i][cell];
+        else trace[Physics::tau_i] = std::pow(thermal,1.0/Physics::fgamma_);
+        internal = limited(nf);
+    }
+    const double energy = kinetic+internal;
+    trace[Physics::egas_i] = energy;
+    const bool dual = Physics::IPR_RC_ == 0.0 && (energy-kinetic-cold <= Physics::de_switch_1*energy);
+    if (!physical || !std::isfinite(energy) || dual != mid.dual ||
+            (Physics::IPR_RC_ != 0.0 && !unitiger_eos::admissible_internal<Physics>(rho,energy-kinetic,energy))) {
+        for (int f = 0; f < nf; ++f) trace[f] = u[f][cell];
     }
 }
 

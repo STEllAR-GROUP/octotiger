@@ -2,7 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/sod_reference.hpp"
-#include "octotiger/unitiger/contact_reference.hpp"
+#include "octotiger/unitiger/nonideal_sod_reference.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -10,8 +10,8 @@
 
 namespace {
 
-void near(const char* name, double value, double expected) {
-    if (!(std::abs(value - expected) < 2e-12)) {
+void near(const char* name, double value, double expected, double tolerance=2e-12) {
+    if (!(std::abs(value - expected) < tolerance)) {
         std::fprintf(stderr, "%s: got %.17g, expected %.17g\n", name, value, expected);
         throw std::runtime_error("Planar hydro reference check failed");
     }
@@ -106,6 +106,53 @@ void check_contacts() {
     }
 }
 
+struct gas {
+    static inline double A_=0., IPR_RC_=0.;
+    static constexpr double B_=1., fgamma_=1.4, IPR_NR_tol=1.e-14;
+    static constexpr int IPR_NR_maxiter=50;
+};
+
+void check_general_references() {
+    using namespace unitiger_sod;
+    // Compare the self-similar FV integral with an independent high-precision
+    // ideal solution, including cells crossing each of the four wave edges.
+    nonideal_sod_reference<gas> ideal(0.);
+    for (int i=0; i<63; ++i) {
+        const double a=-2.5+5.*i/63., b=a+5./63.;
+        const auto expected=cell_average(a,b,1.);
+        const auto value=ideal.average(a,b,1.);
+        // Edge roots are solved to 44 mantissa bits, then their conservative
+        // antiderivatives are differenced across a cell of width 5/63.
+        near("FV self-similar mass",value.density,expected.density,4.e-11);
+        near("FV self-similar momentum",value.momentum,expected.momentum,4.e-11);
+        near("FV self-similar energy",value.energy,expected.energy,4.e-11);
+    }
+    for (bool ipr : {false,true}) {
+        gas::A_=ipr ? 0. : 0.25;
+        gas::IPR_RC_=ipr ? 0.5 : 0.;
+        const double q=ipr ? 0.6 : 0.;
+        nonideal_sod_reference<gas> shock(q);
+        const auto L=material_state<gas>(1.,0.,1.,q), R=material_state<gas>(0.125,0.,0.1,q);
+        double mass=0.,momentum=0.,energy=0.;
+        constexpr double dx=5./128.;
+        for (int i=0; i<128; ++i) {
+            const double a=-2.5+i*dx;
+            const auto v=shock.average(a,a+dx,1.);
+            mass+=dx*v.density; momentum+=dx*v.momentum; energy+=dx*v.energy;
+        }
+        near("Sod mass integral",mass,2.5*(L.density+R.density));
+        near("Sod momentum integral",momentum,0.9);
+        near("Sod energy integral",energy,2.5*(L.energy+R.energy));
+        nonideal_contact_reference<gas> contact(q);
+        const auto l=material_state<gas>(1.,0.5,1.,q),r=material_state<gas>(0.5,0.5,1.,q);
+        const auto mid=mixed_mean(0.25,l,r);
+        check_state(contact.jump(-0.01,0.03,0.),mid.density,mid.momentum,mid.energy);
+        const auto split=mixed_mean(0.5,contact.wave(-0.06,-0.03,0.2),contact.wave(-0.03,0.,0.2));
+        const auto whole=contact.wave(-0.06,0.,0.2);
+        check_state(whole,split.density,split.momentum,split.energy);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -113,4 +160,5 @@ int main() {
     check_cell_averages();
     check_integrals();
     check_contacts();
+    check_general_references();
 }

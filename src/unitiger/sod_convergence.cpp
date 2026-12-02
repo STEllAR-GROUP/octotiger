@@ -1,7 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/unitiger/sod_convergence.hpp"
-#include "octotiger/unitiger/contact_reference.hpp"
+#include "octotiger/unitiger/nonideal_sod_reference.hpp"
 #include "octotiger/unitiger/convergence_report.hpp"
 #include "octotiger/unitiger/unitiger.hpp"
 #include "octotiger/unitiger/hydro.hpp"
@@ -13,6 +13,8 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <functional>
+#include <optional>
 #include <iomanip>
 #include <limits>
 #include <ostream>
@@ -42,7 +44,13 @@ std::array<double, fields> initial_fields(const state& s) {
     values[phys::sx_i] = s.momentum;
     values[phys::egas_i] = s.energy;
     const double internal = s.energy - (0.5*s.momentum)*(s.momentum/s.density);
-    values[phys::tau_i] = std::pow(internal, 1.0/gamma);
+    const double cold=phys::A_!=0. ? unitiger_eos::cold_curve<phys>(s.density).e : 0.;
+    if (phys::IPR_RC_!=0.) {
+        const double share=s.density/(fields-phys::spc_i);
+        for (int f=phys::spc_i; f<fields-1; ++f) values[f]=share;
+        values.back()=s.density-(fields-phys::spc_i-1)*share;
+        values[phys::tau_i]=unitiger_eos::cell_temperature<1,phys>([&](int f){return values[f];});
+    } else values[phys::tau_i]=std::pow(std::max(0.,internal-cold),1./gamma);
     return values;
 }
 
@@ -62,10 +70,10 @@ void fill_boundaries(hydro::state_type& u, bool periodic) {
     }
 }
 
-using reference_function = state (*)(double, double, double);
+using reference_function = std::function<state(double,double,double)>;
 
 template<int N>
-grid_result evolve(study experiment, reference_function exact_average,
+grid_result evolve(study experiment, const reference_function& exact_average,
         unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
         unitiger_time::integrator integrator) {
     using geo = cell_geometry<1, N>;
@@ -78,8 +86,10 @@ grid_result evolve(study experiment, reference_function exact_average,
     static_assert(N % 2 == 0, "The diaphragm must coincide with an interface");
     hydro_computer<1, N, phys> computer;
     if (computer.get_nf() != fields) throw std::runtime_error("1D convergence studies require the Unitiger five-species state");
-    computer.use_disc_detect(phys::rho_i);
-    for (int f = phys::spc_i; f < fields; ++f) computer.use_disc_detect(f);
+    if (phys::IPR_RC_==0.) {
+        computer.use_disc_detect(phys::rho_i);
+        for (int f=phys::spc_i; f<fields; ++f) computer.use_disc_detect(f);
+    }
 
     hydro::state_type u(fields), initial;
     for (auto& field : u) field.reserve(geo::H_NX);
@@ -116,6 +126,9 @@ grid_result evolve(study experiment, reference_function exact_average,
                 if (!(t+dt > t)) throw std::runtime_error("1D hydro timestep failed to advance time");
             }
             computer.advance(initial, u, flux, x, dx, dt, unitiger_time::coefficients(integrator, stage), 0.0);
+            if (phys::IPR_RC_!=0.)
+                for (int cell=b; cell<b+N; ++cell) u[phys::tau_i][cell]=
+                    unitiger_eos::cell_temperature<1,phys>([&](int f){return u[f][cell];});
             fill_boundaries<N>(u, periodic);
         }
         computer.post_process(u, x, dx);
@@ -137,7 +150,18 @@ grid_result evolve(study experiment, reference_function exact_average,
         if (experiment != study::sod) {
             const double m = u[phys::sx_i][i+b];
             const double velocity = m/u[phys::rho_i][i+b];
-            const double pressure = (gamma-1.0)*(u[phys::egas_i][i+b] - 0.5*m*velocity);
+            const double energy=u[phys::egas_i][i+b], internal=energy-0.5*m*velocity;
+            double pressure=(gamma-1.)*internal;
+            if (phys::A_!=0. || phys::IPR_RC_!=0.) {
+                double q=0.;
+                if (phys::IPR_RC_!=0.) {
+                    for (int f=phys::spc_i; f<fields; ++f) q+=u[f][i+b]/phys::mu_[f-phys::spc_i];
+                    q*=phys::IPR_IC_;
+                }
+                pressure=unitiger_eos::recover<phys>(u[phys::rho_i][i+b],internal,energy,
+                    u[phys::tau_i][i+b],q).p;
+                if (!std::isfinite(pressure)) throw std::domain_error("Invalid evolved contact pressure");
+            }
             max_du = std::max(max_du, std::abs(velocity-unitiger_contact::velocity));
             max_dp = std::max(max_dp, std::abs(pressure-unitiger_contact::pressure));
         }
@@ -148,29 +172,58 @@ grid_result evolve(study experiment, reference_function exact_average,
 } // namespace
 
 void run_study(study experiment, unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator, std::ostream& out) {
+        unitiger_time::integrator integrator, std::ostream& out,unitiger_mms::material eos) {
+    using unitiger_mms::material;
     phys::set_fgamma(gamma);
+    unitiger_mms::eos_parameters params;
+    phys::set_degenerate_eos(eos==material::wd ? 0.25 : 0.,1.);
+    phys::set_ideal_plus_rad_eos(params.gas_constant,eos==material::ipr ? params.radiation_constant : 0.,
+        1.e-14,50,false,0.);
+    double gas_per_mass=0.;
+    if (eos==material::ipr) {
+        phys::mu_.resize(params.inverse_mu.size());
+        for (std::size_t s=0; s<params.inverse_mu.size(); ++s) {
+            phys::mu_[s]=1./params.inverse_mu[s];
+            gas_per_mass+=params.gas_constant*params.inverse_mu[s]/params.inverse_mu.size();
+        }
+    }
+    std::optional<nonideal_sod_reference<phys>> sod;
+    std::optional<nonideal_contact_reference<phys>> contact;
+    if (eos!=material::ideal) {
+        if (experiment==study::sod) sod.emplace(gas_per_mass);
+        else contact.emplace(gas_per_mass);
+    }
     reference_function exact_average;
     const bool periodic = experiment == study::contact_wave;
     switch (experiment) {
     case study::sod:
-        exact_average = cell_average;
+        if (sod) exact_average=[&](double a,double b,double t){return sod->average(a,b,t);};
+        else exact_average=cell_average;
         out << "Planar Sod shock tube on [-2.5,2.5], diaphragm at x=0.\n"
-            << "Ideal gas gamma=1.4. Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n";
+            << "Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).\n";
         break;
     case study::contact_discontinuity:
-        exact_average = unitiger_contact::discontinuity_average;
+        if (contact) exact_average=[&](double a,double b,double t){return contact->jump(a,b,t);};
+        else exact_average=unitiger_contact::discontinuity_average;
         out << "Moving contact discontinuity on [-2.5,2.5], initially at x=0.\n"
-            << "Ideal gas gamma=1.4, velocity 0.5, pressure 1. Left density 1, right density 0.5.\n";
+            << "Velocity 0.5, pressure 1. Left density 1, right density 0.5.\n";
         break;
     case study::contact_wave:
-        exact_average = unitiger_contact::wave_average;
+        if (contact) exact_average=[&](double a,double b,double t){return contact->wave(a,b,t);};
+        else exact_average=unitiger_contact::wave_average;
         out << "Smooth periodic contact wave on [-0.5,0.5].\n"
-            << "Ideal gas gamma=1.4, velocity 0.5, pressure 1. Density is 1 + 0.1*sin(2*pi*(x-0.5*t)).\n";
+            << "Velocity 0.5, pressure 1. Density is 1 + 0.1*sin(2*pi*(x-0.5*t)).\n";
         break;
     default:
         throw std::invalid_argument("Expected a one-dimensional convergence problem");
     }
+    if (eos==material::wd) out << "Cold WD plus gamma=1.4 thermal gas, A=0.25 and B=1 in code units.\n";
+    else if (eos==material::ipr) out << "IPR, gamma=1.4, five fixed equal mass fractions; R="
+        << params.gas_constant << ", a=" << params.radiation_constant << " in code units.\n";
+    else out << "Ideal gas gamma=1.4.\n";
+    if (sod) out << "General-EOS shock Hugoniot and isentropic rarefaction; exact FV integrals from x U - t F at both edges.\n";
+    if (contact && periodic) out << "EOS energy integrated by 10-point Gauss-Legendre quadrature over the analytic density wave.\n";
+    if (contact) out << "Contact pressure diagnostic evaluates the EOS at the cell-averaged conserved state.\n";
     out << (periodic ? "Periodic" : "Transmissive") << " boundaries, "
         << unitiger_time::description(integrator) << ", final time " << final_time << ".\n"
         << (experiment == study::sod ? "Cell averages of the analytic Riemann solution supply the reference.\n"
@@ -182,7 +235,7 @@ void run_study(study experiment, unitiger_riemann::solver selected, unitiger_rec
     for (const auto grid : grids) {
         // Reconstruction scratch is thread-local and specialized by grid size.
         // Finish one worker before allocating the next grid's workspace.
-        const auto row = std::async(std::launch::async, grid, experiment, exact_average, selected, reconstruction, integrator).get();
+        const auto row = std::async(std::launch::async, grid, experiment, std::cref(exact_average), selected, reconstruction, integrator).get();
         out << "\nGrid " << row.cells << " cells, " << row.steps << " steps, final time "
             << std::defaultfloat << std::setprecision(17) << row.time << "\n"
             << "Evolution " << std::fixed << std::setprecision(6) << row.seconds << " s, "

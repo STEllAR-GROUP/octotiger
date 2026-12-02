@@ -678,6 +678,8 @@ future<void> node_server::nonrefined_step() {
           }
 					grid_ptr->next_u(rk, current_time + offset, dt_.dt);
 					compute_fmm(RHO, true);
+                    if (opts().eos == IPR && opts().hydro_reconstruction != "legacy")
+                        grid_ptr->refresh_ipr_temperature();
 					const bool last = rk+1 == stages;
                     const real next_c = last ? 1.0 : unitiger_time::coefficients(method,rk+1).time_fraction;
                     exchange_stage_boundaries(last, legacy_times ? 0.0 : next_c*dt_.dt);

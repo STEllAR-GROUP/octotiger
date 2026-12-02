@@ -37,8 +37,8 @@ void write_grid(std::ostream& out, const grid_result& row, const grid_result* pr
 } // namespace
 
 void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::scheme reconstruction,
-        unitiger_time::integrator integrator, std::ostream& out, unitiger_reconstruction::simd_options simd) {
-    out << fftw_version << "\n" << profile_description() << "\n"
+        unitiger_time::integrator integrator, std::ostream& out, unitiger_reconstruction::simd_options simd, material eos) {
+    out << fftw_version << "\n" << profile_description(eos) << "\n"
         << "Periodic unit cube, uniform finite-volume cells.\n"
         << "Each grid clips its final step to t=" << unitiger_convergence::final_time << ".\n"
         << "Momentum vector uses Euclidean length per cell.\n"
@@ -54,7 +54,7 @@ void run_study(unitiger_riemann::solver selected, unitiger_reconstruction::schem
         // Legacy hydro keeps reconstruction buffers in thread-local storage.
         // Join each worker before starting the next grid to reclaim those buffers.
         const auto result = std::async(std::launch::async, run_grid, n, unitiger_convergence::final_time,
-            selected, reconstruction, integrator, simd).get();
+            selected, reconstruction, integrator, simd, eos).get();
         const double elapsed = std::chrono::duration<double>(clock_type::now() - start).count();
         if (result.final_time != unitiger_convergence::final_time || result.steps <= 0 ||
                 !(result.seconds >= result.hydro_seconds && result.hydro_seconds > 0.0)) {

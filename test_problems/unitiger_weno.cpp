@@ -251,6 +251,15 @@ void check_smooth_child_convergence() {
                 for (int d=0;d<3;++d) center[d]=s&(1<<d) ? h/4 : -h/4;
                 error=std::max(error,std::abs(out[s]-average(0.5*h,center)));
                 mean+=out[s]/8;
+                if (phys::IPR_RC_!=0.) {
+                    const auto value=[&](int f){ return out[8*f+s]; };
+                    const double t=value(phys::tau_i);
+                    double gas=0.;
+                    for (int f=phys::spc_i; f<phys::field_count(); ++f)
+                        gas+=phys::IPR_IC_*value(f)/phys::mu_[f-phys::spc_i];
+                    const double rebuilt=gas*t/(phys::fgamma_-1.)+phys::IPR_RC_*t*t*t*t;
+                    near("IPR child temperature",rebuilt,value(phys::egas_i),1.e-13);
+                }
             }
             near("parent mean",mean,u[phys::rho_i][62],3e-15);
             if (prior) rate=std::log2(prior/error);
@@ -335,7 +344,8 @@ void check_packed_donors() {
                 const double velocity=x*(1.0+0.07*z);
                 v=density_only(1.0);
                 v[phys::sx_i]=velocity;
-                v[phys::egas_i]=0.5*velocity*velocity+thermal;
+                const double cold=phys::A_!=0. ? unitiger_eos::cold_curve<phys>(1.).e : 0.;
+                v[phys::egas_i]=0.5*velocity*velocity+cold+thermal;
                 v[phys::tau_i]=std::pow(thermal,1.0/phys::fgamma_);
                 v[phys::spc_i+1]=0.07*std::max(0,z-1);
                 v[phys::spc_i]-=v[phys::spc_i+1];
@@ -372,7 +382,8 @@ void check_packed_donors() {
                     const double rho=v(phys::rho_i);
                     double kinetic=0.0;
                     for (int d=0; d<3; ++d) kinetic+=0.5*v(phys::sx_i+d)*v(phys::sx_i+d)/rho;
-                    if (!(rho>0.0 && v(phys::egas_i)>kinetic && v(phys::spc_i+1)>=0.0))
+                    if (!(unitiger_eos::admissible_internal<phys>(rho,v(phys::egas_i)-kinetic,
+                            v(phys::egas_i)) && v(phys::spc_i+1)>=0.0))
                         throw std::runtime_error("Inadmissible packed face state");
                 }
             }
@@ -741,6 +752,51 @@ void check_minmod_admissibility() {
 
 }
 
+// Perturb independent thermodynamic coordinates, including composition
+// at fixed density. Isentropic c² checks below use du/drho=(u+p)/rho.
+void check_nonideal_thermodynamics() {
+    constexpr double rho=1.23, tau=0.4, q=0.7, step=1.e-5;
+    for (const bool ipr : {false,true}) {
+        phys::set_degenerate_eos(ipr?0.:0.2,1.);
+        phys::set_ideal_plus_rad_eos(ipr?1.:0.,ipr?0.3:0.,1.e-12,50,false,1.e-20);
+        phys::set_mu({1.,4.,12.,16.,20.},{1.,2.,6.,8.,10.});
+        for (double pressure : {0.4,3.,2000.}) {
+            double u,c2;
+            if (!unitiger_eos::from_pressure<phys>(rho,pressure,q,u,c2))
+                throw std::runtime_error("EOS p->u");
+            const auto eos=unitiger_eos::recover<phys>(rho,u,u,tau,q);
+            near("EOS pressure inversion",eos.p,pressure,4.e-14*pressure);
+            const auto p=[&](double r,double ei,double gas) {
+                return unitiger_eos::recover<phys>(r,ei,ei,tau,gas).p;
+            };
+            const auto derivative=[&](double dr,double du,double dq) {
+                return (p(rho+step*dr,u+step*du,q+step*dq)
+                    -p(rho-step*dr,u-step*du,q-step*dq))/(2.*step);
+            };
+            const double tol=1.e-7*std::max(pressure,1.);
+            near("pressure density derivative",eos.dpdrho,derivative(1.,0.,0.),tol);
+            near("pressure material energy derivative",eos.dpdu,derivative(0.,1.,0.),tol);
+            near("pressure composition derivative",eos.dpdq,derivative(0.,0.,1.),tol);
+            near("isentropic derivative",eos.sound2,derivative(1.,(u+pressure)/rho,q/rho),tol);
+            near("pressure-inverse acoustic speed",c2,eos.sound2,tol);
+        }
+        if (!ipr) {
+            const auto cold=unitiger_eos::cold_curve<phys>(rho);
+            const auto zero=unitiger_eos::recover<phys>(rho,cold.e,cold.e,0.,0.);
+            near("purely cold donor",zero.p,cold.p,0.);
+            near("purely cold sound speed",zero.sound2,cold.dpdr,0.);
+            const auto dual=unitiger_eos::recover<phys>(rho,-2.,3.,tau,0.);
+            near("subcold dual donor",dual.p,cold.p+(phys::fgamma_-1.)*std::pow(tau,phys::fgamma_),1.e-14);
+            if (!dual.dual || dual.dpdu!=0. || dual.dpdtau<=0.)
+                throw std::runtime_error("cold dual derivative");
+        }
+        check_frozen_jacobian<3>();
+        check_frozen_jacobian<4>();
+        check_packed_donors();
+        check_smooth_child_convergence();
+    }
+}
+
 } // namespace
 
 int main() {
@@ -762,4 +818,5 @@ int main() {
         check_face_quadrature<3>(scheme,4);
         check_face_quadrature<3>(scheme,8);
     }
+    check_nonideal_thermodynamics();
 }

@@ -9,6 +9,7 @@
 #include <complex>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <vector>
@@ -19,7 +20,9 @@ namespace unitiger_mms {
 namespace {
 using complex = std::complex<double>;
 
-// The highest product is pressure * velocity, with 7+1 factors of degree one.
+// The ideal-gas flux has at most eight degree-one factors, and IPR at
+// most five. For the campaign WD profile (A=B=1), direct 36^4 sampling
+// changes the pressure and internal energy by less than 1.3e-14.
 constexpr int side = 18;
 constexpr int nodes = side * side * side * side;
 constexpr int fields = 15;
@@ -149,12 +152,14 @@ void append(std::vector<component>& modes, int bin, int kt, complex value) {
 } // namespace
 
 struct profile::implementation {
-    implementation(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy);
+    implementation(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy,
+        const eos_parameters& eos);
     void evaluate(int quantity, double time, double* result);
     void add_torque(int d, double time, double* result);
 
     int n;
     int bins;
+    double tau_scale = 1.0;
     complex_buffer slice;
     plan inverse{nullptr, &fftw_destroy_plan};
     // U, d_t U + div F, and the three cell-averaged pressure gradients.
@@ -165,7 +170,8 @@ struct profile::implementation {
     double gradient_time = std::numeric_limits<double>::quiet_NaN();
 };
 
-profile::implementation::implementation(int grid_size, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy_form)
+profile::implementation::implementation(int grid_size, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy_form,
+        const eos_parameters& eos)
     : n(grid_size), bins(n * n * (n/2 + 1)), slice(allocate_complex(bins)) {
     auto output = allocate_real(n * n * n);
     inverse = checked_plan(fftw_plan_dft_c2r_3d(n, n, n, slice.get(), output.get(),
@@ -195,23 +201,67 @@ profile::implementation::implementation(int grid_size, unitiger_riemann::solver 
     }
     for (int s = 0; s < 4; ++s) generate(0.2, 0.016, u[10+s].get());
 
-    for (int i = 0; i < nodes; ++i) {
-        const double rho = u[0][i];
-        const double q = u[2][i], q2 = q*q, q5 = q*q2*q2, eint = q5*q2;
-        u[2][i] = q5;
-        pressure[i] = (7.0/5.0 - 1.0) * eint;
-        double energy = eint;
-        for (int d = 0; d < 3; ++d) {
-            u[4+d][i] = rho * velocity[d][i];
-            energy += 0.5 * u[4+d][i] * velocity[d][i];
+    // T0 normalizes the reference internal energy density to one. Keep
+    // tau/T0 in the FFT to remove roundoff modes at the same relative scale
+    // as the other fields. Restore physical temperature on evaluation.
+    constexpr double gamma_minus_one = 7.0/5.0 - 1.0;
+    if (eos.kind == material::ipr) {
+        const double gas = eos.gas_constant *
+            std::accumulate(eos.inverse_mu.begin(),eos.inverse_mu.end(),0.0) /
+            (eos.inverse_mu.size() * gamma_minus_one);
+        const double rad = eos.radiation_constant;
+        if (!(gas > 0 && rad > 0))
+            throw std::invalid_argument("IPR manufactured solution requires positive EOS coefficients");
+        double low=0.0, high=std::min(1.0/gas,std::pow(1.0/rad,0.25));
+        for (int j=0; j<55; ++j) {
+            const double mid=(low+high)*0.5;
+            if (gas*mid+rad*std::pow(mid,4)>1.0) high=mid;
+            else low=mid;
         }
-        u[1][i] = energy;
+        tau_scale=(low+high)*0.5;
+    }
+    if (eos.kind == material::wd && !(eos.cold_a > 0 && eos.cold_b > 0))
+        throw std::invalid_argument("WD manufactured solution requires positive EOS coefficients");
+
+    for (int i = 0; i < nodes; ++i) {
+        const double rho = u[0][i], q = u[2][i];
         double remaining = rho;
         for (int s = 0; s < 4; ++s) {
             u[10+s][i] *= rho;
             remaining -= u[10+s][i];
         }
         u[14][i] = remaining;
+        double energy;
+        if (eos.kind == material::ipr) {
+            const double t = tau_scale*q;
+            double particles = 0.0;
+            for (int s=0; s<5; ++s) particles += u[10+s][i]*eos.inverse_mu[s];
+            const double pgas = eos.gas_constant*particles*t;
+            const double t2 = t*t, erad = eos.radiation_constant*t2*t2;
+            energy = pgas/gamma_minus_one + erad;
+            pressure[i] = pgas + erad/3.0;
+        } else {
+            const double q2 = q*q, q5 = q*q2*q2;
+            energy = q5*q2;
+            u[2][i] = q5;
+            pressure[i] = gamma_minus_one*energy;
+            if (eos.kind == material::wd) {
+                // Independent analytic cold EOS for the reference. The
+                // small-x expansion avoids cancellation in the pressure.
+                const double x=std::cbrt(rho/eos.cold_b), xx=x*x;
+                const double root=std::sqrt(1.0+xx);
+                const double pc=eos.cold_a*(x<0.05 ?
+                    x*xx*xx*(1.6+xx*(-4.0/7.0+xx*(1.0/3.0-xx*5.0/22.0))) :
+                    (x*(2.0*xx-3.0)*root+3.0*std::asinh(x)));
+                pressure[i] += pc;
+                energy += 8.0*eos.cold_a*x*x*x*xx/(1.0+root)-pc;
+            }
+        }
+        for (int d = 0; d < 3; ++d) {
+            u[4+d][i] = rho * velocity[d][i];
+            energy += 0.5 * u[4+d][i] * velocity[d][i];
+        }
+        u[1][i] = energy;
     }
 
     std::vector<box_filter> boxes;
@@ -280,6 +330,9 @@ void profile::implementation::evaluate(int quantity, double time, double* result
         slice[mode.bin][1] += v.imag();
     }
     fftw_execute_dft_c2r(inverse.get(), slice.get(), result);
+    if (tau_scale != 1.0 && (quantity==2 || quantity==fields+2)) {
+        for (int i=0; i<n*n*n; ++i) result[i] *= tau_scale;
+    }
 }
 
 void profile::implementation::add_torque(int d, double time, double* result) {
@@ -305,7 +358,11 @@ void profile::implementation::add_torque(int d, double time, double* result) {
 }
 
 profile::profile(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy)
-    : impl_(std::make_unique<implementation>(n,selected,energy)) {}
+    : profile(n,selected,energy,{}) {}
+
+profile::profile(int n, unitiger_riemann::solver selected,unitiger_riemann::energy_flux energy,
+        eos_parameters eos)
+    : impl_(std::make_unique<implementation>(n,selected,energy,eos)) {}
 profile::~profile() = default;
 
 void profile::state(double time, int field, double* values) {

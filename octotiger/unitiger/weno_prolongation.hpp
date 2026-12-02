@@ -37,25 +37,22 @@ void prolong_family(scheme method, const State& u, int center, const std::array<
         for (int f = 0; f < nf; ++f) mean[f] = u[f][center];
         double* slope = mean+nf;
         detail::cell_primitive mid{slope+nf,false}, lo{mid.q+nf+1,false}, hi{lo.q+nf+1,false};
-        detail::read_primitive<3,phys>(mid,u,center,0,true);
+        const bool ideal=phys::A_==0. && phys::IPR_RC_==0.;
+        detail::read_primitive<3,phys>(mid,u,center,0,ideal);
+        unitiger_eos::thermal_state<double> eos;
+        if (!ideal)
+            eos=unitiger_eos::recover<phys>(mean[phys::rho_i],mid.q[nf],mean[phys::egas_i],
+                mean[phys::tau_i],unitiger_eos::gas_coefficient<phys>(mean,nf));
         int dominant = phys::spc_i;
         for (int f = dominant+1; f < nf; ++f) if (mean[f] > mean[dominant]) dominant = f;
         for (int axis = 0; axis < 3; ++axis) {
-            detail::read_primitive<3,phys>(lo,u,center-stride[axis],0,true);
-            detail::read_primitive<3,phys>(hi,u,center+stride[axis],0,true);
+            detail::read_primitive<3,phys>(lo,u,center-stride[axis],0,ideal);
+            detail::read_primitive<3,phys>(hi,u,center+stride[axis],0,ideal);
             const auto limited = [&](int f) { return minmod(mid.q[f]-lo.q[f],hi.q[f]-mid.q[f]); };
             const double rho = mean[phys::rho_i], dr = limited(phys::rho_i);
             const double dp = limited(phys::egas_i), gamma = phys::fgamma_;
             slope[phys::rho_i] = dr;
             for (int f = phys::tau_i; f < nf; ++f) slope[f] = rho*limited(f)+mid.q[f]*dr;
-            if (mid.dual)
-                slope[phys::tau_i] = mean[phys::tau_i]*dp/(gamma*mid.q[phys::egas_i]);
-            double de = mid.dual ? limited(nf) : dp/(gamma-1);
-            for (int d = 0; d < 3; ++d) {
-                const int f = phys::sx_i+d;
-                de += mid.q[f]*(slope[f]-0.5*mid.q[f]*dr);
-            }
-            slope[phys::egas_i] = de;
             // Componentwise minmod of X_i need not sum to zero. Close the
             // departure in the dominant species without creating a trace species.
             if (dominant < nf) {
@@ -63,6 +60,23 @@ void prolong_family(scheme method, const State& u, int center, const std::array<
                 for (int f = phys::spc_i; f < nf; ++f) if (f != dominant) remainder -= slope[f];
                 slope[dominant] = remainder;
             }
+            double de;
+            if (ideal) {
+                if (mid.dual) slope[phys::tau_i]=mean[phys::tau_i]*dp/(gamma*mid.q[phys::egas_i]);
+                de=mid.dual ? limited(nf) : dp/(gamma-1.);
+            } else {
+                const double dq=unitiger_eos::gas_coefficient<phys>(slope,nf);
+                const double residual=dp-eos.dpdrho*dr-eos.dpdq*dq;
+                de=eos.dpdu!=0. ? residual/eos.dpdu : limited(nf);
+                // At exactly zero thermal energy dP/dtau vanishes. The
+                // limited tracer slope is then the independent coordinate.
+                if (mid.dual && eos.dpdtau>0.) slope[phys::tau_i]=residual/eos.dpdtau;
+            }
+            for (int d=0; d<3; ++d) {
+                const int f=phys::sx_i+d;
+                de+=mid.q[f]*(slope[f]-0.5*mid.q[f]*dr);
+            }
+            slope[phys::egas_i]=de;
             for (int f = 0; f < nf; ++f) for (int s = 0; s < 8; ++s) {
                 const double delta = (s & (1<<axis) ? 0.25 : -0.25)*slope[f];
                 if (axis == 0) out[8*f+s] = delta;
@@ -94,6 +108,12 @@ void prolong_family(scheme method, const State& u, int center, const std::array<
                                     + (position[a]*dmb-position[b]*dma);
         }
     }
+    if (phys::IPR_RC_!=0.) {
+        for (int s=0; s<8; ++s)
+            out[8*phys::tau_i+s]=unitiger_eos::cell_temperature<3,phys>(
+                [&](int f){ return out[8*f+s]; });
+    }
+
 }
 
 } // namespace unitiger_reconstruction

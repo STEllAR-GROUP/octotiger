@@ -20,6 +20,7 @@
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/grid.hpp"
+#include "octotiger/unitiger/eos_thermo.hpp"
 #include "octotiger/unitiger/weno_halo.hpp"
 #include "octotiger/unitiger/weno_wall.hpp"
 #include "octotiger/node_server.hpp"
@@ -890,6 +891,13 @@ std::vector<real> grid::get_restrict() const {
 			}
 		}
 	}
+    if (opts().eos == IPR && opts().hydro_reconstruction != "legacy") {
+        configure_hydro_physics();
+        constexpr int cells = INX*INX*INX/NCHILD;
+        for (int c = 0; c < cells; ++c)
+            data[tau_i*cells+c] = unitiger_eos::cell_temperature<NDIM,physics<NDIM>>(
+                [&](int f) { return data[f*cells+c]; });
+    }
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		data.push_back(U_out[field]);
 	}
@@ -2393,14 +2401,22 @@ real grid::source_fe_limit() const {
             linear -= velocity*force;
             quadratic += HALF*force*(force/rho);
         }
-        if (opts().eos == IDEAL && internal <= opts().dual_energy_sw1*U[egas_i][u])
+        if (opts().eos == WD) {
+            internal -= unitiger_eos::cold_curve<physics<NDIM>>(rho).e;
+            // In the dual branch the thermal pressure is evolved through tau.
+            // A cold equilibrium can have zero thermal energy and finite gravity.
+            if (internal <= opts().dual_energy_sw1*U[egas_i][u]) internal = ZERO;
+        } else if (opts().eos == IPR) {
+            internal -= opts().ipr_eint_floor;
+        } else if (internal <= opts().dual_energy_sw1*U[egas_i][u]) {
             internal = std::pow(U[tau_i][u], fgamma);
+        }
         const real budget = fraction*internal;
         if (budget > ZERO && (quadratic > ZERO || linear < ZERO)) {
             const real loss = std::max(ZERO,-linear);
             limit = std::min(limit, budget/(HALF*loss + std::hypot(HALF*loss,std::sqrt(quadratic*budget))));
         }
-        if (dUdt[tau_i][s] < ZERO && U[tau_i][u] > ZERO)
+        if (opts().eos != IPR && dUdt[tau_i][s] < ZERO && U[tau_i][u] > ZERO)
             limit = std::min(limit, -fraction*U[tau_i][u]/dUdt[tau_i][s]);
     }
     return limit;
@@ -2685,7 +2701,7 @@ void grid::next_u(integer rk, real t, real dt) {
 				const integer iii = hydro_index(i, j, k);
 				if ((opts().tau_floor > 0.0) && (opts().eos != IPR)) {
 					U[tau_i][iii] = std::max(U[tau_i][iii], opts().tau_floor);
-				} else if (U[tau_i][iii] < ZERO) {
+				} else if (U[tau_i][iii] < ZERO && !(opts().eos == IPR && opts().hydro_reconstruction != "legacy")) {
 					printf("Tau is negative- %e %i %i %i  %e %e %e\n", real(U[tau_i][iii]), int(i), int(j), int(k),
 							(double) X[XDIM][iii], (double) X[YDIM][iii], (double) X[ZDIM][iii]);
 					printf("Use tau_floor option\n");
@@ -2713,7 +2729,10 @@ void grid::next_u(integer rk, real t, real dt) {
                                                         U[tau_i][iii] -= x * U[tau_i][iii];
 						} else {
 							U[tau_i][iii] += x * (opts().tau_floor - U[tau_i][iii]);
-							U[egas_i][iii] += x * (std::pow(opts().tau_floor, fgamma) - U[egas_i][iii]);
+							real floor_energy = std::pow(opts().tau_floor, fgamma);
+                            if (opts().eos == WD && opts().hydro_reconstruction != "legacy")
+                                floor_energy += unitiger_eos::cold_curve<physics<NDIM>>(opts().rho_floor).e;
+                            U[egas_i][iii] += x * (floor_energy - U[egas_i][iii]);
 						}
 						U[sx_i][iii] -= x * U[sx_i][iii];
 						U[sy_i][iii] -= x * U[sy_i][iii];
@@ -2734,6 +2753,16 @@ void grid::next_u(integer rk, real t, real dt) {
 		}
 	}
   }, "nonrefined_step::next_u")();
+}
+
+void grid::refresh_ipr_temperature() {
+    const int b = ghost_width();
+    for (int i = b; i < b+INX; ++i) for (int j = b; j < b+INX; ++j)
+        for (int k = b; k < b+INX; ++k) {
+            const int cell = hydro_index(i,j,k);
+            U[tau_i][cell] = unitiger_eos::cell_temperature<NDIM,physics<NDIM>>(
+                [&](int f) { return U[f][cell]; });
+        }
 }
 
 void grid::dual_energy_update() {

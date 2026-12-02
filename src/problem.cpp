@@ -19,6 +19,7 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
 #include "octotiger/test_problems/wd_equilibrium.hpp"
+#include "octotiger/unitiger/eos_thermo.hpp"
 
 constexpr integer spc_ac_i = spc_i;
 constexpr integer spc_ae_i = spc_i + 1;
@@ -515,9 +516,18 @@ std::vector<real> star(real x, real y, real z, real) {
 		u[spc_i] = u[rho_i];
 		const real p = std::pow(rho_c * std::pow(theta, n), (real(1) + real(1)/n)) * c0;
 		if (opts().eos == IPR) {
-			//printf("p(%e) = %e, rho = %e\n", r, p, u[rho_i]);
-			u[egas_i] = std::max(opts().star_egas_out, find_ei_rad_gas(p, u[rho_i], opts().atomic_mass[0] / (opts().atomic_number[0] + 1.0), fgamma, u[tau_i])); // makes sure the calculated pressure will be as the polytropic one
-			//printf("egas(%e) = %e, epoly=%e\n", r, u[egas_i], n * p);
+			const real mu = opts().atomic_mass[0] / (opts().atomic_number[0] + 1.0);
+			const real internal = find_ei_rad_gas(p, u[rho_i], mu, fgamma, u[tau_i]);
+			u[egas_i] = std::max(opts().star_egas_out, internal);
+			if (opts().hydro_reconstruction != "legacy") {
+				u[egas_i] = std::max(u[egas_i], opts().ipr_eint_floor);
+				if (u[egas_i] > internal) {
+					// The atmosphere floor changes the temperature corresponding to this energy.
+					const double gas_cv = physcon().kb * u[rho_i] / (physcon().mh * mu * (fgamma - 1.0));
+					u[tau_i] = unitiger_eos::temperature(double(u[egas_i]), gas_cv,
+						4.0 * physcon().sigma / physcon().c, opts().ipr_nr_tol, opts().ipr_nr_maxiter);
+				}
+			}
 		} else {
 			// u[egas_i] = std::max(opts().star_egas_out, p * n);
 			u[egas_i] = std::max(opts().star_egas_out, p / (fgamma - 1.0));

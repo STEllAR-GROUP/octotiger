@@ -265,8 +265,12 @@ void compare_lanes(const std::array<face_case,Lanes>& face, int dim, energy_flux
         if (ul==ur && used!=method::exact) {
             double kinetic=0.0;
             for (int d=0; d<3; ++d) kinetic+=0.5*ul[phys::sx_i+d]*ul[phys::sx_i+d]/ul[phys::rho_i];
-            const auto expected=physical_flux(ul,(phys::fgamma_-1)*(ul[phys::egas_i]-kinetic),
-                dim,face_speed[lane],point,energy);
+            double p = (phys::fgamma_-1)*(ul[phys::egas_i]-kinetic);
+            if (phys::A_ != 0.0 || phys::IPR_RC_ != 0.0) {
+                double v, c;
+                phys::to_prim(ul,p,v,c,dim);
+            }
+            const auto expected=physical_flux(ul,p,dim,face_speed[lane],point,energy);
             for (int f=0; f<fields; ++f) near("SIMD uniform ALE flux",packed[4*f+lane%4],expected[f]);
         }
     }
@@ -333,6 +337,57 @@ void check_four_point_faces() {
     }
 }
 
+void check_nonideal_faces() {
+    phys::set_mu({1,4,12,16,20},{1,2,6,8,10});
+    for (bool ipr : {false,true}) {
+        phys::set_degenerate_eos(ipr ? 0.0 : 0.1,1.0);
+        phys::set_ideal_plus_rad_eos(1.0,ipr ? 0.25 : 0.0,1.e-14,50,false,0.0);
+        // Equal pressure and velocity across a compositional contact. Each
+        // side has its own material energy and mixture.
+        const auto material=[&](double density, double p, double v, bool heavy) {
+            auto u=make_state(density,1.0,{v,0.0,0.0},1.0,0.0);
+            if (heavy) std::reverse(u.begin()+phys::spc_i,u.end());
+            const double q=unitiger_eos::gas_coefficient<phys>(u,u.size());
+            double internal,sound2;
+            if (!unitiger_eos::from_pressure<phys>(density,p,q,internal,sound2))
+                throw std::runtime_error("Invalid nonideal Riemann fixture");
+            u[phys::egas_i]=internal+0.5*density*v*v;
+            u[phys::tau_i]=ipr ? unitiger_eos::temperature<phys>(p,q,phys::IPR_RC_/3.) :
+                std::pow(std::max(0.0,(p-unitiger_eos::cold_curve<phys>(density).p)/(gamma_gas-1)),1/gamma_gas);
+            return u;
+        };
+        const auto left=material(1.0,1.0,0.25,false), right=material(0.625,1.0,0.25,true);
+        auto scalar=left;
+        double sl,sr;
+        auto used=unitiger_riemann::face_flux<3,phys>(left,right,0,x,0.,scalar,sl,sr);
+        if (used!=method::hllc) throw std::runtime_error("Nonideal contact did not use HLLC");
+        const auto exact_contact=physical_flux(left,1.0,0,0.);
+        for (std::size_t f=0; f<scalar.size(); ++f) near("nonideal contact",scalar[f],exact_contact[f]);
+        std::array<face_case,4> face{{{left,right,method::hllc},{right,left,method::hllc},
+                                    {left,left,method::hllc},{right,right,method::hllc}}};
+        const auto common=face;
+        // Expansion makes the approximate contact pressure negative. Initially
+        // HLL can recover, then force its middle state below the material floor.
+        auto expanding_l=material(1.,0.5,-1.25,false), expanding_r=material(1.,0.5,1.25,false);
+        face[1]={expanding_l,expanding_r,method::hll};
+        compare_four_lanes(face,0);
+        if (ipr) {
+            phys::IPR_eint_floor=expanding_l[phys::egas_i]-0.5*1.25*1.25;
+        } else {
+            expanding_l[phys::egas_i]=expanding_r[phys::egas_i]=0.;
+        }
+        face[1]={expanding_l,expanding_r,method::exact};
+        compare_four_lanes(face,0);
+        compare_two_faces(common,face,0);
+        used=unitiger_riemann::face_flux<3,phys>(expanding_l,expanding_r,0,x,0.,scalar,sl,sr);
+        if (used!=method::exact || !(scalar[phys::sx_i]>0. && scalar[phys::sx_i]<0.5))
+            throw std::runtime_error("Nonideal two-rarefaction fallback failed");
+        near("symmetric exact material mass flux",scalar[phys::rho_i],0.);
+    }
+    phys::set_degenerate_eos(0.,1.);
+    phys::set_ideal_plus_rad_eos(0.,0.,1.e-14,50,false,0.);
+}
+
 void check_potential_shifts() {
     for (bool legacy : {false, true}) {
         const auto solve_point = [&](const state& ul, const state& ur) {
@@ -395,4 +450,5 @@ int main() {
     check_collapsed_wave_speeds();
     check_exact_shock_and_vacuum();
     check_four_point_faces();
+    check_nonideal_faces();
 }

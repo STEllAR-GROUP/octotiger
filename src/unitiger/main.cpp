@@ -123,7 +123,7 @@ int main(int argc, char* argv[]) {
 
     try {
         namespace po = boost::program_options;
-        std::string problem, riemann, reconstruction_name, integrator_name;
+        std::string problem, riemann, reconstruction_name, integrator_name, eos_name;
         double stop_time;
         std::string width_name, layout_name;
         po::options_description options("Options");
@@ -135,6 +135,7 @@ int main(int argc, char* argv[]) {
             ("hllc-layout", po::value(&layout_name)->default_value("auto"), "3D HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
             ("simd-width", po::value(&width_name)->default_value("auto"), "3D CWENO donor cells per batch (auto, 1, 2, 4 or 8)")
             ("riemann", po::value(&riemann)->default_value("hllc"), "Riemann solver: hllc, hllc-shock or legacy")
+            ("eos", po::value(&eos_name)->default_value("ideal"), "EOS for convergence studies: ideal, wd (cold white dwarf), or ipr (ideal gas plus radiation)")
             ("convergence", "Run all four convergence studies (also: unitiger convergence)")
             ("contact-discontinuity", "Measure convergence of a subsonically advected density jump")
             ("contact-wave", "Measure convergence of a smooth subsonic density wave")
@@ -192,16 +193,22 @@ int main(int argc, char* argv[]) {
         };
         select_study("convergence");
         for (const auto& study : unitiger_convergence::studies) select_study(study.command);
+        auto eos = unitiger_mms::material::ideal;
+        if (eos_name == "wd") eos = unitiger_mms::material::wd;
+        else if (eos_name == "ipr") eos = unitiger_mms::material::ipr;
+        else if (eos_name != "ideal") throw std::invalid_argument("Unknown EOS: " + eos_name + " (use ideal, wd or ipr)");
         const bool suite = problem == "convergence";
         bool ran_study = false;
         for (const auto& study : unitiger_convergence::studies) {
             if (!suite && problem != study.command) continue;
             if (create || compare || !args["stop-time"].defaulted())
                 throw std::invalid_argument(problem + " sets its own final time and uses an analytic reference");
-            unitiger_convergence::run(study, selected, reconstruction, time_method, simd);
+            unitiger_convergence::run(study, selected, reconstruction, time_method, simd, eos);
             ran_study = true;
         }
         if (ran_study) return EXIT_SUCCESS;
+        if (eos != unitiger_mms::material::ideal)
+            throw std::invalid_argument("Choose a convergence study for nonideal Unitiger hydro (e.g. sod-convergence --eos=" + eos_name + ")");
         std::srand(123);
         if (problem == "carbuncle") {
             const double end = args["stop-time"].defaulted() ? unitiger_carbuncle::default_stop_time : stop_time;

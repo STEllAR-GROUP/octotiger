@@ -52,6 +52,7 @@ target_link_libraries(unitiger_carbuncle_test PRIVATE Silo::silo hydrolib octoli
 add_test(NAME tests.unitiger.carbuncle_regression COMMAND unitiger_carbuncle_test)
 
 add_executable(unitiger_sod_reference_test sod_convergence.cpp)
+target_link_libraries(unitiger_sod_reference_test PRIVATE Boost::boost)
 target_include_directories(unitiger_sod_reference_test PRIVATE "${PROJECT_SOURCE_DIR}")
 add_test(NAME tests.unitiger.sod_reference COMMAND unitiger_sod_reference_test)
 

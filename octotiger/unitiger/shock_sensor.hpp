@@ -26,24 +26,29 @@ public:
 
 private:
     double pressure(int cell) const {
+        // Use the same donor thermodynamics regardless of face orientation.
+        const double rho = u_[Physics::rho_i][cell], inv_rho = 1.0/rho;
+        double kinetic = 0.0;
+        for (int d = 0; d < D; ++d) {
+            const double m = u_[Physics::sx_i+d][cell];
+            kinetic += (0.5*m)*(m*inv_rho);
+        }
+        const double energy = u_[Physics::egas_i][cell], internal = energy-kinetic;
         if (ideal_) {
-            // Use the same kinetic-energy sum and entropy switch as the CWENO
-            // cell means, independent of which face requests this pressure.
-            const double inv_rho = 1.0 / u_[Physics::rho_i][cell];
-            double kinetic = 0.0;
-            for (int d = 0; d < D; ++d) {
-                const double m = u_[Physics::sx_i+d][cell];
-                kinetic += (0.5*m)*(m*inv_rho);
-            }
-            const double energy = u_[Physics::egas_i][cell];
-            const double internal = energy - kinetic;
             const double thermal = internal <= Physics::de_switch_1*energy ?
                 std::pow(u_[Physics::tau_i][cell], Physics::fgamma_) : internal;
             const double p = (Physics::fgamma_-1.0)*thermal;
             if (p > 0.0 && std::isfinite(p) && std::isfinite(kinetic)) return p;
+        } else {
+            double q=0.0;
+            if (Physics::IPR_RC_ != 0.0) {
+                for (std::size_t f=Physics::spc_i; f<u_.size(); ++f) q += u_[f][cell]/Physics::mu_[f-Physics::spc_i];
+                q *= Physics::IPR_IC_;
+            }
+            const auto state = unitiger_eos::recover<Physics>(rho,internal,energy,u_[Physics::tau_i][cell],q);
+            if (state.p>0.0 && std::isfinite(state.p)) return state.p;
         }
-        // The Riemann conversion includes the nonideal EOS and its wide
-        // retry for ideal-gas values near the limits of double precision.
+        // The scalar primitive conversion retries extreme ideal states in long double.
         std::vector<double> state;
         state.reserve(u_.size());
         for (const auto& field : u_) state.push_back(field[cell]);

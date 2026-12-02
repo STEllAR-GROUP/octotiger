@@ -68,7 +68,8 @@ void fill_periodic(hydro::state_type& u) {
 
 template<int N>
 grid_result evolve(double stop_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator, unitiger_reconstruction::simd_options simd) {
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator,
+        unitiger_reconstruction::simd_options simd, const eos_parameters& eos) {
     using geo = cell_geometry<3, N>;
     using clock = std::chrono::steady_clock;
     constexpr int cells = N*N*N, b = geo::H_BW, h = geo::H_NX;
@@ -78,12 +79,11 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
         throw std::runtime_error("MMS expects the standard five-species hydro field layout");
     }
     hydro_computer<3, N, phys> hydro;
-    hydro.use_disc_detect(phys::rho_i);
-    for (int f = phys::spc_i; f < fields; ++f) {
-        hydro.use_disc_detect(f);
+    if (eos.kind != material::ipr) {
+        hydro.use_disc_detect(phys::rho_i);
+        for (int f = phys::spc_i; f < fields; ++f) hydro.use_disc_detect(f);
     }
-
-    profile manufactured(N, selected);
+    profile manufactured(N, selected, unitiger_riemann::energy_flux::gas_plus_potential, eos);
     auto scratch = allocate_fields<double>(cells);
     hydro::state_type u(fields);
     for (int f = 0; f < fields; ++f) {
@@ -163,6 +163,13 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
                     }
                 }
             }
+            if (eos.kind == material::ipr) {
+                for (int i=b; i<b+N; ++i) for (int j=b; j<b+N; ++j) for (int k=b; k<b+N; ++k) {
+                    const int cell=geo::to_index(i,j,k);
+                    u[phys::tau_i][cell]=unitiger_eos::cell_temperature<3,phys>(
+                        [&](int f) { return u[f][cell]; });
+                }
+            }
             fill_periodic<N>(u);
         }
         hydro.post_process(u, x, dx);
@@ -219,14 +226,24 @@ grid_result evolve(double stop_time, unitiger_riemann::solver selected,
 } // namespace
 
 grid_result run_grid(int n, double final_time, unitiger_riemann::solver selected,
-        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator, unitiger_reconstruction::simd_options simd) {
+        unitiger_reconstruction::scheme reconstruction, unitiger_time::integrator integrator,
+        unitiger_reconstruction::simd_options simd, material kind) {
     if (!(final_time > 0.0) || !std::isfinite(final_time)) {
         throw std::invalid_argument("MMS final time must be positive and finite");
     }
+    eos_parameters eos;
+    eos.kind = kind;
+    phys::set_degenerate_eos(kind == material::wd ? eos.cold_a : 0.0, eos.cold_b);
+    phys::set_ideal_plus_rad_eos(eos.gas_constant,
+        kind == material::ipr ? eos.radiation_constant : 0.0, 1.e-14, 50, false, 0.0);
+    if (kind == material::ipr) {
+        phys::mu_.resize(eos.inverse_mu.size());
+        for (std::size_t s = 0; s < eos.inverse_mu.size(); ++s) phys::mu_[s] = 1.0/eos.inverse_mu[s];
+    }
     switch (n) {
-    case 8:  return evolve<8>(final_time, selected, reconstruction, integrator, simd);
-    case 16: return evolve<16>(final_time, selected, reconstruction, integrator, simd);
-    case 32: return evolve<32>(final_time, selected, reconstruction, integrator, simd);
+    case 8:  return evolve<8>(final_time, selected, reconstruction, integrator, simd, eos);
+    case 16: return evolve<16>(final_time, selected, reconstruction, integrator, simd, eos);
+    case 32: return evolve<32>(final_time, selected, reconstruction, integrator, simd, eos);
     default: throw std::invalid_argument("MMS grid must be 8, 16 or 32");
     }
 }

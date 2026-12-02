@@ -2,6 +2,8 @@
 #include <hpx/config/compiler_specific.hpp>
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 #include "octotiger/node_registry.hpp"
+#include "octotiger/physcon.hpp"
+#include "octotiger/unitiger/eos_thermo.hpp"
 #include "octotiger/test_problems/amr/mms.hpp"
 #include "octotiger/test_problems/amr/mms_norms.hpp"
 #include "unitiger_revision.hpp"
@@ -27,6 +29,9 @@ struct measurements {
     double min_density=std::numeric_limits<double>::infinity();
     double min_internal=std::numeric_limits<double>::infinity();
 
+    double min_nonideal_pressure_fraction=std::numeric_limits<double>::infinity();
+    double max_nonideal_pressure_fraction=0.0;
+
     measurements() : leaf_counts(opts().max_level+1,0) {}
     void merge(const measurements& other) {
         global.merge(other.global);
@@ -38,10 +43,12 @@ struct measurements {
         coarse_faces+=other.coarse_faces;
         min_density=std::min(min_density,other.min_density);
         min_internal=std::min(min_internal,other.min_internal);
+        min_nonideal_pressure_fraction=std::min(min_nonideal_pressure_fraction,other.min_nonideal_pressure_fraction);
+        max_nonideal_pressure_fraction=std::max(max_nonideal_pressure_fraction,other.max_nonideal_pressure_fraction);
     }
     template<class Archive> void serialize(Archive& ar,unsigned) {
         ar & global & fine_strip & coarse_strip & all_fields & leaf_counts & fine_faces & coarse_faces
-            & min_density & min_internal;
+            & min_density & min_internal & min_nonideal_pressure_fraction & max_nonideal_pressure_fraction;
     }
 };
 
@@ -86,6 +93,26 @@ void measure_leaf(measurements& m,int level,double time,node_server& leaf) {
             throw std::runtime_error("MMS has a nonpositive or nonfinite internal energy");
         m.min_density=std::min(m.min_density,rho);
         m.min_internal=std::min(m.min_internal,internal);
+        if (opts().eos!=IDEAL) {
+            double pgas,pother;
+            if (opts().eos==WD) {
+                const auto cold=unitiger_eos::cold_curve<physics<NDIM>>(rho);
+                pgas=(grid::get_fgamma()-1)*(internal-cold.e);
+                pother=cold.p;
+            } else {
+                const double t=g.get_field(tau_i)[c], t2=t*t;
+                double n=0;
+                for (int s=0; s<opts().n_species; ++s)
+                    n+=g.get_field(spc_i+s)[c]/physics<NDIM>::mu_[s];
+                pgas=physics<NDIM>::IPR_IC_*n*t;
+                pother=physics<NDIM>::IPR_RC_/3*t2*t2;
+            }
+            const double fraction=pother/(pother+pgas);
+            if (!(pgas>0 && pother>0 && std::isfinite(pgas+pother)))
+                throw std::runtime_error("MMS requires two finite positive pressure contributions");
+            m.min_nonideal_pressure_fraction=std::min(m.min_nonideal_pressure_fraction,fraction);
+            m.max_nonideal_pressure_fraction=std::max(m.max_nonideal_pressure_fraction,fraction);
+        }
         difference[0]=std::abs(rho-exact->field(rho_i)[e]);
         difference[1]=std::sqrt(error2);
         difference[5]=std::abs(energy-exact->field(egas_i)[e]);
@@ -176,7 +203,22 @@ void write_report(const measurements& m,double time,long long steps) {
         out.open(temporary);
         out<<std::setprecision(17);
         out<<"{\n\"revision\":"<<std::quoted(UNITIGER_GIT_REVISION)
-           <<",\"problem\":\"amr_mms\",\"reconstruct\":"<<std::quoted(opts().hydro_reconstruction)
+           <<",\"eos\":"<<std::quoted(to_string(opts().eos));
+        if (opts().eos==WD) {
+            out<<",\"cold_a\":"<<physcon().A<<",\"cold_b\":"<<physcon().B;
+        } else if (opts().eos==IPR) {
+            out<<",\"gas_constant\":"<<physcon().kb/physcon().mh
+               <<",\"radiation_constant\":"<<4*physcon().sigma/physcon().c<<",\"inverse_mu\":[";
+            for (int s=0; s<opts().n_species; ++s) {
+                if (s) out<<',';
+                out<<(opts().atomic_number[s]+1.0)/opts().atomic_mass[s];
+            }
+            out<<']';
+        }
+        if (opts().eos!=IDEAL)
+            out<<",\"nonideal_pressure_fraction\":["<<m.min_nonideal_pressure_fraction
+               <<','<<m.max_nonideal_pressure_fraction<<']';
+        out<<",\"problem\":\"amr_mms\",\"reconstruct\":"<<std::quoted(opts().hydro_reconstruction)
            <<",\"riemann\":"<<std::quoted(opts().hydro_riemann=="auto" ? std::string(opts().hydro_reconstruction=="legacy" ? "legacy" : "hllc") : opts().hydro_riemann)
            <<",\"time_integrator\":"<<std::quoted(unitiger_time::name(rk_method(opts().time_integrator)))
            <<",\"time\":"<<time<<",\"target_time\":"<<opts().stop_time<<",\"steps\":"<<steps

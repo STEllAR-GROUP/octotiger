@@ -124,7 +124,7 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_nr_maxiter", po::value<integer>(&(opts().ipr_nr_maxiter))->default_value(50), "Newton-Raphson max iterations for solving ideal gas plus radiation eos")                              //
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
-	("reconstruct", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy, weno1, weno2, weno3, or weno4 (WENO requires ideal-gas CPU hydro)")
+	("reconstruct", po::value(&hydro_reconstruction)->default_value("legacy"), "Hydro reconstruction: legacy, weno1, weno2, weno3, or weno4 (WENO requires CPU hydro)")
 	("hydro_reconstruction", po::value<std::string>(), "Alias for reconstruct")
 	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, hllc-shock, or legacy")
 	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO donor width: 0 for native, or 1, 2, 4, 8")
@@ -254,9 +254,9 @@ bool options::process_options(int argc, char *argv[]) {
 		if (vm["stop_time"].defaulted()) stop_time = 1.0;
 		if (xscale != 0.5 || min_level < 1 || max_level < min_level || max_level > min_level+1)
 			throw std::invalid_argument("AMR_MMS requires xscale=0.5, min_level>=1 and max_level=min_level or min_level+1");
-		if (!hydro || eos!=IDEAL || n_species!=5 || gravity || radiation || omega!=0.0 ||
+		if (!hydro || n_species!=5 || gravity || radiation || omega!=0.0 ||
 			driving_rate!=0.0 || entropy_driving_rate!=0.0)
-			throw std::invalid_argument("AMR_MMS requires ideal hydro with five species, no gravity, radiation, rotation or driving");
+			throw std::invalid_argument("AMR_MMS requires hydro with five species, no gravity, radiation, rotation or driving");
 	}
 	n_fields = n_species + 10;
 	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
@@ -272,8 +272,6 @@ bool options::process_options(int argc, char *argv[]) {
 				reconstruction == unitiger_reconstruction::scheme::weno4) &&
 				n_fields > std::max(15, OCTOTIGER_MAX_NUMBER_FIELDS))
 			throw std::invalid_argument("Too many conserved fields for CWENO: increase OCTOTIGER_WITH_MAX_NUMBER_FIELDS");
-		if (eos != IDEAL)
-			throw std::invalid_argument("WENO hydro requires the ideal-gas EOS");
 		if (hydro_device_kernel_type != OFF || hydro_host_kernel_type == DEVICE_ONLY)
 			throw std::invalid_argument("WENO hydro requires a CPU host and hydro_device_kernel_type=OFF");
 	} else if (hydro_riemann == "hllc" || hydro_riemann == "hllc-shock") {
@@ -522,7 +520,7 @@ bool options::process_options(int argc, char *argv[]) {
         abort();
     }
     if (opts().eos == IPR) {
-        if ((opts().hydro_host_kernel_type != interaction_host_kernel_type::VC) && (opts().hydro_host_kernel_type != interaction_host_kernel_type::LEGACY)) {
+        if (opts().hydro_reconstruction == "legacy" && opts().hydro_host_kernel_type != interaction_host_kernel_type::LEGACY) {
             std::cerr << std::endl << "ERROR: ";
             std::cerr << "The ideal gas plus radiation (ipr) eos is currently only supported with LEGACY host kernel types of the hydro solver!"  << std::endl
             << " Choose either a LEGACY for hydro host kernel type or use a different eos!" << std::endl;
@@ -534,7 +532,7 @@ bool options::process_options(int argc, char *argv[]) {
             << " Choose OFF for hydro device kernel type or use a different eos!" << std::endl;
             abort();
         }
-        if (opts().cdisc_detect) {
+        if (opts().hydro_reconstruction == "legacy" && opts().cdisc_detect) {
             std::cerr << std::endl << "ERROR: ";
             std::cerr << "The ideal gas plus radiation (ipr) eos is currently not supported with discontiniuty detection!"  << std::endl
             << " Either set cdisc_detect to off or use a different eos!" << std::endl;

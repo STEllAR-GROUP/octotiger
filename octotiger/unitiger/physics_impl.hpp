@@ -13,6 +13,7 @@
 #define OCTOTIGER_UNITIGER_PHYSICS_HPP12443_
 
 #include "octotiger/unitiger/safe_real.hpp"
+#include "octotiger/unitiger/eos_thermo.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/profiler.hpp"
@@ -71,83 +72,31 @@ safe_real physics<NDIM>::get_mu_average(const std::vector<safe_real> &u) {
 }
 
 template<int NDIM>
-void physics<NDIM>::to_prim(const std::vector<safe_real> &u, safe_real &p, safe_real &v, safe_real &cs, int dim) {
-	const auto rho = u[rho_i];
-	const auto rhoinv = INVERSE(rho);
-	double hdeg = 0.0, pdeg = 0.0, edeg = 0.0, dpdeg_drho = 0.0;
-	if (A_ != 0.0) {
-		const auto x = std::pow(rho / B_, 1.0 / 3.0);
-		hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
-		pdeg = deg_pres(x);
-		if (x > 0.001) {
-			edeg = rho * hdeg - pdeg;
-		} else {
-			edeg = 2.4 * A_ * std::pow(x, 5);
-		}
-		dpdeg_drho = 8.0 / 3.0 * A_ / B_ * x * x / std::sqrt(x * x + 1.0);
-	}
-	safe_real ek = 0.0;
-	for (int dim = 0; dim < NDIM; dim++) {
-		ek += pow(u[sx_i + dim], 2) * rhoinv * safe_real(0.5);
-	}
-	auto ein = u[egas_i] - ek - edeg;
-	safe_real z;
-	if (IPR_RC_ != 0.0) { 
-		ein = std::max(IPR_eint_floor, ein);
-		int it_num = 0;
-		const auto mu_avg = get_mu_average(u); // get mu by specie weight fractions
-//		printf("mu avg = %e\n", mu_avg);
-
-		const auto t0 = mu_avg * ein * (fgamma_ - 1.0) / (IPR_IC_ * rho); // the first guess assumes only thermal pressure
-		// gets temperature according to total internal energy by the Newton-Raphson method
-		auto t = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * ein * (fgamma_ - 1.0)), IPR_RC_ / ein, it_num, IPR_NR_tol, IPR_NR_maxiter);
-//		printf("Tgas = %.15e,  %.15e * %.15e * %.15e + %.15e * %.15e^4 = %.15e\n", t0, IC_ / mu_avg / (fgamma_ - 1.0), rho, t, RC_, t, ein);
-//		printf("Newton solution: %15e after %i\n", t, it_num);		
-		p = IPR_IC_ * rho * t / mu_avg + IPR_RC_ * t * t * t * t / 3.0;
-
-		if (IPR_test) {
-			const auto t2 = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * p ), IPR_RC_ / 3.0 / p, it_num, IPR_NR_tol, IPR_NR_maxiter);
-			const auto ein2 = IPR_IC_ * rho * t / (fgamma_ - 1.0) / mu_avg + IPR_RC_ * t * t * t * t;
-			if (std::abs(ein2 - ein) > IPR_NR_tol) {
-				printf("problem in eos: %e\n", ein - ein2);
-			}
-		}
-
-		// computation of some thermodynamic qunatities to derive the sound speed (based on Kippenhahn book chapter 13.2)
-		const auto pinv = INVERSE(p);
-		const auto beta = IPR_IC_ * rho * t / mu_avg * pinv; //  pgas / p
-		//printf("pgas = %e, prad = %e, p = %e, beta = %e\n", beta * p, (1.0 - beta) * p, p, beta);
-		safe_real gamma1;
-		if (beta <= 0.001) {
-			gamma1 = 4.0/3.0 + beta / 6.0;
-		} else {
-			const auto alpha = INVERSE(beta); // dln(rho)/dln(P) at constant T
-			const auto delta = (4.0 - 3.0 * beta) * alpha;  // -dln(rho)/dln(T) at constant P
-			const auto invden = INVERSE(fgamma_ / (fgamma_ -1) + 4.0 * (1.0 - beta) * (4.0 + beta) * alpha * alpha);
-			const auto nab_ad = (1.0 + (1.0 - beta) * (4.0 + beta) * alpha * alpha) * invden; // dln(T)/dln(P) at constant entropy
-			gamma1 = INVERSE(alpha - delta * nab_ad); // dln(P)/dln(rho) at constant entropy
-		}
-		z = p * gamma1 * rhoinv;
-	//	printf("p = %e, cs^2 = %e, gamma = %e\n", p, z, fgamma_);
-		if( z < 0.0 ) {
-			printf( "%e %e %e %e %e %e %e %e %e\n", p, rhoinv, gamma1, t, ein, beta, mu_avg, ek, edeg);
-		}
-	} else { // WD or ideal eos
-                if (ein <= de_switch_1 * u[egas_i]) {
-                        ein = POWER(u[tau_i], fgamma_);
-                }
-                const double dp_drho = dpdeg_drho + (fgamma_ - 1.0) * ein * rhoinv;
-                const double dp_deps = (fgamma_ - 1.0) * rho;
-                auto const pthermal = (fgamma_ - 1.0) * ein;
-                p = pthermal + pdeg;
-                // The cold contribution is already in dpdeg_drho: c^2 = dPdeg/drho + gamma * Pthermal/rho.
-                z = pthermal * rhoinv * rhoinv * dp_deps + dp_drho;
-                if( z < 0.0 ) {
-                        printf( "%e %e %e %e %e %e %e %e %e\n", p, rhoinv, dpdeg_drho, dp_deps, ein, dp_drho, u[tau_i], ek, edeg);
-                }
-	}
-	v = u[sx_i + dim] * rhoinv;
-	cs = SQRT(z);
+void physics<NDIM>::to_prim(const std::vector<safe_real>& u, safe_real& p, safe_real& v,
+        safe_real& cs, int dim) {
+    const double rho=u[rho_i], inv_rho=1./rho;
+    double kinetic=0.;
+    for (int d=0; d<NDIM; ++d) kinetic+=u[sx_i+d]*u[sx_i+d]*inv_rho*0.5;
+    const double internal=u[egas_i]-kinetic;
+    v=u[sx_i+dim]*inv_rho;
+    if (A_==0. && IPR_RC_==0.) {
+        const double thermal=internal<=de_switch_1*u[egas_i] ? POWER(u[tau_i],fgamma_) : internal;
+        p=(fgamma_-1.)*thermal;
+        // Preserve the legacy ideal-gas arithmetic order for reference runs.
+        cs=SQRT(p*inv_rho*inv_rho*((fgamma_-1.)*rho)+(fgamma_-1.)*thermal*inv_rho);
+        return;
+    }
+    using phys=physics<NDIM>;
+    const double q=unitiger_eos::gas_coefficient<phys>(u,u.size());
+    const auto eos=unitiger_eos::recover<phys>(rho,internal,u[egas_i],u[tau_i],q);
+    p=eos.p;
+    cs=SQRT(eos.sound2);
+    if (IPR_test && IPR_RC_!=0.) {
+        double check, c2;
+        if (!unitiger_eos::from_pressure<phys>(rho,p,q,check,c2)
+                || std::abs(check-std::max(internal,IPR_eint_floor))>IPR_NR_tol*std::max(1.,std::abs(check)))
+            throw std::domain_error("IPR pressure-to-energy self-test failed");
+    }
 }
 
 template<int NDIM>
@@ -183,39 +132,21 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 	auto dir = geo.direction();
 	const auto &is = geo.get_indexes(geo.H_BW, geo.NDIR / 2);
 	for (auto i : is) {
-		double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
-		if (A_ != 0.0) {
-			const auto x = std::pow(U[rho_i][i] / B_, 1.0 / 3.0);
-			hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
-			pdeg = deg_pres(x);
-			edeg = U[rho_i][i] * hdeg - pdeg;
-		}
-
-		safe_real ek = 0.0;
-		for (int dim = 0; dim < NDIM; dim++) {
-			ek += U[sx_i + dim][i] * U[sx_i + dim][i];
-		}
-		ek *= 0.5 * INVERSE(U[rho_i][i]);
-		auto egas_max = U[egas_i][i];
-		for (int d = 0; d < geo.NDIR; d++) {
-			egas_max = std::max(egas_max, U[egas_i][i + dir[d]]);
-		}
-		safe_real ein = U[egas_i][i] - ek - edeg;
-		if (IPR_RC_ != 0.0) {
-			ein = std::max(IPR_eint_floor, ein);
-        		safe_real mu_avg_inv = 0.0, rho =0.0;
-        		for (int s = 0; s < n_species_; s++) {
-                		mu_avg_inv += U[spc_i + s][i] / mu_[s];
-				rho += U[spc_i + s][i];
-                        }
-                	const auto mu_avg = rho * INVERSE(mu_avg_inv); // get mu by specie weight fractions
-			const auto t0 = mu_avg * ein * (fgamma_ - 1.0) / (IPR_IC_ * rho); // the first guess assumes only thermal pressure
-                        // gets temperature according to total internal energy by the Newton-Raphson methoda
-                        int it_num = 0;
-                        U[tau_i][i] = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * ein * (fgamma_ - 1.0)), IPR_RC_ / ein, it_num, IPR_NR_tol, IPR_NR_maxiter);
-		} else if (ein > de_switch_2 * egas_max) {
-			U[tau_i][i] = POWER(ein, 1.0 / fgamma_);
-		}
+        if (IPR_RC_!=0.) {
+            U[tau_i][i]=unitiger_eos::cell_temperature<NDIM,physics<NDIM>>(
+                [&](int f){ return U[f][i]; });
+            if (!std::isfinite(U[tau_i][i]))
+                throw std::domain_error("Invalid IPR energy or composition after hydro step");
+        } else {
+            const double cold=A_!=0. ? unitiger_eos::cold_curve<physics<NDIM>>(U[rho_i][i]).e : 0.;
+            double momentum2=0.;
+            for (int d=0; d<NDIM; ++d) momentum2+=U[sx_i+d][i]*U[sx_i+d][i];
+            const double ein=U[egas_i][i]-momentum2*(0.5*INVERSE(U[rho_i][i]))-cold;
+            double max_energy=U[egas_i][i];
+            for (int d=0; d<geo.NDIR; ++d)
+                max_energy=std::max(max_energy,U[egas_i][i+dir[d]]);
+            if (ein>de_switch_2*max_energy && ein>0.) U[tau_i][i]=POWER(ein,1./fgamma_);
+        }
 		if (rho_sink_radius_ > 0.0) {
 			double r = 0.0;
 			for (int dim = 0; dim < NDIM; dim++) {
