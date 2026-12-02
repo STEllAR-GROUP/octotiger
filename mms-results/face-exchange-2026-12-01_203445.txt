@@ -1,0 +1,67 @@
+Octo-Tiger hydro face exchange on two HPX MPI localities
+Date 2026-12-01T20:34:45.168785-06:00  Git 2148f941bbd5a7bd1c018326e83f5ec6700462b6  Host mrcharlie  CPUs [18, 19]
+mpirun (Open MPI) 4.1.6
+Configuration: ideal gas, HLLC, 36 leaves (4 level-1 and 32 level-2), 8^3 cells/leaf.
+End time 1. Base CFL 1/6, full-step RK4 CFL 1. One pinned worker per MPI rank.
+Each benchmark process time includes mpirun launch, initialization, evolution, norm and counter collection and finalization.
+Solver time is Octo-Tiger time_total. Stages are global RK right-hand-side evaluations, with 36 leaf updates per stage.
+Application counters sum numeric payloads and remote sends at source across both localities, including mesh setup.
+The counters use HPX raw integer arrays. HPX parcelport built-in byte counters are not needed for the PMPI measurements.
+PMPI counts successful remote MPI_Isend calls and their MPI datatype bytes from process start through MPI_Finalize.
+This covers HPX parcel headers, acknowledgments, data and control. Open MPI uses same-host shared memory (ob1/vader).
+Source counters and MPI sends count each transfer once. MPI shared-memory protocol framing is outside the PMPI measurement.
+Benchmark repeats use an exclusive host lock, with halo/traces order alternating. Raw counters for both ranks are in measurements.json.
+
+Method  Mode      n steps  stages  leaf-stages   process(s)  solver(s)    hydro sends      hydro bytes      MPI sends        MPI bytes
+WENO3   halo     3   198     594        21384      39.475     37.412          95580        467602656          32392        486183106
+WENO3   traces   3   198     594        21384      41.066     38.991         109080        638838816          36528        660310757
+traces / halo  process_seconds 1.0403  solver_seconds 1.0422  hydro_messages 1.1412  hydro_bytes 1.3662  mpi_sends 1.1277  mpi_bytes 1.3582
+WENO4   halo     3    33     330        11880      30.329     28.245          42872        279554016          13992        287669917
+WENO4   traces   3    33     330        11880      29.815     27.716          50206        393426336          25314        403412730
+traces / halo  process_seconds 0.9831  solver_seconds 0.9812  hydro_messages 1.1711  hydro_bytes 1.4073  mpi_sends 1.8092  mpi_bytes 1.4023
+
+Median application counters by class (remote messages, numeric bytes)
+halo    WENO3    halo 90752 441849600    traces 90752 238023360
+halo    WENO4    halo 41136 267997440    traces 41136 177003840
+trace    WENO3    halo 0 0    traces 11880 364953600
+trace    WENO4    halo 0 0    traces 6600 202752000
+tree    WENO3    halo 3244 25303200    traces 3244 25303200
+tree    WENO4    halo 1472 11481600    traces 1472 11481600
+timestep    WENO3    halo 1584 449856    traces 1584 449856
+timestep    WENO4    halo 264 74976    traces 264 74976
+coarse_fine    WENO3    halo 0 0    traces 1620 10108800
+coarse_fine    WENO4    halo 0 0    traces 734 2113920
+final_energy    WENO3    halo 0 0    traces 0 0
+final_energy    WENO4    halo 0 0    traces 0 0
+
+Whole-run hydro traffic divided by global RHS stage count (includes startup and per-step work)
+WENO3 halo      160.909 sends/stage   787209.859 numeric bytes/stage
+WENO3 traces    183.636 sends/stage   1075486.222 numeric bytes/stage
+WENO4 halo      129.915 sends/stage   847133.382 numeric bytes/stage
+WENO4 traces    152.139 sends/stage   1192201.018 numeric bytes/stage
+
+Maximum norm differences against the first halo run at each order (absolute and fractional)
+WENO3  2.38524478e-18  3.56802411e-15
+WENO4  7.86046575e-19  3.47804155e-15
+
+Individual trials, in execution order
+WENO3 halo    1   39.700275 s   37.629700 solver s   95580 hydro sends   467602656 hydro bytes   32426 MPI sends   486187375 MPI bytes
+WENO3 traces  1   41.065580 s   38.991300 solver s   109080 hydro sends   638838816 hydro bytes   36532 MPI sends   660310927 MPI bytes
+WENO4 halo    1   30.328681 s   28.245400 solver s   42872 hydro sends   279554016 hydro bytes   13949 MPI sends   287667588 MPI bytes
+WENO4 traces  1   29.845210 s   27.733900 solver s   50206 hydro sends   393426336 hydro bytes   25314 MPI sends   403412730 MPI bytes
+WENO4 traces  2   29.288915 s   27.211900 solver s   50206 hydro sends   393426336 hydro bytes   25276 MPI sends   403407745 MPI bytes
+WENO4 halo    2   30.362477 s   28.277500 solver s   42872 hydro sends   279554016 hydro bytes   13992 MPI sends   287669917 MPI bytes
+WENO3 traces  2   41.125129 s   39.031500 solver s   109080 hydro sends   638838816 hydro bytes   36528 MPI sends   660310757 MPI bytes
+WENO3 halo    2   39.474709 s   37.412000 solver s   95580 hydro sends   467602656 hydro bytes   32339 MPI sends   486178946 MPI bytes
+WENO3 halo    3   38.940542 s   36.880800 solver s   95580 hydro sends   467602656 hydro bytes   32392 MPI sends   486183106 MPI bytes
+WENO3 traces  3   40.866226 s   38.765500 solver s   109080 hydro sends   638838816 hydro bytes   36485 MPI sends   660310021 MPI bytes
+WENO4 halo    3   29.767396 s   27.671300 solver s   42872 hydro sends   279554016 hydro bytes   14018 MPI sends   287671992 MPI bytes
+WENO4 traces  3   29.814836 s   27.715700 solver s   50206 hydro sends   393426336 hydro bytes   25326 MPI sends   403414120 MPI bytes
+
+The two-locality functional preflight used the same clean source and t=0.012. On 18,432 saved cells, the geometry, density, momentum, ideal pressure, velocity, gas energy, tau and five species masses agreed exactly between exchange modes at both orders. The sibling JSON files contain the field comparisons and all full-run analytic norms.
+
+Reproduce with python3 tools/amr_mms_face_exchange.py /path/to/octotiger --cpus 18 19 --repeats 3 --revision 2148f941bbd5a7bd1c018326e83f5ec6700462b6 --output mms-results
+
+HPX 2 Release and GCC 13.3 on Intel Xeon Gold 5118, two distinct physical cores on socket 1. This HPX build disables HPX_WITH_PARCELPORT_COUNTERS. The Open MPI profiling interface measured HPX transport submissions.
+
+All times include PMPI instrumentation. Application counters omit RPC control-plane metadata and serialization. PMPI observes inter-rank point-to-point submissions from the HPX MPI parcelport. Open MPI internal collectives/control traffic, mpirun daemon traffic and OS shared-memory framing lie outside that count.
