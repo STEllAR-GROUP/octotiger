@@ -119,8 +119,14 @@ class wave_curve {
     double fan_integral(double z) const {
         if (z==1.) return 0.;
         const auto integrand=[&](double t){return (6./t)*eos.isentropic(ratio(t)).sound;};
+        const double half_width=0.5*(1.-z), mid=1.-half_width;
+        // Near a weak wave the midpoint rule already has roundoff-level
+        // relative error. For larger waves use a normalized interval so the
+        // embedded rule compares both error and tolerance at the same scale.
+        if (half_width<1.e-8) return -2.*half_width*integrand(mid);
         using rule=boost::math::quadrature::gauss_kronrod<double,15>;
-        const double integral=rule::integrate(integrand,z,1.,12,2.e-10);
+        const auto normalized=[&](double x){return integrand(mid+half_width*x);};
+        const double integral=half_width*rule::integrate(normalized,-1.,1.,12,2.e-10);
         if (!std::isfinite(integral)) throw std::domain_error("EOS isentrope has no finite rarefaction integral");
         return -integral;
     }

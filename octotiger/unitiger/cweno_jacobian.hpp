@@ -89,7 +89,13 @@ inline void project_eos_components(const Mean& mean, const Coefficients& q, int 
     // energy from pressure. Include that independent coordinate there.
     if (!unitiger_eos::lanes<T>::all(eos.dpdu!=0.))
         add([&](int k) {return unitiger_eos::lanes<T>::choose(eos.dpdu==0.,di(k)/u_scale,T(0.));});
-    add_specific(Phys::tau_i);
+    if (Phys::IPR_RC_!=0.) {
+        // IPR stores temperature itself, so its primitive differential
+        // has no density-concentration correction.
+        const T temp=abs(mean[Phys::tau_i]);
+        const T inv_scale=T(1.)/unitiger_eos::lanes<T>::choose(temp>1.,temp,T(1.));
+        add([&](int k){return q[Phys::tau_i][k]*inv_scale;});
+    } else add_specific(Phys::tau_i);
     add_specific(Phys::pot_i);
     for (int f=Phys::spc_i;f<nf;++f) add_specific(f);
 }

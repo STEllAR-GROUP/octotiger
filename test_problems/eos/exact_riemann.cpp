@@ -28,6 +28,22 @@ sample solve(double rl,double ul,double pl,double rr,double ur,double pr,double 
 }
 
 void ideal_limit() {
+    // A weak fan should cost one embedded quadrature rule. Integrating on a
+    // shrinking unscaled interval previously exhausted the recursion depth.
+    using model=unitiger_riemann::exact_eos_detail::adiabat<physics>;
+    struct counted_model : model {
+        using model::model;
+        mutable int calls=0;
+        unitiger_riemann::exact_eos_detail::state isentropic(double ratio) const {
+            ++calls;
+            return model::isentropic(ratio);
+        }
+    } counted(1.,1.,0.);
+    const unitiger_riemann::exact_eos_detail::wave_curve<counted_model> weak(counted,1.,0.,1.);
+    const auto w=weak.at(1.-1.e-6);
+    check("weak fan velocity",w.delta,2.*std::sqrt(physics::fgamma_)/(physics::fgamma_-1.)
+        *std::expm1((physics::fgamma_-1.)/(2.*physics::fgamma_)*std::log1p(-1.e-6)),2.e-8);
+    if (counted.calls>100) {std::fprintf(stderr,"Weak fan evaluated EOS %d times\n",counted.calls); std::exit(EXIT_FAILURE);}
     // Sweeping the frame through each problem samples shocks, both donors,
     // both fan interiors and vacuum. The analytic sampler is independent.
     for (const std::array<double,6> problem:{
