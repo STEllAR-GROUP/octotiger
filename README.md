@@ -90,9 +90,7 @@ The reconstruction selects the physical allocation for every hydro block. The st
 | `weno4` | 3 | 14³ = 2,744 | 1,472 |
 | `legacy` | 3 | 14³ = 2,744 | Field-dependent |
 
-Select the interblock algorithm with `--hydro_face_exchange=halo|traces`. The default `halo` sends enough cell averages to reconstruct both sides of a boundary face locally. With `traces`, each leaf reconstructs its own side, packs the Gauss states on each shared face, then exchanges them with its same-level leaf neighbors. Both use the same Riemann solver and coarse–fine flux correction. Faces on a physical boundary or next to a different refinement level use the original exterior-donor reconstruction. The allocated block pitch still accommodates those faces. WENO1 sends its piecewise-constant trace directly as the ordinary cell average in either mode.
-
-For an interior 8³ block with six same-level leaf neighbors, the `traces` mode requests 384, 488 and 872 ghost cell averages per field for WENO2, WENO3 and WENO4 respectively, before the optional shock sensor. The second exchange sends 384 face values per field for WENO2 and 1,536 for WENO3 or WENO4. These counts include local neighbors. Actual network traffic depends on where the blocks are placed.
+WENO exchanges cell-average halos and reconstructs both sides of a shared face locally. The optional spelling `--hydro_face_exchange=halo` selects this same algorithm. Existing checkpoints resume with halo exchange. The [two-rank comparison](mms-results/face-exchange-2026-12-01_203445.txt) records the earlier face-trace experiment.
 
 The WENO1 and WENO2 shock sensor adds 96 edge cells on an 8³ block. The final dual-energy update also needs the energy in its first layer of edge and corner cells. Coarse/fine transfers use the same conservative child averages for new blocks and ghost cells. The exchange groups values by destination locality and can send either shared coarse inputs or prolonged children. WENO refinement tags owned cells using centered differences and the tree enforces proper nesting. Radiation keeps its own grid dimensions.
 

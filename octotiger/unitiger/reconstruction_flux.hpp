@@ -197,49 +197,9 @@ void linear_trace(std::vector<double>& trace, const cell_primitive& lo, const ce
     }
 }
 
-// Each face packet lists tangential cells in xyz order, then field, then Gauss point.
-template<int D,int N>
-int tangential_index(const int* xyz,int axis) {
-    int result=0;
-    for (int d=0; d<D; ++d) if (d!=axis) result=result*N+xyz[d];
-    return result;
-}
-
-template<int D,class Physics>
-void project_subcold(std::vector<double>& trace) {
-    const double rho=trace[Physics::rho_i];
-    double kinetic=0.;
-    for (int d=0; d<D; ++d) {
-        const double m=trace[Physics::sx_i+d];
-        kinetic+=(0.5*m)*(m/rho);
-    }
-    if (trace[Physics::egas_i]-kinetic<unitiger_eos::cold_curve<Physics>(rho).e)
-        trace[Physics::egas_i]=unitiger_eos::wd_trace_energy<Physics>(
-            rho,kinetic,trace[Physics::tau_i],0.);
-}
-
-template<bool Linear,int D,class Phys>
-void midpoint_trace(std::vector<double>& trace,const hydro::state_type& u,int cell,int dim,int stride,
-        int side,bool minmod_two,double* storage) {
-    const int nf=static_cast<int>(u.size());
-    if constexpr (Linear) {
-        const bool ideal=Phys::A_==0. && Phys::IPR_RC_==0.;
-        std::array<cell_primitive,3> ring;
-        for (int i=0; i<3; ++i) {
-            ring[i].q=storage+i*(nf+1);
-            read_primitive<D,Phys>(ring[i],u,cell+(i-1)*stride,dim,ideal);
-        }
-        linear_trace<D,Phys>(trace,ring[0],ring[1],ring[2],u,cell,side ? .5 : -.5,dim,ideal,minmod_two);
-    } else {
-        trace.clear();
-        for (const auto& field:u) trace.push_back(field[cell]);
-        if (Phys::A_!=0.) project_subcold<D,Phys>(trace);
-    }
-}
-
-template<bool linear, int D, int N, class Physics, int BW, class Flux, class Solve,class Peers=std::nullptr_t>
+template<bool linear, int D, int N, class Physics, int BW, class Flux, class Solve>
 timestep_t midpoint_flux(const hydro::state_type& u,
-        Flux& flux, const hydro::x_type& x, double omega, stage_capture<D>* capture, Solve select_face, bool minmod_two = false,const Peers& peers=nullptr) {
+        Flux& flux, const hydro::x_type& x, double omega, stage_capture<D>* capture, Solve select_face, bool minmod_two = false) {
     using geo = cell_geometry<D,N,BW>;
     static_assert(BW >= (linear ? 2 : 1));
     const int nf = static_cast<int>(u.size());
@@ -275,33 +235,12 @@ timestep_t midpoint_flux(const hydro::state_type& u,
                 }
             }
         };
-        const auto use_peer=[&](int cell) {
-            if constexpr (!std::is_same_v<Peers,std::nullptr_t>) {
-                int xyz[D];
-                for (int d=0; d<D; ++d) xyz[d]=(cell/geo::H_DN[d])%geo::H_NX-BW;
-                if (xyz[dim]==0 || xyz[dim]==N) {
-                    const int side=xyz[dim]==N;
-                    const auto& packet=peers[2*dim+side];
-                    if (!packet.empty()) {
-                        const int start=nf*tangential_index<D,N>(xyz,dim);
-                        auto& exterior=side ? right : left;
-                        exterior.assign(packet.begin()+start,packet.begin()+start+nf);
-                        midpoint_trace<linear,D,Physics>(side ? left : right,u,cell-side*stride,dim,
-                            stride,side,minmod_two,storage.get());
-                        integrate(cell);
-                        return true;
-                    }
-                }
-            }
-            return false;
-        };
         if constexpr (linear) {
             const bool ideal = Physics::A_ == 0.0 && Physics::IPR_RC_ == 0.0;
             std::array<cell_primitive,4> ring;
             for (int slot = 0; slot < 4; ++slot) ring[slot].q = storage.get()+slot*(nf+1);
             int previous = -stride-1, first = 0;
             const auto visit = [&](int cell) {
-                if (use_peer(cell)) {previous=-stride-1;return;}
                 if (cell != previous+stride) {
                     first = 0;
                     for (int j = 0; j < 3; ++j)
@@ -333,7 +272,6 @@ timestep_t midpoint_flux(const hydro::state_type& u,
             }
         } else {
             for (int cell : faces) {
-                if (use_peer(cell)) continue;
                 if (left.empty()) {
                     for (const auto& field : u) {
                         left.push_back(field[cell-stride]);
@@ -348,8 +286,19 @@ timestep_t midpoint_flux(const hydro::state_type& u,
                 if (Physics::A_!=0.) {
                     // A constant reconstruction already preserves any physical
                     // conservative state. A subcold donor uses its tracer EOS.
-                    project_subcold<D,Physics>(left);
-                    project_subcold<D,Physics>(right);
+                    const auto project_subcold=[&](auto& trace) {
+                        const double rho=trace[Physics::rho_i];
+                        double kinetic=0.;
+                        for (int d=0; d<D; ++d) {
+                            const double m=trace[Physics::sx_i+d];
+                            kinetic+=(0.5*m)*(m/rho);
+                        }
+                        if (trace[Physics::egas_i]-kinetic<unitiger_eos::cold_curve<Physics>(rho).e)
+                            trace[Physics::egas_i]=unitiger_eos::wd_trace_energy<Physics>(
+                                rho,kinetic,trace[Physics::tau_i],0.);
+                    };
+                    project_subcold(left);
+                    project_subcold(right);
                 }
                 integrate(cell);
             }
@@ -421,9 +370,9 @@ void integrate_face4(const double* left, const double* right, int nf, int dim, i
     finish_face4(left,right,nf,dim,cell,point,0,point_flux,speed.data(),flux,timestep,best_face);
 }
 
-template<int D, int N, class Physics, bool face4 = false, int BW = OCTOTIGER_BW, class Flux, class Solve,class Peers=std::nullptr_t>
+template<int D, int N, class Physics, bool face4 = false, int BW = OCTOTIGER_BW, class Flux, class Solve>
 timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux, const hydro::x_type& x,
-        double omega, stage_capture<D>* capture, Solve select_face, bool batch_cells = true,const Peers& peers=nullptr) {
+        double omega, stage_capture<D>* capture, Solve select_face, bool batch_cells = true) {
     using geo = cell_geometry<D,N,BW>;
     static_assert(BW >= 2);
     constexpr int points = 1 << (D-1);
@@ -473,42 +422,25 @@ timestep_t weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& fl
                 const int ghost_normal = ghost(i) ? 0 : ghost(j) ? 1 : ghost(k) ? 2 : -1;
                 int cell = 0;
                 for (int d = 0; d < D; ++d) cell += (position[d]+geo::H_BW)*strides[d];
-                bool supplied=false;
-                if constexpr (!std::is_same_v<Peers,std::nullptr_t>) {
-                    if (ghost_normal>=0) {
-                        const int side=position[ghost_normal]==N;
-                        const auto& packet=peers[2*ghost_normal+side];
-                        if (!packet.empty()) {
-                            const int entry=face_size*tangential_index<D,N>(position,ghost_normal);
-                            cell_traces=batch_traces;
-                            auto* to=cell_traces+(2*ghost_normal+1-side)*face_size;
-                            for (int f=0; f<nf; ++f) for (int q=0; q<points; ++q)
-                                to[trace_index(q,f)]=packet[entry+points*f+q];
-                            supplied=true;
-                        }
-                    }
-                }
-                if (!supplied) {
-                    if constexpr (face4) {
-                        // Physical k cells form independent contiguous rows, even
-                        // when i or j denotes a boundary donor. Handle k ghosts
-                        // and any short tail with the single-cell kernel.
-                        if (batch == 4 && k >= 0 && k < N-N%4) {
-                            const int lane = k%4;
-                            if (lane == 0)
-                                reconstruct_four_cells(reconstruction, u, cell, strides, dx, batch_traces);
-                            cell_traces = batch_traces+lane*trace_size;
-                        } else {
-                            cell_traces = batch_traces;
-                            reconstruct_face4(reconstruction, u, cell, strides, dx, cell_traces);
-                        }
-                    } else if (reconstruction == scheme::weno4) {
-                        unitiger_weno::reconstruct_cell4<D,Physics>(u, cell, strides, dx, store_cell);
+                if constexpr (face4) {
+                    // Physical k cells form independent contiguous rows, even
+                    // when i or j denotes a boundary donor. Handle k ghosts
+                    // and any short tail with the single-cell kernel.
+                    if (batch == 4 && k >= 0 && k < N-N%4) {
+                        const int lane = k%4;
+                        if (lane == 0)
+                            reconstruct_four_cells(reconstruction, u, cell, strides, dx, batch_traces);
+                        cell_traces = batch_traces+lane*trace_size;
                     } else {
-                        unitiger_weno::reconstruct_cell<D,Physics>(u, cell, strides, dx, store_cell);
+                        cell_traces = batch_traces;
+                        reconstruct_face4(reconstruction, u, cell, strides, dx, cell_traces);
                     }
-
+                } else if (reconstruction == scheme::weno4) {
+                    unitiger_weno::reconstruct_cell4<D,Physics>(u, cell, strides, dx, store_cell);
+                } else {
+                    unitiger_weno::reconstruct_cell<D,Physics>(u, cell, strides, dx, store_cell);
                 }
+
                 for (int dim = 0; dim < D; ++dim) {
                     if (ghost_normal >= 0 && dim != ghost_normal) continue;
                     int slot = 0;
@@ -565,21 +497,12 @@ inline auto four_point_solver(bool use_hll, unitiger_riemann::fallback_counts* c
     };
 }
 
-inline void reconstruct_group(scheme reconstruction,const hydro::state_type& u,int first,
-        const std::array<int,3>& stride,double dx,int nf,int width,int length,double* out) {
-    if (length==8) reconstruct_eight_cells(reconstruction,u,first,stride,dx,out);
-    else if (length==4) reconstruct_four_cells(reconstruction,u,first,stride,dx,out);
-    else if (length==2 && width>=2) reconstruct_two_cells(reconstruction,u,first,stride,dx,out);
-    else for (int lane=0; lane<length; ++lane)
-        reconstruct_face4(reconstruction,u,first+lane,stride,dx,out+lane*24*nf);
-}
-
 // Stream consecutive k cells as pairs. A transverse pair reads distinct slab
 // slots. Along k, the second left trace comes directly from the first cell.
-template<int N, int BW = OCTOTIGER_BW, class Flux, class Shock,class Peers=std::nullptr_t>
+template<int N, int BW = OCTOTIGER_BW, class Flux, class Shock>
 timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, Flux& flux,
         const hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts,
-        stage_capture<3>* capture, simd_options simd, unitiger_riemann::energy_flux energy, Shock shock,const Peers& peers=nullptr) {
+        stage_capture<3>* capture, simd_options simd, unitiger_riemann::energy_flux energy, Shock shock) {
     using geo = cell_geometry<3,N,BW>;
     using unitiger_weno::detail::scratch;
     static_assert(BW >= 2 && geo::H_DNZ == 1);
@@ -606,22 +529,11 @@ timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, F
         if (ghost_i && ghost_j) continue;
         const int row = geo::to_index(i+geo::H_BW,j+geo::H_BW,geo::H_BW);
         const auto group = [&](int k, int length, int normal) {
-            bool supplied=false;
-            if constexpr (!std::is_same_v<Peers,std::nullptr_t>) {
-                if (normal>=0) {
-                    const int pos[]={i,j,k};
-                    const int side=pos[normal]==N;
-                    const auto& packet=peers[2*normal+side];
-                    if (!packet.empty()) {
-                        const int start=tangential_index<3,N>(pos,normal)*face_size;
-                        for (int lane=0; lane<length; ++lane)
-                            std::copy_n(packet.begin()+start+lane*face_size,face_size,
-                                traces+(lane*6+2*normal+1-side)*face_size);
-                        supplied=true;
-                    }
-                }
-            }
-            if (!supplied) reconstruct_group(reconstruction,u,row+k,strides,dx,nf,simd.width,length,traces);
+            if (length == 8) reconstruct_eight_cells(reconstruction,u,row+k,strides,dx,traces);
+            else if (length == 4) reconstruct_four_cells(reconstruction,u,row+k,strides,dx,traces);
+            else if (length == 2 && simd.width >= 2) reconstruct_two_cells(reconstruction,u,row+k,strides,dx,traces);
+            else for (int lane = 0; lane < length; ++lane)
+                reconstruct_face4(reconstruction,u,row+k+lane,strides,dx,traces+lane*trace_size);
             for (int b = 0; b < length; b += 2) {
                 const bool pair = b+1 < length;
                 const int cell = row+k+b;
@@ -695,13 +607,13 @@ timestep_t paired_weno_flux(scheme reconstruction, const hydro::state_type& u, F
 
 } // namespace detail
 
-template<int D, int N, class Physics, int BW, class Flux,class Peers=std::nullptr_t>
+template<int D, int N, class Physics, int BW, class Flux>
 timestep_t weno_stage_flux(scheme reconstruction, unitiger_riemann::solver riemann,
         const hydro::state_type& u, Flux& f,
         hydro::x_type& x, double omega, unitiger_riemann::fallback_counts* counts = nullptr,
         stage_capture<D>* capture = nullptr, simd_options simd = {},
         unitiger_riemann::energy_flux energy = unitiger_riemann::energy_flux::gas_plus_potential,
-        bool minmod_two = false,const Peers& peers=nullptr) {
+        bool minmod_two = false) {
     if ((BW<3 && reconstruction==scheme::weno4) || (BW<2 && reconstruction!=scheme::weno1))
         throw std::invalid_argument("Insufficient allocated halo for WENO reconstruction");
     auto legacy = [energy](int, int) {
@@ -714,9 +626,9 @@ timestep_t weno_stage_flux(scheme reconstruction, unitiger_riemann::solver riema
     if (reconstruction == scheme::weno1 || reconstruction == scheme::weno2) {
         const auto midpoint = [&](auto solve) {
             if (reconstruction == scheme::weno1)
-                return detail::midpoint_flux<false,D,N,Physics,BW>(u, f, x, omega, capture, solve,minmod_two,peers);
+                return detail::midpoint_flux<false,D,N,Physics,BW>(u, f, x, omega, capture, solve);
             if constexpr (BW >= 2)
-                return detail::midpoint_flux<true,D,N,Physics,BW>(u, f, x, omega, capture, solve, minmod_two,peers);
+                return detail::midpoint_flux<true,D,N,Physics,BW>(u, f, x, omega, capture, solve, minmod_two);
             else throw std::logic_error("WENO2 needs two ghost layers");
         };
         return riemann == unitiger_riemann::solver::legacy ? midpoint(legacy) : midpoint(hllc);
@@ -725,16 +637,16 @@ timestep_t weno_stage_flux(scheme reconstruction, unitiger_riemann::solver riema
         throw std::logic_error("CWENO needs at least two ghost layers");
     } else {
         if (riemann == unitiger_riemann::solver::legacy)
-            return detail::weno_flux<D,N,Physics,false,BW>(reconstruction, u, f, x, omega, capture, legacy,false,peers);
+            return detail::weno_flux<D,N,Physics,false,BW>(reconstruction, u, f, x, omega, capture, legacy);
         if constexpr (D == 3 && std::is_same_v<Physics, physics<3>>) {
             if (simd.width == 0 || simd.layout == hllc_layout::automatic)
                 simd = resolve_simd(reconstruction, simd.width, simd.layout);
             if (simd.width == 8 || simd.width == 2 || simd.layout == hllc_layout::faces)
-                return detail::paired_weno_flux<N,BW>(reconstruction,u,f,x,omega,counts,capture,simd,energy,shock,peers);
+                return detail::paired_weno_flux<N,BW>(reconstruction,u,f,x,omega,counts,capture,simd,energy,shock);
             auto solve = [&](int cell, int dim) { return detail::four_point_solver(shock(cell, dim), counts, energy); };
-            return detail::weno_flux<D,N,Physics,true,BW>(reconstruction, u, f, x, omega, capture, solve, simd.width != 1,peers);
+            return detail::weno_flux<D,N,Physics,true,BW>(reconstruction, u, f, x, omega, capture, solve, simd.width != 1);
         } else {
-            return detail::weno_flux<D,N,Physics,false,BW>(reconstruction, u, f, x, omega, capture, hllc,false,peers);
+            return detail::weno_flux<D,N,Physics,false,BW>(reconstruction, u, f, x, omega, capture, hllc);
         }
     }
 }

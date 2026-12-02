@@ -128,7 +128,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("hydro_reconstruction", po::value<std::string>(), "Alias for reconstruct")
 	("hydro_riemann", po::value(&hydro_riemann)->default_value("auto"), "WENO Riemann solver: auto (HLLC), hllc, hllc-shock, or legacy")
 	("hydro_simd_width", po::value(&hydro_simd_width)->default_value(0), "3D CWENO donor width: 0 for native, or 1, 2, 4, 8")
-	("hydro_face_exchange", po::value(&hydro_face_exchange)->default_value("halo"), "WENO block faces: halo (reconstruct both sides locally) or traces (exchange reconstructed states)")
+	("hydro_face_exchange", po::value<std::string>()->default_value("halo"), "WENO interblock exchange: halo")
 	("hydro_hllc_layout", po::value(&hydro_hllc_layout)->default_value("auto"), "CWENO HLLC quadrature: auto (native SIMD), face4 (one face), or faces (two adjacent faces)")
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
@@ -242,8 +242,7 @@ bool options::process_options(int argc, char *argv[]) {
 		const bool restore_reconstruction = vm["reconstruct"].defaulted() && !vm.count("hydro_reconstruction");
 		const bool restore_riemann = vm["hydro_riemann"].defaulted() &&
 			(restore_reconstruction || hydro_reconstruction != "legacy");
-		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann, vm["time_integrator"].defaulted(),
-            vm["hydro_face_exchange"].defaulted() && (restore_reconstruction || hydro_reconstruction != "legacy"));
+		load_options_from_silo(opts().restart_filename, nullptr, restore_reconstruction, restore_riemann, vm["time_integrator"].defaulted());
 	}
 	if (problem == AMR_MMS) {
 		if (restart_filename.empty()) {
@@ -263,10 +262,8 @@ bool options::process_options(int argc, char *argv[]) {
 	n_fields = n_species + 10;
 	const auto reconstruction = unitiger_reconstruction::parse_scheme(hydro_reconstruction);
 	unitiger_reconstruction::parse_layout(hydro_hllc_layout);
-    if (hydro_face_exchange != "halo" && hydro_face_exchange != "traces")
-        throw std::invalid_argument("hydro_face_exchange must be halo or traces");
-    if (reconstruction == unitiger_reconstruction::scheme::legacy && hydro_face_exchange == "traces")
-        throw std::invalid_argument("hydro_face_exchange=traces requires a WENO reconstruction");
+	if (vm["hydro_face_exchange"].as<std::string>() != "halo")
+		throw std::invalid_argument("hydro_face_exchange only supports halo");
 	if (hydro_simd_width != 0 && hydro_simd_width != 1 && hydro_simd_width != 2 && hydro_simd_width != 4 && hydro_simd_width != 8)
 		throw std::invalid_argument("hydro_simd_width must be 0 (auto), 1, 2, 4 or 8");
 	if (hydro_riemann != "auto" && hydro_riemann != "hllc" && hydro_riemann != "hllc-shock" && hydro_riemann != "legacy")
@@ -408,7 +405,6 @@ bool options::process_options(int argc, char *argv[]) {
 			? (hydro_reconstruction == "legacy" ? "legacy" : "hllc") : hydro_riemann) << '\n';
 		std::cout << "hydro_simd_width = " << hydro_simd_width << '\n';
 		SHOW(hydro_hllc_layout);
-        SHOW(hydro_face_exchange);
 
 	}
 	while (atomic_number.size() < opts().n_species) {

@@ -81,7 +81,7 @@ struct hydro_traffic {
         bytes.fetch_add(payload, std::memory_order_relaxed);
     }
 };
-hydro_traffic halo_traffic, trace_traffic, tree_traffic, timestep_traffic;
+hydro_traffic halo_traffic, tree_traffic, timestep_traffic;
 
 std::size_t timestep_payload(const timestep_t& dt) {
     return (5 + dt.ul.size() + dt.ur.size()) * sizeof(double) + sizeof(dt.dim);
@@ -102,13 +102,12 @@ void node_server::register_hydro_traffic_counters() {
         add(name+"-bytes", traffic.bytes, "Numeric hydro payload bytes sent to other localities");
     };
     register_pair("/octotiger/hydro-halo", halo_traffic);
-    register_pair("/octotiger/hydro-trace", trace_traffic);
     register_pair("/octotiger/hydro-tree", tree_traffic);
     register_pair("/octotiger/hydro-timestep", timestep_traffic);
     hpx::performance_counters::install_counter_type("/octotiger/hydro-exchange-traffic", [sample](bool reset) {
         return std::vector<std::int64_t>{
             sample(halo_traffic.messages, reset), sample(halo_traffic.bytes, reset),
-            sample(trace_traffic.messages, reset), sample(trace_traffic.bytes, reset),
+            0, 0, // Reserved slots for historical trace counters.
             sample(tree_traffic.messages, reset), sample(tree_traffic.bytes, reset),
             sample(timestep_traffic.messages, reset), sample(timestep_traffic.bytes, reset)};
     }, "Remote message count and numeric payload bytes for halo, trace, tree and timestep traffic, in that order");
@@ -119,19 +118,7 @@ HPX_REGISTER_ACTION(send_hydro_boundary_action_type);
 
 void node_client::send_hydro_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
     if (!is_local()) halo_traffic.record(data.size()*sizeof(real));
-	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
-}
-
-void node_client::send_hydro_trace(std::vector<real>&& data, const geo::direction& dir, std::size_t cycle) const {
-    // Halo fields and reconstructed traces share the direction's receive buffer.
-    // Disjoint keys let a fast neighbor enqueue traces while halos are in flight.
-    const auto key = 2*cycle+1;
-    if (is_local() && opts().optimize_local_communication) {
-        get_ptr().get()->recv_hydro_boundary(std::move(data), dir, key);
-    } else {
-        if (!is_local()) trace_traffic.record(data.size()*sizeof(real));
-        hpx::apply<node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, key);
-    }
+	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
 }
 
 void node_server::recv_hydro_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -147,7 +134,7 @@ HPX_REGISTER_ACTION(send_hydro_amr_boundary_action_type);
 
 void node_client::send_hydro_amr_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
     if (!is_local()) halo_traffic.record(data.size()*sizeof(real));
-    hpx::apply<typename node_server::send_hydro_amr_boundary_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
+    hpx::apply<typename node_server::send_hydro_amr_boundary_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
 }
 
 void node_server::recv_hydro_amr_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -162,7 +149,7 @@ HPX_REGISTER_ACTION(send_flux_check_action_type);
 
 void node_client::send_flux_check(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
     if (!is_local()) tree_traffic.record(data.size()*sizeof(real));
-	hpx::apply<typename node_server::send_flux_check_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
+	hpx::apply<typename node_server::send_flux_check_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
 }
 
 void node_server::recv_flux_check(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -680,24 +667,6 @@ void node_server::refined_step() {
 
 }
 
-timestep_t node_server::compute_stage_fluxes() {
-    if (opts().hydro_face_exchange != "traces") return grid_ptr->compute_fluxes();
-    const unsigned faces = weno_amr::trace_faces(my_location);
-    if (!faces) return grid_ptr->compute_fluxes();
-
-    auto peer = grid_ptr->get_weno_face_packets(faces);
-    for (const auto face : geo::face::full_set()) {
-        if (!(faces & (1u << face))) continue;
-        const auto dir = face.to_direction();
-        neighbors[dir].send_hydro_trace(std::move(peer[face]), dir.flip(), hcycle);
-    }
-    for (const auto face : geo::face::full_set()) {
-        if (!(faces & (1u << face))) continue;
-        peer[face] = sibling_hydro_channels[face.to_direction()].get_future(2*hcycle+1).get().data;
-    }
-    return grid_ptr->compute_weno_trace_fluxes(peer);
-}
-
 future<void> node_server::nonrefined_step() {
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::nonrefined_step");
@@ -728,7 +697,7 @@ future<void> node_server::nonrefined_step() {
                     const real offset = legacy_times || rk == 0 ? 0.0 :
                         unitiger_time::coefficients(method,rk).time_fraction*dt_.dt;
                     const real rotation_rate = grid::get_omega() == 0.0 ? 1.0 : grid::get_omega();
-					timestep_t a = compute_stage_fluxes();
+					timestep_t a = grid_ptr->compute_fluxes();
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
 					grid_ptr->compute_sources(current_time + offset, rotational_time + rotation_rate*offset);

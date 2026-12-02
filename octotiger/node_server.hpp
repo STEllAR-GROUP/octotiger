@@ -141,7 +141,6 @@ private:
 	void collect_hydro_boundaries(bool energy_only=false, real stage_offset=0.0);
 	static void static_initialize();
     static void register_hydro_traffic_counters();
-    timestep_t compute_stage_fluxes();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
 

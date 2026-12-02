@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare halo and reconstructed-face exchange on two same-host Open MPI ranks."""
+"""Reproduce the historical halo/traces comparison with solver revision 2148f941b."""
 # Distributed under the Boost Software License, Version 1.0.
 import argparse
 import csv

@@ -68,8 +68,8 @@ std::uint64_t node_server::cumulative_amrs_count(bool reset) {
 }
 
 void node_server::register_counters() {
-	weno_amr::register_counters();
     register_hydro_traffic_counters();
+    weno_amr::register_counters();
 	hpx::performance_counters::install_counter_type("/octotiger/subgrids", &cumulative_nodes_count, "total number of subgrids processed");
 	hpx::performance_counters::install_counter_type("/octotiger/subgrid_leaves", &cumulative_leafs_count, "total number of subgrid leaves processed");
 	hpx::performance_counters::install_counter_type("/octotiger/amr_bounds", &cumulative_amrs_count, "total number of amr bounds processed");
@@ -204,8 +204,6 @@ void node_server::exchange_interlevel_hydro_data() {
 void node_server::collect_hydro_boundaries(bool energy_only, real stage_offset) {
   hpx::annotated_function([&]() {
   const bool weno = opts().hydro_reconstruction != "legacy" && !energy_only;
-  const bool trace_exchange = weno && opts().hydro_face_exchange == "traces";
-  grid_ptr->trace_face_mask_ = trace_exchange ? weno_amr::trace_faces(my_location) : 0;
   if (!weno) grid_ptr->clear_amr();
   const bool use_local_optimization = opts().optimize_local_communication;
   const bool use_local_amr_optimization = opts().optimize_local_communication && !weno;
@@ -325,8 +323,7 @@ void node_server::collect_hydro_boundaries(bool energy_only, real stage_offset) 
         }
       }
     } else if (!neighbors[dir].empty()) {
-        const auto receiver_faces = trace_exchange ? weno_amr::trace_faces(my_location.get_neighbor(dir)) : 0;
-        auto bdata = grid_ptr->get_hydro_boundary(dir, energy_only, receiver_faces);
+        auto bdata = grid_ptr->get_hydro_boundary(dir, energy_only);
         neighbors[dir].send_hydro_boundary(std::move(bdata), dir.flip(), hcycle);
     }
 	}
@@ -345,7 +342,7 @@ void node_server::collect_hydro_boundaries(bool energy_only, real stage_offset) 
     bool is_local = !neighbors[dir].empty() && neighbors[dir].is_local() || neighbors[dir].empty() && parent.is_local();
     if (!is_local || (neighbors[dir].empty() && !use_local_amr_optimization) ||
         (!neighbors[dir].empty() && !use_local_optimization)) {
-      results[index++] = sibling_hydro_channels[dir].get_future(2*hcycle).then( // 3s?
+      results[index++] = sibling_hydro_channels[dir].get_future(hcycle).then( // 3s?
       hpx::annotated_function([this, energy_only, dir](future<sibling_hydro_type> &&f) -> void {
         auto &&tmp = GET(f);
         if (!neighbors[dir].empty()) {

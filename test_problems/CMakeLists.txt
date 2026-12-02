@@ -38,10 +38,6 @@ target_link_libraries(production_weno_contact_test PRIVATE Silo::silo hydrolib o
 add_test(NAME tests.production.amr.smooth_contact COMMAND production_weno_contact_test)
 set_tests_properties(tests.production.amr.smooth_contact PROPERTIES PROCESSORS 1 TIMEOUT 120)
 
-add_executable(weno_trace_exchange_test weno_trace_exchange.cpp)
-target_link_libraries(weno_trace_exchange_test PRIVATE Silo::silo hydrolib octolib)
-add_test(NAME tests.production.weno.trace_exchange COMMAND weno_trace_exchange_test)
-
 add_executable(unitiger_weno_test unitiger_weno.cpp)
 target_link_libraries(unitiger_weno_test PRIVATE Silo::silo hydrolib octolib)
 add_test(NAME tests.unitiger.weno3 COMMAND unitiger_weno_test)

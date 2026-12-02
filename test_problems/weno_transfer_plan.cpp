@@ -56,50 +56,7 @@ counts seven_peers(scheme mode, int peer_mask) {
 }
 }
 
-// Enumerate cells read by owned reconstructions and the exterior donors for
-// faces without a peer trace. Check mixed physical/coarse/same-level corners.
-void trace_halo_coverage() {
-    constexpr int n=8;
-    for (auto method : {scheme::weno2,scheme::weno3,scheme::weno4}) for (bool shock : {false,true}) {
-        const int bw=method==scheme::weno4 ? 3 : 2, pitch=n+2*bw;
-        const unitiger_reconstruction::halo_catalog catalog(method,n,bw,shock,true);
-        const auto offsets=stencil(method);
-        for (unsigned faces=0;faces<64;++faces) {
-            std::vector<bool> required(pitch*pitch*pitch), actual(required.size());
-            auto mark=[&](int i,int j,int k) {
-                if (i<0 || i>=n || j<0 || j>=n || k<0 || k>=n)
-                    required[((i+bw)*pitch+j+bw)*pitch+k+bw]=true;
-            };
-            for (int i=-1;i<=n;++i) for (int j=-1;j<=n;++j) for (int k=-1;k<=n;++k) {
-                const point cell{i,j,k};
-                int axis=-1, outside=0;
-                for (int d=0;d<3;++d) if (cell[d]<0 || cell[d]>=n) {axis=d; ++outside;}
-                if (outside>1) continue;
-                if (outside && shock) {
-                    mark(i,j,k);
-                    for (int d=0;d<3;++d) if (d!=axis) for (int sign : {-1,1}) {
-                        auto q=cell; q[d]+=sign; mark(q[0],q[1],q[2]);
-                    }
-                }
-                if (outside && (faces & (1u<<(2*axis+(cell[axis]==n))))) continue;
-                for (auto delta : offsets) {
-                    if (outside && method==scheme::weno2 && !delta[axis] && delta!=point{})
-                        continue;
-                    mark(i+delta[0],j+delta[1],k+delta[2]);
-                }
-            }
-            for (int i=-1;i<=1;++i) for (int j=-1;j<=1;++j) for (int k=-1;k<=1;++k) {
-                const auto& packet=catalog.packet(point{i,j,k},faces);
-                for (const auto span : packet.spans)
-                    std::fill_n(actual.begin()+span.first,span.count,true);
-            }
-            if (actual!=required) throw std::runtime_error("Incorrect ghost footprint for mixed WENO trace exchange");
-        }
-    }
-}
-
 int main() {
-    trace_halo_coverage();
     using unitiger_reconstruction::wall_energy;
     using unitiger_reconstruction::wall_momentum;
     for (const bool reflect : {false,true}) for (const bool inflow : {false,true}) {

@@ -163,7 +163,6 @@ private:
 					arc & hpx::serialization::make_array(field.data()+hydro_index(i,j,bw),INX);
 	}
 	const hydro_block_layout* shape_;
-    unsigned char trace_face_mask_ = 0;
 	static std::vector<int> field_bw;
 	static std::vector<int> energy_bw;
 	static std::unordered_map<std::string, int> str_to_index_hydro;
@@ -340,7 +339,7 @@ public:
 	static bool has_same_level_hydro_boundary(const geo::direction&, bool energy_only);
 	void copy_hydro_boundary(const grid& neighbor, const geo::direction&, bool energy_only);
 	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
-	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only, unsigned receiver_traces = 0);
+	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only);
 	scf_data_t scf_params();
 	real scf_update(real, real, real, real, real, real, real, struct_eos, struct_eos);
 	std::pair<std::vector<real>, std::vector<real> > field_range() const;
@@ -412,8 +411,6 @@ public:
 	void store();
 	void restore();
 	timestep_t compute_fluxes();
-    std::array<std::vector<real>,6> get_weno_face_packets(unsigned mask) const;
-    timestep_t compute_weno_trace_fluxes(const std::array<std::vector<real>,6>& peer);
 	real compute_positivity_speed_limit() const;
 	void compute_sources(real t, real);
     real source_fe_limit() const;
