@@ -1,0 +1,56 @@
+Unitiger manufactured-solution convergence study
+Started 2026-12-01 19:21:25 CST
+Git revision e7b8df86501df3d98adc5200cbcd53b2837b445c
+Serial CPU hydro, one thread
+CPU Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz, allowed logical CPUs 0
+Reconstruction: weno3 (15-cell CWENO3, four Gauss points per face)
+Time integrator: rk3 (Shu-Osher TVD RK3)
+3D CWENO/HLLC SIMD width: 8
+HLLC SIMD layout: faces
+Full-step CFL = 0.16666666666666666 (RK3 baseline 1/6, SSP coefficient 1).
+Riemann solver: hllc (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.
+Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.
+Relative errors divide by the corresponding exact norm on the same grid.
+Orders p = log2(coarse error / fine error).
+fftw-3.3.10-sse2-avx
+Filtered 4D Fourier MMS (seed 519, period 1). Cold electron pressure/energy from the Chandrasekhar EOS at the manufactured density, with thermal energy q^7 and tau=q^5. State and Euler fluxes are sampled on 18^4 Fourier nodes and cell-averaged spectrally.
+Periodic unit cube, uniform finite-volume cells.
+Each grid clips its final step to t=1.
+Momentum vector uses Euclidean length per cell.
+Evolution measures wall time for advancing all stages including the manufactured forcing.
+Total includes setup and final error measurement. One cell-step uses 3 RK stages.
+
+Grid 8^3, 88 steps, final time 1
+Evolution 12.341 s (reconstruction + flux 10.979 s), total 16.474 s, 3651 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           1.21174e-03  1.47742e-03  3.54960e-03  1.19969e-03  1.46230e-03  3.34763e-03            -            -            -            -            -            -
+momentum x        1.11169e-03  1.41315e-03  3.48248e-03  5.84795e-03  7.35129e-03  1.37336e-02            -            -            -            -            -            -
+momentum y        1.63069e-03  1.97966e-03  4.72539e-03  1.01276e-02  1.21518e-02  2.13717e-02            -            -            -            -            -            -
+momentum z        1.54615e-03  1.93005e-03  4.64691e-03  1.88348e-02  2.23582e-02  3.21575e-02            -            -            -            -            -            -
+momentum vector   2.88267e-03  3.10502e-03  5.97013e-03  1.08707e-02  1.16575e-02  1.91994e-02            -            -            -            -            -            -
+total gas energy  6.38324e-03  7.78969e-03  1.95526e-02  2.02342e-03  2.46811e-03  5.80639e-03            -            -            -            -            -            -
+
+Grid 16^3, 176 steps, final time 1
+Evolution 131.291 s (reconstruction + flux 124.878 s), total 135.210 s, 5491 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           1.81708e-04  2.21990e-04  5.91302e-04  1.79901e-04  2.19715e-04  5.56307e-04        2.737        2.735        2.586        2.737        2.735        2.589
+momentum x        1.76397e-04  2.22413e-04  5.93803e-04  9.27928e-04  1.15647e-03  2.30792e-03        2.656        2.668        2.552        2.656        2.668        2.573
+momentum y        2.48680e-04  3.03765e-04  7.75322e-04  1.54446e-03  1.86370e-03  3.46243e-03        2.713        2.704        2.608        2.713        2.705        2.626
+momentum z        2.35314e-04  2.94001e-04  7.44023e-04  2.86655e-03  3.39901e-03  5.09674e-03        2.716        2.715        2.643        2.716        2.718        2.658
+momentum vector   4.42434e-04  4.77680e-04  9.47245e-04  1.66767e-03  1.79226e-03  3.02449e-03        2.704        2.700        2.656        2.705        2.701        2.666
+total gas energy  9.46219e-04  1.15470e-03  3.01854e-03  2.99941e-04  3.65851e-04  8.93664e-04        2.754        2.754        2.695        2.754        2.754        2.700
+
+Grid 32^3, 351 steps, final time 1
+Evolution 574.679 s (reconstruction + flux 551.694 s), total 578.235 s, 20014 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           2.35435e-05  2.87889e-05  7.87412e-05  2.33094e-05  2.84939e-05  7.40535e-05        2.948        2.947        2.909        2.948        2.947        2.909
+momentum x        2.25960e-05  2.84053e-05  7.78774e-05  1.18865e-04  1.47679e-04  3.02083e-04        2.965        2.969        2.931        2.965        2.969        2.934
+momentum y        3.24867e-05  3.96366e-05  1.01380e-04  2.01763e-04  2.43153e-04  4.50879e-04        2.936        2.938        2.935        2.936        2.938        2.941
+momentum z        3.08457e-05  3.85195e-05  9.87843e-05  3.75757e-04  4.45105e-04  6.73736e-04        2.931        2.932        2.913        2.931        2.933        2.919
+momentum vector   5.75048e-05  6.21424e-05  1.26339e-04  2.16727e-04  2.33121e-04  4.02891e-04        2.944        2.942        2.906        2.944        2.943        2.908
+total gas energy  1.22051e-04  1.49028e-04  3.93433e-04  3.86888e-05  4.72173e-05  1.16373e-04        2.955        2.954        2.940        2.955        2.954        2.941
+
+Study complete.
