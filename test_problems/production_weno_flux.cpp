@@ -477,6 +477,31 @@ void check_transverse_shock() {
         near(restricted[rho_i],restricted[spc_i]+restricted[spc_i+1]+restricted[spc_i+2],"species mass flux");
     }
 }
+
+void check_ipr_floor_source_step() {
+    auto& o = opts();
+    o.problem = STAR;
+    o.eos = IPR;
+    o.gravity = false;
+    o.driving_rate = o.entropy_driving_rate = 0.;
+    o.ipr_eint_floor = 1.;
+    o.dt_max = 0.25;
+    grid::set_omega(1.,false);
+    auto block = grid::make(dx,origin);
+    for (int f=0; f<o.n_fields; ++f) {
+        auto& v=block->get_field(f);
+        std::fill(v.begin(),v.end(),(f==rho_i || f==sx_i) ? 1. : 0.);
+    }
+    // Unit rotation with unit x momentum gives d(s_y)/dt=-1 and
+    // e_internal(h)=e_internal(0)-h²/2 for the forward-Euler source step.
+    auto& energy=block->get_field(egas_i);
+    for (double total : {1.5,std::nextafter(1.5,2.)}) {
+        std::fill(energy.begin(),energy.end(),total);
+        block->compute_sources(0.,0.);
+        near(block->source_fe_limit(),std::sqrt(2.*o.dt_max*(total-0.5)),
+            "IPR source timestep at the atmosphere floor");
+    }
+}
 } // namespace
 
 void check_weno_halo(const std::string& name);
@@ -495,6 +520,7 @@ int hpx_main(hpx::program_options::variables_map& args) {
         check_physical_intersections(scheme);
         check_time_dependent_inflow();
         if (scheme=="weno1" && !shock) check_legacy_unexchanged_ring();
+        if (scheme=="weno3" && !shock) check_ipr_floor_source_step();
     }
     return hpx::finalize();
 }
