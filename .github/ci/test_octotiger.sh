@@ -63,4 +63,26 @@ configure "$repo_root" "$work_dir/build" -DOCTOTIGER_WITH_TESTS=ON \
     -DOCTOTIGER_WITH_CXX20=ON -DCMAKE_POLICY_DEFAULT_CMP0119=NEW \
     -DCMAKE_CXX_FLAGS=-march=native -DPython3_EXECUTABLE=/usr/bin/python3
 /usr/bin/cmake --build "$work_dir/build"
-/usr/bin/ctest --test-dir "$work_dir/build" --parallel 1 --output-on-failure --no-tests=error
+report="$work_dir/ctest.xml"
+ctest_status=0
+/usr/bin/ctest --test-dir "$work_dir/build" --parallel 1 --output-on-failure --no-tests=error \
+    --output-junit "$report" || ctest_status=$?
+
+if [[ -n ${GITHUB_STEP_SUMMARY:-} && -f $report ]]; then
+    python3 - "$report" >> "$GITHUB_STEP_SUMMARY" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+with open(sys.argv[1], "rb") as report:
+    _, suite = next(ET.iterparse(report, events=("start",)))
+total = int(suite.attrib["tests"])
+failed = int(suite.attrib["failures"])
+skipped = int(suite.attrib["skipped"])
+disabled = int(suite.attrib["disabled"])
+passed = total - failed - skipped - disabled
+
+print(f"### CPU regression tests\n\n**{passed} passed / {total} total**")
+print(f"\n{failed} failed, {skipped} skipped, {disabled} disabled.")
+PYTHON
+fi
+exit "$ctest_status"
