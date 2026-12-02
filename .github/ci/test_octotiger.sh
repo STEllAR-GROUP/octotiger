@@ -69,20 +69,56 @@ ctest_status=0
     --output-junit "$report" || ctest_status=$?
 
 if [[ -n ${GITHUB_STEP_SUMMARY:-} && -f $report ]]; then
-    python3 - "$report" >> "$GITHUB_STEP_SUMMARY" <<'PYTHON'
+    report_status=0
+    python3 - "$report" >> "$GITHUB_STEP_SUMMARY" <<'PYTHON' || report_status=$?
+import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 
 with open(sys.argv[1], "rb") as report:
-    _, suite = next(ET.iterparse(report, events=("start",)))
-total = int(suite.attrib["tests"])
-failed = int(suite.attrib["failures"])
-skipped = int(suite.attrib["skipped"])
-disabled = int(suite.attrib["disabled"])
-passed = total - failed - skipped - disabled
+    elements = ET.iterparse(report, events=("start", "end"))
+    _, suite = next(elements)
+    total = int(suite.attrib["tests"])
+    failed = int(suite.attrib["failures"])
+    skipped = int(suite.attrib["skipped"])
+    disabled = int(suite.attrib["disabled"])
+    passed = total - failed - skipped - disabled
 
-print(f"### CPU regression tests\n\n**{passed} passed / {total} total**")
-print(f"\n{failed} failed, {skipped} skipped, {disabled} disabled.")
+    print(f"### CPU regression tests\n\n**{passed} passed / {total} total**")
+    print(f"\n{failed} failed, {skipped} skipped, {disabled} disabled.")
+
+    if os.environ.get("RUNNER_TEMP") and os.environ.get("GITHUB_OUTPUT"):
+        cases = {}
+        for event, case in elements:
+            if event != "end" or case.tag != "testcase":
+                continue
+            status = case.get("status")
+            skipped_case = case.find("skipped")
+            # CTest also emits <skipped> for missing executables and failed prerequisites.
+            if case.find("failure") is not None or case.find("error") is not None:
+                result = "failure"
+            elif status == "run":
+                result = "success"
+            elif status == "disabled" or (
+                status == "notrun" and skipped_case is not None
+                and skipped_case.get("message", "").startswith("SKIP_")
+            ):
+                result = "skipped"
+            else:
+                result = "failure"
+            cases[case.attrib["name"]] = result
+            suite.clear()
+
+        if len(cases) != total:
+            sys.exit("CTest report must contain a distinct name for every case")
+        with open(os.path.join(os.environ["RUNNER_TEMP"], "ctest-cases.json"), "w") as output:
+            json.dump(cases, output, separators=(",", ":"))
+        with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+            print("cases_ready=true", file=outputs)
 PYTHON
+    if (( ctest_status == 0 )); then
+        ctest_status=$report_status
+    fi
 fi
 exit "$ctest_status"
