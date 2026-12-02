@@ -1,0 +1,19 @@
+{
+  "revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+  "host": "mrcharlie",
+  "cpu": 18,
+  "cpu_model": "Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz",
+  "timestamp": "2026-12-01T20:34:14.661994-06:00",
+  "logical_siblings": "18,42",
+  "exclusive_lock": "/tmp/mrcharlie-benchmark.lock",
+  "driver_sha256": "c691a9e748070244fbe342cda8f0ea6d4f0d65893c726c7355fbc0b8267819c0",
+  "unitiger_sha256": "2be262d8f9d6d3845561db9c1bdb994841d6bbcd6a97a139e90c583ae9526774",
+  "solver_object_sha256": "7150194fcc02fac4a3f44429196ba3e6442f48ae106e7a9d158b0fd1d0bc435e",
+  "trials": 3,
+  "raw": "unitiger-eos-block8-2026-12-01_203414.csv",
+  "driver_source_sha256": "b6ac125da74c314e3cf3676b83f70ccf19036fe9b33ca981f07489806731b8de",
+  "compile_helper_sha256": "64eb55392c57ad07fc4a81a7685523b9a12d2f24aaaa1acc02810affc68fb274",
+  "benchmark_runner_sha256": "528a05e2c73a900d8a747e777595846f71a3bf2c7b3ccaeeccae8523dcd2d1d5",
+  "build_command": "python3 build.py /home/dmarce1/tmp/unitiger-eos-519/b8d157e28",
+  "run_command": "python3 bench.py /home/dmarce1/tmp/unitiger-eos-519/b8d157e28 18"
+}
