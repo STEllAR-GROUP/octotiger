@@ -58,6 +58,10 @@ struct physics {
 
 	static void set_fgamma(safe_real fg);
 
+    // Stock production PPM preserves the arithmetic used for its reference files.
+    inline static bool legacy_eos_arithmetic = false;
+    static void to_prim_legacy(const std::vector<safe_real>& u, safe_real& p, safe_real& v,
+        safe_real& sound, int dim);
 	static void to_prim(const std::vector<safe_real> &u, safe_real &p, safe_real &v, safe_real& c, int dim);
 	// static void to_prim_experimental(const double rho, const double sx, const double tau, const double egas, safe_real &p, safe_real &v, safe_real& c, int dim);
 	static void to_prim_experimental(const std::vector<double> &u, double &p, double &v, double &cs, const int dim) noexcept;

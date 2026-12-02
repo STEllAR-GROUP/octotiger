@@ -2087,6 +2087,8 @@ void grid::configure_hydro_physics() {
 	static hpx::once_flag flag;
 	hpx::call_once(flag, []() {
 		physics<NDIM>::set_fgamma(fgamma);
+        physics<NDIM>::legacy_eos_arithmetic =
+            opts().hydro_reconstruction == "legacy" && opts().eos != IDEAL;
 		if (opts().eos == WD) {
 //			printf("%e %e\n", physcon().A, physcon().B);
 			physics<NDIM>::set_degenerate_eos(physcon().A, physcon().B);
