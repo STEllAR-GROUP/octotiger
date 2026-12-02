@@ -1,0 +1,30 @@
+Unitiger EOS convergence at t = 1
+
+Git e7b8df86501df3d98adc5200cbcd53b2837b445c
+Campaign started 2026-12-01 19:21:24 America/Chicago on MrCharlie.
+Each run used HLLC. WENO3 used three-stage SSPRK3 at CFL 1/6.
+WENO4 used ten-stage SSPRK4 at full-step CFL 1. All 84 grids reached t = 1.
+
+Observed orders use log2(error on the coarser grid / error on the finer grid).
+The table uses absolute L1, L2 and maximum errors on the finest refinement pair.
+Momentum is the vector norm for 3D MMS and the axial component for planar problems.
+The individual reports give every measured absolute and relative norm and rate.
+The four suites ran concurrently, one thread each. Their timings describe these accuracy runs.
+
+Problem                EOS    Method      Mesh pair   Density L1/L2/Linf      Momentum L1/L2/Linf     Gas energy L1/L2/Linf
+Space-time MMS         WD     W3/RK3      16->32^3    2.948/2.947/2.909      2.944/2.942/2.906       2.955/2.954/2.940
+Space-time MMS         WD     W4/RK4      16->32^3    4.193/4.186/4.180      4.192/4.217/4.436       4.201/4.205/4.182
+Space-time MMS         IPR    W3/RK3      16->32^3    2.955/2.953/2.886      2.961/2.961/2.943       2.971/2.958/2.883
+Space-time MMS         IPR    W4/RK4      16->32^3    4.136/4.124/4.007      4.204/4.224/4.187       4.103/4.090/4.049
+Shock tube             WD     W3/RK3      256->512    0.954/0.525/-0.241     1.002/0.588/-0.241      1.082/0.879/0.375
+Shock tube             WD     W4/RK4      256->512    0.958/0.531/-0.278     1.014/0.598/-0.131      1.082/0.876/0.392
+Shock tube             IPR    W3/RK3      256->512    0.710/0.182/-0.321     0.680/0.152/-0.322      0.856/0.415/-0.412
+Shock tube             IPR    W4/RK4      256->512    0.705/0.141/-0.407     0.653/0.103/-0.407      0.836/0.371/-0.329
+Moving density jump    WD     W3/RK3      256->512    0.489/0.141/-0.272     0.490/0.141/-0.272      0.569/0.150/-0.394
+Moving density jump    WD     W4/RK4      256->512    0.446/0.121/-0.238     0.448/0.121/-0.238      0.535/0.128/-0.417
+Moving density jump    IPR    W3/RK3      256->512    0.491/0.127/-0.343     0.491/0.128/-0.343      0.483/0.156/0.128
+Moving density jump    IPR    W4/RK4      256->512    0.437/0.091/-0.290     0.437/0.091/-0.290      0.485/0.139/0.096
+Sinusoidal contact     WD     W3/RK3      256->512    3.000/3.003/3.010      3.000/3.003/3.010       3.000/3.003/3.009
+Sinusoidal contact     WD     W4/RK4      256->512    4.013/4.012/4.010      4.013/4.012/4.009       4.013/4.013/4.008
+Sinusoidal contact     IPR    W3/RK3      256->512    3.000/3.001/3.004      3.000/3.001/3.004       2.999/2.999/3.001
+Sinusoidal contact     IPR    W4/RK4      256->512    4.014/4.010/4.002      4.013/4.010/4.002       4.019/4.011/3.989

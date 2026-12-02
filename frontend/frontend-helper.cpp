@@ -223,7 +223,10 @@ void start_octotiger(int argc, char* argv[]) {
                 root->enforce_bc();
                 auto e = root->amr_error();
                 std::cerr << "Finished AMR test" << std::endl;
-                printf("AMR Error: %e %e %e\n", e.first, e.second, e.first / e.second);
+                if (e.second > 0.0)
+                    printf("AMR Error: %e %e %e\n", e.first, e.second, e.first / e.second);
+                else
+                    printf("AMR test found no coarse/fine ghost cells on this mesh.\n");
                 output_all(root.get(), "X", 0, true);
             }
             std::cerr << "Start timings report..." << std::endl;
@@ -263,7 +266,8 @@ void start_octotiger(int argc, char* argv[]) {
 }
 
 void register_hpx_functions(void) {
-    hpx::register_startup_function(&node_server::register_counters);
+    // Counter discovery at startup can already query another locality.
+    hpx::register_pre_startup_function(&node_server::register_counters);
     hpx::register_startup_function(&octotiger::hydro::register_performance_counters);
     hpx::register_startup_function(&octotiger::fmm::register_performance_counters);
     hpx::register_pre_shutdown_function([]() { options::all_localities.clear(); });

@@ -315,11 +315,11 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 	real rho_floor = opts().scf_rho_floor;
 	real rho_int = 10.0 * rho_floor;
 	rho_int = SQRT(rho_int * rho_floor);
-	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer D = -H_BW;
-				const integer iiih = hindex(i, j, k);
+	for (integer i = ghost_width(); i != hydro_pitch() - ghost_width(); ++i) {
+		for (integer j = ghost_width(); j != hydro_pitch() - ghost_width(); ++j) {
+			for (integer k = ghost_width(); k != hydro_pitch() - ghost_width(); ++k) {
+				const integer D = -ghost_width();
+				const integer iiih = hydro_index(i, j, k);
 				const integer iiig = gindex(i + D, j + D, k + D);
 				const real x = X[XDIM][iiih];
 				const real y = X[YDIM][iiih];
@@ -446,9 +446,6 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 		}
 	}
 	init_z_field();
-	if (opts().radiation) {
-		rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
-	}
 	return 0.0;
 }
 

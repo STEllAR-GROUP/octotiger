@@ -1,0 +1,2314 @@
+{
+  "time": "2026-12-01T20:34:45.168785-06:00",
+  "revision": "2148f941bbd5a7bd1c018326e83f5ec6700462b6",
+  "host": "mrcharlie",
+  "cpus": [
+    18,
+    19
+  ],
+  "preflight": false,
+  "end_time": 1,
+  "norm_agreement": {
+    "3": [
+      {
+        "max_absolute_norm_change": 0.0,
+        "max_fractional_norm_change": 0.0
+      },
+      {
+        "max_absolute_norm_change": 2.3852447794681098e-18,
+        "max_fractional_norm_change": 1.9187226207137204e-15
+      },
+      {
+        "max_absolute_norm_change": 2.0599841277224584e-18,
+        "max_fractional_norm_change": 3.568024113095407e-15
+      },
+      {
+        "max_absolute_norm_change": 1.1926223897340549e-18,
+        "max_fractional_norm_change": 1.846290181272953e-15
+      },
+      {
+        "max_absolute_norm_change": 1.1926223897340549e-18,
+        "max_fractional_norm_change": 1.846290181272953e-15
+      },
+      {
+        "max_absolute_norm_change": 1.734723475976807e-18,
+        "max_fractional_norm_change": 2.0141347432068574e-15
+      }
+    ],
+    "4": [
+      {
+        "max_absolute_norm_change": 0.0,
+        "max_fractional_norm_change": 0.0
+      },
+      {
+        "max_absolute_norm_change": 7.860465750519907e-19,
+        "max_fractional_norm_change": 3.478041554772069e-15
+      },
+      {
+        "max_absolute_norm_change": 5.421010862427522e-19,
+        "max_fractional_norm_change": 2.9620013514963415e-15
+      },
+      {
+        "max_absolute_norm_change": 2.168404344971009e-19,
+        "max_fractional_norm_change": 9.594597392474698e-16
+      },
+      {
+        "max_absolute_norm_change": 2.168404344971009e-19,
+        "max_fractional_norm_change": 9.594597392474698e-16
+      },
+      {
+        "max_absolute_norm_change": 2.168404344971009e-19,
+        "max_fractional_norm_change": 9.594597392474698e-16
+      }
+    ]
+  },
+  "mpi": "mpirun (Open MPI) 4.1.6",
+  "trials": [
+    {
+      "order": 3,
+      "exchange": "halo",
+      "repeat": 1,
+      "process_seconds": 39.7002746257931,
+      "solver_seconds": 37.6297,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          441849600
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 15852,
+          "bytes": 230162968
+        },
+        {
+          "rank": 1,
+          "messages": 16574,
+          "bytes": 256024407
+        }
+      ],
+      "hydro_messages": 95580,
+      "hydro_bytes": 467602656,
+      "mpi_sends": 32426,
+      "mpi_bytes": 486187375
+    },
+    {
+      "order": 3,
+      "exchange": "traces",
+      "repeat": 1,
+      "process_seconds": 41.06558011006564,
+      "solver_seconds": 38.9913,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          238023360
+        ],
+        "trace": [
+          11880,
+          364953600
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          1620,
+          10108800
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 17252,
+          "bytes": 317193087
+        },
+        {
+          "rank": 1,
+          "messages": 19280,
+          "bytes": 343117840
+        }
+      ],
+      "hydro_messages": 109080,
+      "hydro_bytes": 638838816,
+      "mpi_sends": 36532,
+      "mpi_bytes": 660310927
+    },
+    {
+      "order": 4,
+      "exchange": "halo",
+      "repeat": 1,
+      "process_seconds": 30.3286806428805,
+      "solver_seconds": 28.2454,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          267997440
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 6908,
+          "bytes": 137965398
+        },
+        {
+          "rank": 1,
+          "messages": 7041,
+          "bytes": 149702190
+        }
+      ],
+      "hydro_messages": 42872,
+      "hydro_bytes": 279554016,
+      "mpi_sends": 13949,
+      "mpi_bytes": 287667588
+    },
+    {
+      "order": 4,
+      "exchange": "traces",
+      "repeat": 1,
+      "process_seconds": 29.84521020948887,
+      "solver_seconds": 27.7339,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          177003840
+        ],
+        "trace": [
+          6600,
+          202752000
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          734,
+          2113920
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 11961,
+          "bytes": 195786742
+        },
+        {
+          "rank": 1,
+          "messages": 13353,
+          "bytes": 207625988
+        }
+      ],
+      "hydro_messages": 50206,
+      "hydro_bytes": 393426336,
+      "mpi_sends": 25314,
+      "mpi_bytes": 403412730
+    },
+    {
+      "order": 4,
+      "exchange": "traces",
+      "repeat": 2,
+      "process_seconds": 29.288915148936212,
+      "solver_seconds": 27.2119,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          177003840
+        ],
+        "trace": [
+          6600,
+          202752000
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          734,
+          2113920
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 11910,
+          "bytes": 195780988
+        },
+        {
+          "rank": 1,
+          "messages": 13366,
+          "bytes": 207626757
+        }
+      ],
+      "hydro_messages": 50206,
+      "hydro_bytes": 393426336,
+      "mpi_sends": 25276,
+      "mpi_bytes": 403407745
+    },
+    {
+      "order": 4,
+      "exchange": "halo",
+      "repeat": 2,
+      "process_seconds": 30.362476631999016,
+      "solver_seconds": 28.2775,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          267997440
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 6932,
+          "bytes": 137966604
+        },
+        {
+          "rank": 1,
+          "messages": 7060,
+          "bytes": 149703313
+        }
+      ],
+      "hydro_messages": 42872,
+      "hydro_bytes": 279554016,
+      "mpi_sends": 13992,
+      "mpi_bytes": 287669917
+    },
+    {
+      "order": 3,
+      "exchange": "traces",
+      "repeat": 2,
+      "process_seconds": 41.12512931320816,
+      "solver_seconds": 39.0315,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          238023360
+        ],
+        "trace": [
+          11880,
+          364953600
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          1620,
+          10108800
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 17257,
+          "bytes": 317193320
+        },
+        {
+          "rank": 1,
+          "messages": 19271,
+          "bytes": 343117437
+        }
+      ],
+      "hydro_messages": 109080,
+      "hydro_bytes": 638838816,
+      "mpi_sends": 36528,
+      "mpi_bytes": 660310757
+    },
+    {
+      "order": 3,
+      "exchange": "halo",
+      "repeat": 2,
+      "process_seconds": 39.47470880765468,
+      "solver_seconds": 37.412,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          441849600
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 15826,
+          "bytes": 230160805
+        },
+        {
+          "rank": 1,
+          "messages": 16513,
+          "bytes": 256018141
+        }
+      ],
+      "hydro_messages": 95580,
+      "hydro_bytes": 467602656,
+      "mpi_sends": 32339,
+      "mpi_bytes": 486178946
+    },
+    {
+      "order": 3,
+      "exchange": "halo",
+      "repeat": 3,
+      "process_seconds": 38.940542217344046,
+      "solver_seconds": 36.8808,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          441849600
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 220924800,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 15799,
+          "bytes": 230157770
+        },
+        {
+          "rank": 1,
+          "messages": 16593,
+          "bytes": 256025336
+        }
+      ],
+      "hydro_messages": 95580,
+      "hydro_bytes": 467602656,
+      "mpi_sends": 32392,
+      "mpi_bytes": 486183106
+    },
+    {
+      "order": 3,
+      "exchange": "traces",
+      "repeat": 3,
+      "process_seconds": 40.866225680336356,
+      "solver_seconds": 38.7655,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno3",
+        "--time_integrator=rk3",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 198,
+      "stages": 594,
+      "leaf_stages": 21384,
+      "application_classes": {
+        "halo": [
+          90752,
+          238023360
+        ],
+        "trace": [
+          11880,
+          364953600
+        ],
+        "tree": [
+          3244,
+          25303200
+        ],
+        "timestep": [
+          1584,
+          449856
+        ],
+        "coarse_fine": [
+          1620,
+          10108800
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 45376,
+          "hydro-halo-bytes": 119011680,
+          "hydro-trace-messages": 5940,
+          "hydro-trace-bytes": 182476800,
+          "hydro-tree-messages": 3244,
+          "hydro-tree-bytes": 25303200,
+          "hydro-timestep-messages": 792,
+          "hydro-timestep-bytes": 224928,
+          "weno-amr-parcels": 810,
+          "weno-amr-coarse-bytes": 5054400,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 17278,
+          "bytes": 317194083
+        },
+        {
+          "rank": 1,
+          "messages": 19207,
+          "bytes": 343115938
+        }
+      ],
+      "hydro_messages": 109080,
+      "hydro_bytes": 638838816,
+      "mpi_sends": 36485,
+      "mpi_bytes": 660310021
+    },
+    {
+      "order": 4,
+      "exchange": "halo",
+      "repeat": 3,
+      "process_seconds": 29.76739632152021,
+      "solver_seconds": 27.6713,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=halo",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          267997440
+        ],
+        "trace": [
+          0,
+          0
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          0,
+          0
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 133998720,
+          "hydro-trace-messages": 0,
+          "hydro-trace-bytes": 0,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 0,
+          "weno-amr-coarse-bytes": 0,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 6932,
+          "bytes": 137966433
+        },
+        {
+          "rank": 1,
+          "messages": 7086,
+          "bytes": 149705559
+        }
+      ],
+      "hydro_messages": 42872,
+      "hydro_bytes": 279554016,
+      "mpi_sends": 14018,
+      "mpi_bytes": 287671992
+    },
+    {
+      "order": 4,
+      "exchange": "traces",
+      "repeat": 3,
+      "process_seconds": 29.81483648251742,
+      "solver_seconds": 27.7157,
+      "cpus": [
+        18,
+        19
+      ],
+      "command": [
+        "mpirun",
+        "--bind-to",
+        "none",
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "self,vader",
+        "-n",
+        "2",
+        "/usr/bin/python3",
+        "-B",
+        "/home/dmarce1/tmp/unitiger-face-exchange-src/tools/amr_mms_face_exchange.py",
+        "--rank-exec",
+        "18",
+        "19",
+        "/home/dmarce1/tmp/face-exchange-campaign/face-exchange-2026-12-01_203445/mpi-sends.so",
+        "/home/dmarce1/tmp/unitiger-face-exchange-build/octotiger",
+        "--problem=amr_mms",
+        "--eos=ideal",
+        "--xscale=0.5",
+        "--gravity=off",
+        "--odt=2",
+        "--disable_diagnostics=on",
+        "--disable_analytic=off",
+        "--disable_output=on",
+        "--stop_time=1.0",
+        "--cfl=0.16666666666666666",
+        "--min_level=1",
+        "--max_level=2",
+        "--reconstruct=weno4",
+        "--time_integrator=rk4",
+        "--hydro_riemann=hllc",
+        "--hydro_face_exchange=traces",
+        "--hpx:threads=1",
+        "--hpx:use-process-mask",
+        "--hpx:ini=hpx.parcel.mpi.enable=1",
+        "--hpx:print-counter-destination=hpx-counters.txt",
+        "--hpx:print-counter=/octotiger{locality#*/total}/hydro-exchange-traffic",
+        "--hpx:print-counter=/octotiger{locality#*/total}/weno-amr-traffic"
+      ],
+      "steps": 33,
+      "stages": 330,
+      "leaf_stages": 11880,
+      "application_classes": {
+        "halo": [
+          41136,
+          177003840
+        ],
+        "trace": [
+          6600,
+          202752000
+        ],
+        "tree": [
+          1472,
+          11481600
+        ],
+        "timestep": [
+          264,
+          74976
+        ],
+        "coarse_fine": [
+          734,
+          2113920
+        ],
+        "final_energy": [
+          0,
+          0
+        ]
+      },
+      "hpx_counters_by_locality": [
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 0,
+          "hydro-tree-bytes": 0,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        },
+        {
+          "hydro-halo-messages": 20568,
+          "hydro-halo-bytes": 88501920,
+          "hydro-trace-messages": 3300,
+          "hydro-trace-bytes": 101376000,
+          "hydro-tree-messages": 1472,
+          "hydro-tree-bytes": 11481600,
+          "hydro-timestep-messages": 132,
+          "hydro-timestep-bytes": 37488,
+          "weno-amr-parcels": 367,
+          "weno-amr-coarse-bytes": 1056960,
+          "weno-amr-child-bytes": 0,
+          "weno-energy-parcels": 0,
+          "weno-energy-bytes": 0
+        }
+      ],
+      "mpi_by_rank": [
+        {
+          "rank": 0,
+          "messages": 12030,
+          "bytes": 195794158
+        },
+        {
+          "rank": 1,
+          "messages": 13296,
+          "bytes": 207619962
+        }
+      ],
+      "hydro_messages": 50206,
+      "hydro_bytes": 393426336,
+      "mpi_sends": 25326,
+      "mpi_bytes": 403414120
+    }
+  ],
+  "reference_norms": {
+    "3": {
+      "revision": "2148f941bbd5a7bd1c018326e83f5ec6700462b6",
+      "eos": "IDEAL",
+      "problem": "amr_mms",
+      "reconstruct": "weno3",
+      "riemann": "hllc",
+      "time_integrator": "rk3",
+      "time": 1,
+      "target_time": 1,
+      "steps": 198,
+      "cfl": 0.16666666666666666,
+      "block_size": 8,
+      "min_leaf_level": 1,
+      "max_leaf_level": 2,
+      "coarse_interface_faces": 4,
+      "fine_interface_faces": 16,
+      "min_density": 0.942277591248955,
+      "min_internal_energy": 0.8541542419006494,
+      "leaf_counts": {
+        "1": 4,
+        "2": 32
+      },
+      "norm_order": [
+        "L1",
+        "L2",
+        "Linf"
+      ],
+      "normalization": "volume mean absolute error, volume RMS error, maximum absolute error. Each relative norm divides by the exact field norm on the same region",
+      "interface_strip_definition": "one fine-cell width on each side of the refinement face. Coarse-cell average errors carry half-cell volume",
+      "regions": {
+        "global": {
+          "cells": 18432,
+          "volume": 1,
+          "density": {
+            "absolute": [
+              0.00015378448046013534,
+              0.00020496206175289492,
+              0.0009196278800320812
+            ],
+            "relative": [
+              0.00015225506103601198,
+              0.0002028616294212322,
+              0.0008650020217924684
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              0.00020289081845016702,
+              0.00023420800478353435,
+              0.0006550914592165063
+            ],
+            "relative": [
+              0.0007647071903751167,
+              0.0008786738400401789,
+              0.002089070469315137
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              0.00010635319390841189,
+              0.0001327507166011637,
+              0.0006107823498503473
+            ],
+            "relative": [
+              0.000559464601764334,
+              0.0006902121919840522,
+              0.00237391334294807
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              0.00010400799784681224,
+              0.0001382382145536282,
+              0.0005465414540844205
+            ],
+            "relative": [
+              0.0006459560917513957,
+              0.0008480723828619492,
+              0.002430686740700727
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              0.00010204913731592881,
+              0.00013461364263545758,
+              0.00041649548942773035
+            ],
+            "relative": [
+              0.001243142053842493,
+              0.0015559001882350417,
+              0.002853096426154978
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              0.0001513721604958588,
+              0.0001997261995846025,
+              0.0007437589298864289
+            ],
+            "relative": [
+              0.00014598425904932593,
+              0.00019219156676888609,
+              0.000615445795429657
+            ]
+          }
+        },
+        "interface_fine": {
+          "cells": 1024,
+          "volume": 0.03125,
+          "density": {
+            "absolute": [
+              0.0002806685279044406,
+              0.00032263536588925346,
+              0.0008624341089996657
+            ],
+            "relative": [
+              0.00027595094559820305,
+              0.0003171359206782568,
+              0.0008112055584063766
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              0.00030406103773376837,
+              0.00032356707113816196,
+              0.0006550914592165063
+            ],
+            "relative": [
+              0.0012347602906086115,
+              0.0013076888629957055,
+              0.002316212128251168
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              0.00014024420381782528,
+              0.0001739496721044097,
+              0.0006107823498503473
+            ],
+            "relative": [
+              0.0008480513701224337,
+              0.0010381644125265182,
+              0.0028397779074346464
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              0.00018959771160558517,
+              0.00021873606214482062,
+              0.0004932081743281302
+            ],
+            "relative": [
+              0.0011440814566712279,
+              0.0013075653518819525,
+              0.0023724055409890545
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              0.00014392671403368033,
+              0.00016306960543606468,
+              0.0003251147211138575
+            ],
+            "relative": [
+              0.0021400647478490888,
+              0.0022690676839629857,
+              0.0027632870212892027
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              0.00012831961810782458,
+              0.00016312172144155855,
+              0.0004837064735869756
+            ],
+            "relative": [
+              0.00012543351538144118,
+              0.00015914589506300892,
+              0.00041425714294831525
+            ]
+          }
+        },
+        "interface_coarse": {
+          "cells": 256,
+          "volume": 0.0625,
+          "density": {
+            "absolute": [
+              0.0003471464738913992,
+              0.00038766841114642054,
+              0.0009196278800320812
+            ],
+            "relative": [
+              0.0003401699610350031,
+              0.0003798009279204325,
+              0.0008652019642536252
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              0.00035516141229671684,
+              0.0003697338721960448,
+              0.000579537666754997
+            ],
+            "relative": [
+              0.0014427937277358333,
+              0.001495074338093336,
+              0.002055728776848731
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              0.00012646149771717734,
+              0.000150760187263275,
+              0.00036828916064843287
+            ],
+            "relative": [
+              0.0007488067577100938,
+              0.0008818605104694391,
+              0.0017054048602827313
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              0.00021037759029198677,
+              0.00024507031258881563,
+              0.0005465414540844205
+            ],
+            "relative": [
+              0.001300713425562538,
+              0.0015017964643002709,
+              0.002715634984871707
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              0.00020683240160993075,
+              0.00023219613276935437,
+              0.00041649548942773035
+            ],
+            "relative": [
+              0.003025791335115036,
+              0.0031887379155838315,
+              0.003526931357272652
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              0.00020926654170539977,
+              0.00025948602524549245,
+              0.000597361968226906
+            ],
+            "relative": [
+              0.00020620754424043703,
+              0.0002551727385890863,
+              0.0005145509307760645
+            ]
+          }
+        },
+        "interface_strip": {
+          "cells": 1280,
+          "volume": 0.0625,
+          "density": {
+            "absolute": [
+              0.0003139075008979199,
+              0.00035663733422293484,
+              0.0009196278800320812
+            ],
+            "relative": [
+              0.0003081142396983967,
+              0.000349977520999768,
+              0.0008650020217924684
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              0.0003296112250152426,
+              0.0003474181815723017,
+              0.0006550914592165063
+            ],
+            "relative": [
+              0.001338758256893254,
+              0.001404459884857009,
+              0.002316212128251168
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              0.0001333528507675013,
+              0.00016276842827908826,
+              0.0006107823498503473
+            ],
+            "relative": [
+              0.0007979077277775049,
+              0.0009616215412307784,
+              0.0028282971624137105
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              0.00019998765094878597,
+              0.00023227669167934462,
+              0.0005465414540844205
+            ],
+            "relative": [
+              0.0012214455037998341,
+              0.0014056282282427475,
+              0.002628946642695863
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              0.00017537955782180554,
+              0.0002006324254577478,
+              0.00041649548942773035
+            ],
+            "relative": [
+              0.0025865302121764653,
+              0.002773329610088767,
+              0.003526931357272652
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              0.00016879307990661218,
+              0.00021672758627336964,
+              0.000597361968226906
+            ],
+            "relative": [
+              0.00016565852408707173,
+              0.00021228014158369626,
+              0.000511594274165041
+            ]
+          }
+        }
+      }
+    },
+    "4": {
+      "revision": "2148f941bbd5a7bd1c018326e83f5ec6700462b6",
+      "eos": "IDEAL",
+      "problem": "amr_mms",
+      "reconstruct": "weno4",
+      "riemann": "hllc",
+      "time_integrator": "rk4",
+      "time": 1,
+      "target_time": 1,
+      "steps": 33,
+      "cfl": 0.16666666666666666,
+      "block_size": 8,
+      "min_leaf_level": 1,
+      "max_leaf_level": 2,
+      "coarse_interface_faces": 4,
+      "fine_interface_faces": 16,
+      "min_density": 0.942284412648275,
+      "min_internal_energy": 0.8541584312285404,
+      "leaf_counts": {
+        "1": 4,
+        "2": 32
+      },
+      "norm_order": [
+        "L1",
+        "L2",
+        "Linf"
+      ],
+      "normalization": "volume mean absolute error, volume RMS error, maximum absolute error. Each relative norm divides by the exact field norm on the same region",
+      "interface_strip_definition": "one fine-cell width on each side of the refinement face. Coarse-cell average errors carry half-cell volume",
+      "regions": {
+        "global": {
+          "cells": 18432,
+          "volume": 1,
+          "density": {
+            "absolute": [
+              2.304934716490787e-05,
+              2.8724872215984775e-05,
+              0.0001150755952417093
+            ],
+            "relative": [
+              2.282011649636512e-05,
+              2.843050237110064e-05,
+              0.00010824010961866208
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              3.6872683347097585e-05,
+              4.1940373091365916e-05,
+              0.00010882607993195173
+            ],
+            "relative": [
+              0.0001389752690601715,
+              0.0001573469220702703,
+              0.000347043678678204
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              1.9135315986389366e-05,
+              2.3685261860625236e-05,
+              9.650023603935409e-05
+            ],
+            "relative": [
+              0.00010066018277908308,
+              0.00012314703020138056,
+              0.0003750651897318094
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              1.7929764961589587e-05,
+              2.4109807525439985e-05,
+              8.806191270266384e-05
+            ],
+            "relative": [
+              0.00011135529132738235,
+              0.00014791034436075328,
+              0.00039164627306394027
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              1.855248514847135e-05,
+              2.4833856863621094e-05,
+              9.362641598168603e-05
+            ],
+            "relative": [
+              0.0002260026404726211,
+              0.00028703630488142307,
+              0.0006413639513793556
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              2.782035160928146e-05,
+              3.5301385378172956e-05,
+              0.0001261328142052598
+            ],
+            "relative": [
+              2.683012122485882e-05,
+              3.396964734248293e-05,
+              0.00010437240757592106
+            ]
+          }
+        },
+        "interface_fine": {
+          "cells": 1024,
+          "volume": 0.03125,
+          "density": {
+            "absolute": [
+              2.0352497735180285e-05,
+              2.6263943150043994e-05,
+              8.329546120977582e-05
+            ],
+            "relative": [
+              2.0010405289261603e-05,
+              2.5816264030985563e-05,
+              7.834771424076304e-05
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              5.1598855987421315e-05,
+              5.509840203916229e-05,
+              0.00010617023121945685
+            ],
+            "relative": [
+              0.00020953759445459033,
+              0.00022267892237002893,
+              0.0003753869383427012
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              2.521252160559913e-05,
+              3.013630576362397e-05,
+              8.12920617674906e-05
+            ],
+            "relative": [
+              0.00015245915987832206,
+              0.0001798591500076709,
+              0.00037796017044974405
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              3.58399403068079e-05,
+              4.185730083836932e-05,
+              8.806191270266384e-05
+            ],
+            "relative": [
+              0.00021626743680599764,
+              0.00025021551436413253,
+              0.00042359105246074264
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              1.5060500198291994e-05,
+              1.9380488866815967e-05,
+              6.0977070458267946e-05
+            ],
+            "relative": [
+              0.00022393650668489973,
+              0.0002696740503510829,
+              0.0005182698181623101
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              2.1627781136332458e-05,
+              2.804935657089967e-05,
+              7.439463424951942e-05
+            ],
+            "relative": [
+              2.1141339553793282e-05,
+              2.7365699172176833e-05,
+              6.371324412169419e-05
+            ]
+          }
+        },
+        "interface_coarse": {
+          "cells": 256,
+          "volume": 0.0625,
+          "density": {
+            "absolute": [
+              2.594319627910067e-05,
+              3.176022837192399e-05,
+              7.258209603477894e-05
+            ],
+            "relative": [
+              2.5421822576673913e-05,
+              3.1115674787507016e-05,
+              6.828650307638051e-05
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              5.736093075011575e-05,
+              6.149565234675453e-05,
+              0.00010478301431992439
+            ],
+            "relative": [
+              0.00023302078502327643,
+              0.0002486668889216406,
+              0.0003716850003357679
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              1.9392458967510448e-05,
+              2.377493358853012e-05,
+              5.5192353454885934e-05
+            ],
+            "relative": [
+              0.00011482707848331222,
+              0.00013906970700523611,
+              0.0002555744721530278
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              3.971291173202328e-05,
+              4.5984083070370026e-05,
+              8.460160696699415e-05
+            ],
+            "relative": [
+              0.00024553526535944087,
+              0.00028179150970864393,
+              0.00042036533905888835
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              2.737951442622514e-05,
+              3.319535953399491e-05,
+              8.043233805294508e-05
+            ],
+            "relative": [
+              0.0004005402290245006,
+              0.0004558702175829572,
+              0.0006811102218837115
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              3.242715940706591e-05,
+              4.1569356107290094e-05,
+              0.00012335109091754504
+            ],
+            "relative": [
+              3.19531486186533e-05,
+              4.087837265705096e-05,
+              0.00010625118775515471
+            ]
+          }
+        },
+        "interface_strip": {
+          "cells": 1280,
+          "volume": 0.0625,
+          "density": {
+            "absolute": [
+              2.314784700714048e-05,
+              2.9141952714475986e-05,
+              8.329546120977582e-05
+            ],
+            "relative": [
+              2.2720646244064178e-05,
+              2.8597758533405064e-05,
+              7.834771424076304e-05
+            ]
+          },
+          "momentum": {
+            "absolute": [
+              5.4479893368768534e-05,
+              5.8384711889423836e-05,
+              0.00010617023121945685
+            ],
+            "relative": [
+              0.00022127707294777377,
+              0.0002360238757986963,
+              0.0003753869383427012
+            ]
+          },
+          "momentum_x": {
+            "absolute": [
+              2.2302490286554788e-05,
+              2.7142626919825327e-05,
+              8.12920617674906e-05
+            ],
+            "relative": [
+              0.00013344543626855564,
+              0.00016035624972025222,
+              0.00037643214097474794
+            ]
+          },
+          "momentum_y": {
+            "absolute": [
+              3.777642601941559e-05,
+              4.396913422673026e-05,
+              8.806191270266384e-05
+            ],
+            "relative": [
+              0.00023072347463523398,
+              0.00026608031909549707,
+              0.00042359105246074264
+            ]
+          },
+          "momentum_z": {
+            "absolute": [
+              2.1220007312258567e-05,
+              2.7180280014267372e-05,
+              8.043233805294508e-05
+            ],
+            "relative": [
+              0.00031295659937476535,
+              0.0003757113298216408,
+              0.0006811102218837115
+            ]
+          },
+          "gas_energy": {
+            "absolute": [
+              2.7027470271699184e-05,
+              3.545967971665966e-05,
+              0.00012335109091754504
+            ],
+            "relative": [
+              2.652555920831623e-05,
+              3.473201524641333e-05,
+              0.00010564065873282535
+            ]
+          }
+        }
+      }
+    }
+  }
+}

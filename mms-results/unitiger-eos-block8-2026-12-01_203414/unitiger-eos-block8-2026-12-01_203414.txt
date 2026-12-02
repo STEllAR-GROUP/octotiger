@@ -1,0 +1,25 @@
+Single 8³ periodic Unitiger MMS block, final time 1
+Git revision e7b8df86501df3d98adc5200cbcd53b2837b445c
+Started 2026-12-01T20:34:14.661994-06:00
+Host mrcharlie, Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz, one worker on logical CPU 18, SMT sibling list 18,42.
+CWENO resolves native SIMD width 8, face layout faces.
+Three interleaved trials per configuration, one process at a time under the exclusive MrCharlie benchmark lock.
+Hydro measures reconstruction and flux calls. Evolution also includes the manufactured forcing, ghost fills and RK updates.
+Seconds are medians for the complete run to t=1. RK3 full-step CFL 1/6 and RK4 full-step CFL 1.
+
+EOS  Reconstruction  RK   Riemann   Steps   Hydro (s)  Evolution (s)    HLL  Exact  Hydro vs PPM  Evol vs PPM
+wd   legacy          rk3  legacy       88    2.581469       2.658017    n/a    n/a        1.000x       1.000x
+wd   weno3           rk3  hllc         88    0.693239       0.769213      0      0        3.724x       3.455x
+wd   weno4           rk4  hllc         15    0.473390       0.512063      0      0        5.453x       5.191x
+ipr  legacy          rk3  legacy       47    1.403391       1.435711    n/a    n/a        1.000x       1.000x
+ipr  weno3           rk3  hllc         47    0.199139       0.231026      0      0        7.047x       6.214x
+ipr  weno4           rk4  hllc          8    0.160976       0.177134      0      0        8.718x       8.105x
+
+Ratios above 1 indicate shorter elapsed times than legacy PPM/RK3 with its legacy flux.
+Raw trial values in unitiger-eos-block8-2026-12-01_203414.csv.
+The run_grid(8, 1.0, ...) driver links the final CMake-built MMS solver object and resolves the build's native SIMD defaults.
+Reproduction sources next to this report: block8.cpp, build.py and bench.py.
+From their directory on this host, run
+python3 build.py /home/dmarce1/tmp/unitiger-eos-519/b8d157e28
+python3 bench.py /home/dmarce1/tmp/unitiger-eos-519/b8d157e28 18
+Use the path to an equivalent CMake build of the recorded revision on other machines.

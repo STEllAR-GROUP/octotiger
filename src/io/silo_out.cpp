@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 
 #include "octotiger/io/silo.hpp"
+#include "octotiger/physcon.hpp"
 #include "octotiger/node_registry.hpp"
 
 static const auto &localities = options::all_localities;
@@ -360,8 +361,23 @@ void output_stage4(std::string fname, int cycle) {
 		fr(db, "code_to_cm", opts().code_to_cm);
 		fi(db, "n_species", integer(opts().n_species));
 		fi(db, "eos", integer(opts().eos));
+        if (opts().eos == WD) {
+            const real ab[] = {physcon().A, physcon().B};
+            const int count = 2;
+            if (DBWrite(db, "wd_eos_ab", ab, &count, 1, db_type<real>::d) != 0)
+                throw std::runtime_error("Could not save the cold WD EOS coefficients");
+        }
 		fi(db, "gravity", integer(opts().gravity));
 		fi(db, "hydro", integer(opts().hydro));
+		const auto write_method = [db](const char* key, const std::string& method) {
+			const int size = static_cast<int>(method.size()) + 1;
+			if (DBWrite(db, key, method.c_str(), &size, 1, DB_CHAR) != 0)
+				throw std::runtime_error(std::string("Could not write checkpoint option: ") + key);
+		};
+		write_method("hydro_reconstruction", opts().hydro_reconstruction);
+		write_method("hydro_riemann", opts().hydro_riemann);
+        write_method("hydro_face_exchange", opts().hydro_face_exchange);
+		fi(db, "time_integrator", integer(opts().time_integrator));
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));

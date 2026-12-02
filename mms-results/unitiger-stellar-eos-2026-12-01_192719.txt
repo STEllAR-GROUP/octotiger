@@ -1,0 +1,132 @@
+Octo-Tiger gravitating STAR verification
+
+Generated 2026-12-01T19:27:19-06:00
+Cold WD WENO source e7b8df86501df3d98adc5200cbcd53b2837b445c
+IPR WENO source 123d38a8e05d54a066dfe0964c6eef738fa3fc9a
+Legacy source 5aeb977cbc4c15a14894cd793a77b2f38cf90db7
+Legacy comparison build 547dfdd3ab3986f5c495f5426e8a95e359a33bdf
+Reference data edc3af84ed275b8b3341a77805f374c9fd61d785
+
+The release CPU build uses HPX 2, one locality and 8 x 8 x 8 cells per leaf.
+The simulations use self-gravity, theta=0.35 and the stock AMR refinement.
+Cold WD uses test_problems/wd_equilibrium/equilibrium.ini and IPR uses
+test_problems/star/star.ini. The runs keep the CPU LEGACY host kernels
+and turn off all device kernels. WENO selects HLLC and a forward Euler CFL of 1/6,
+with RK3 SSP coefficient 1 and RK4 SSP coefficient 6. The legacy regression
+uses the stock CFL and RK3. All times below are in code units.
+
+Cold one-solar-mass white dwarf
+848 leaves, 434176 cells, 50 finest cells across the diameter.
+The three-step and matched-time runs use the full selected CFL, clipping
+the final step at the target time for the matched-time comparison.
+
+Method          dt1          dt2          dt3        t at step 3
+Legacy        0.01792516   0.01789013   0.01786868   0.05368397
+WENO3 / RK3   0.007453931   0.007454379   0.007454796   0.02236311
+WENO4 / RK4   0.04472271   0.04473496   0.04474132   0.134199
+
+Method           t_final      steps    rho L1/M  |dM|/M      v_rms/v_dyn  checks
+Legacy            0.05368397    3    0.000701173  1.9618e-12  1.1347e-03    10/10
+WENO3 / RK3       0.02236311    3    0.000126327  4.3012e-12  2.6868e-04    10/10
+WENO4 / RK4       0.134199    3    0.000742428  4.8909e-10  1.2308e-03    10/10
+WENO3 / RK3 matched 0.05368397    8    0.000314821  6.9808e-11  4.7428e-04    10/10
+WENO4 / RK4 matched 0.05368397    2    0.000284171  3.0047e-11  5.0327e-04    10/10
+
+The WENO3 matched-time run continues from its full third-step checkpoint.
+The WENO4 matched-time run starts from t=0 and clips its second step.
+The stock WD validator integrates |rho_final-rho_initial| over leaf-cell
+volumes and divides by initial mass. Its density limit is 0.01, mass limit
+1e-7, center-of-mass limit 1e-6 R and RMS velocity limit 0.02 sqrt(GM/R).
+It also checks the prescribed mass, initial momenta, grid resolution, time
+advance and positive dual-energy pressure over the leaves.
+
+Cold equilibrium limiter check
+At t=0, sum |rho_at_face_node - rho_mean| over all 24 face Gauss nodes
+and over cells, weighted by cell volume. Inside each leaf, sample only
+cells whose entire stencil lies inside that leaf. WENO3 uses a one-cell
+margin and WENO4 a two-cell margin, so their sample sizes differ.
+Interior cells have density above 0.01 in code units. Envelope cells
+have density between 1.01e-10 and 0.01. The atmosphere is excluded.
+
+Region       cells    scheme   raw excursions   before limiter fix   after fix
+Interior     22616    WENO3     0.69568035        6.39e-12           0.69568035
+Interior      6680    WENO4     0.20652629        1.44e-12           0.20652629
+Envelope      5336    WENO3     0.011196331       9.60e-16           0.011131726
+Envelope      1856    WENO4     0.0038335192      2.75e-16           0.0038335192
+Before the fix, every sampled interior or envelope cell used theta<1e-4.
+Afterward every interior cell retained the full density polynomial.
+At matched t=0.05368396776270162, the pre-fix WENO3 and WENO4 density
+drifts at 5aeb977cb were 0.0139560 and 0.0140570, compared with 0.000701173 for legacy.
+
+The final cold surface check took one WENO3 forward Euler step to
+t=0.007453930853468946. Across the entire star max |E| moved from 3.15371
+to 3.15225 and max cell speed was 0.076354 in code units. A replay over
+4396032 in-block face quadrature nodes found max speed 0.069363 and max
+|phi| 2.70444. The specific velocity and potential reconstruction controls
+preserve finite surface fluxes at the stellar atmosphere density floor.
+
+Gas plus radiation IPR star
+176 leaves, 90112 cells. The extrema use all leaf cells. Temperatures
+are independently checked using the CGS gas energy
+rho k_B T / [(gamma-1) mu m_H] and radiation energy 4 sigma T^4/c, with
+mu=2.13/2.38. The reference internal energy is max(E-kinetic, IPR floor).
+Each initial and final density, momentum, energy and temperature is finite.
+
+Method         dt1       dt2       dt3       t_final   minimum T/K   max |dU|/U
+WENO3 / RK3   0.2813975  0.2821764  0.2829228  0.84649664    14856.043    1.014e-14
+WENO4 / RK4   1.685986  1.71131  1.730489  5.1277847    14763.405    1.008e-14
+Initial minimum temperature 14377.8 K, max |dU|/U 4.925e-15.
+
+Fixed-level WENO3 Silo restarts
+Four fixed steps on 8 level-one leaves (4096 cells), with a checkpoint
+after step two. Each final field was compared with its uninterrupted run.
+L1 is sum |restart-full| / sum |full|. Linf divides max |restart-full|
+by max |full|. The two trajectories have identical final physical times.
+
+EOS    checkpoint   t_final   field   relative L1    relative Linf
+WD     0.0002     0.0004    rho     1.920e-17      2.004e-16
+WD     0.0002     0.0004    sx      1.988e-16      4.244e-16
+WD     0.0002     0.0004    sy      1.430e-16      2.829e-16
+WD     0.0002     0.0004    sz      1.904e-16      3.537e-16
+WD     0.0002     0.0004    egas    2.022e-16      5.292e-16
+WD     0.0002     0.0004    tau     2.865e-10      2.515e-09
+IPR    0.02       0.04      rho     2.546e-21      2.080e-20
+IPR    0.02       0.04      sx      1.036e-17      1.591e-16
+IPR    0.02       0.04      sy      1.021e-17      1.591e-16
+IPR    0.02       0.04      sz      1.596e-20      1.554e-19
+IPR    0.02       0.04      egas    1.977e-21      5.816e-21
+IPR    0.02       0.04      tau     1.638e-17      5.114e-17
+
+The restarted IPR temperature reproduces the EOS energy to 6.64e-15 relative.
+The WD tracer has the largest restart discrepancy. Its normalized Linf is
+2.52e-9. WD density, momenta and gas energy agree to 5.30e-16 or better.
+
+Legacy regression references
+The regression ran 3 WD steps and 11 IPR steps with the stock CPU settings.
+The Silo browser comparison uses -x 1.0, -R 1e-12 for WD and -R 1e-11
+for IPR, with the same field exclusions as the CTest configuration.
+IPR vs stock   PASS all monitored fields
+IPR vs baseline   PASS all monitored fields
+WD vs stock   Differences   egas 39008, lx 83014, ly 83032, lz 82919, pot 15310, rho_1 3377, sx 25431, sy 25446, sz 25553, tau 58547
+WD vs baseline   PASS all monitored fields
+IPR scalar log checks   7/7.
+For WD, the old local executable also differs from the frozen external WD
+reference at these tolerances. The two comparisons above report these
+separately. Before the EOS port, the external-reference relative L1 norms
+weighted by leaf-cell volume were 2.66e-17 in density, 1.62e-16 in energy,
+and up to 3.21e-14 in momentum. The cold tracer differs by 2.80e-12 in
+relative L1 and 6.37e-10 in relative Linf in that earlier build.
+
+Reproduction
+Run octotiger --config_file=<stock config> --reconstruct=<method> with
+--hydro_host_kernel_type=LEGACY --amr_boundary_kernel_type=AMR_LEGACY
+--monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY
+and all three *_device_kernel_type options OFF. For WENO set
+--time_integrator=rk3 or rk4 and --cfl=0.16666666666666667.
+Set --stop_step=2 for three steps, or pass --stop_time=0.05368396776270162
+with --stop_step=16 for the equal-time WD comparisons. For the IPR legacy
+regression use --stop_step=10. Run test_problems/wd_equilibrium/validate.py
+with --initial X.0.silo --final final.silo --output metrics.json.
+For restarts set --min_level=1 --max_level=1 --unigrid=on, --hard_dt
+to 0.0001 for WD or 0.01 for IPR. Set --stop_time to the values above
+and restart with --restart_filename=<checkpoint master Silo>.

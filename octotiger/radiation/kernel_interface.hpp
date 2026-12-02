@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "octotiger/unitiger/field_storage.hpp"
+
 #include "octotiger/defs.hpp"
 #include "octotiger/radiation/cpu_kernel.hpp"
 #include "octotiger/radiation/cuda_kernel.hpp"
@@ -20,7 +22,8 @@ namespace octotiger { namespace radiation {
     namespace dumper {
         constexpr char const* basepath = OCTOTIGER_DUMP_DIR "/octotiger-radiation-";
 
-        void save_v(std::ostream& os, std::vector<double> const& v)
+        template<class Field>
+        void save_v(std::ostream& os, Field const& v)
         {
             std::size_t size = v.size();
             os.write(reinterpret_cast<char*>(&size), sizeof(std::size_t));
@@ -30,7 +33,7 @@ namespace octotiger { namespace radiation {
         }
 
         void save_a(
-            std::ostream& os, std::array<std::vector<double>, NRF> const& a)
+            std::ostream& os, ::hydro::state_type const& a)
         {
             std::size_t size = a.size();
             os.write(reinterpret_cast<char*>(&size), sizeof(std::size_t));
@@ -67,13 +70,13 @@ namespace octotiger { namespace radiation {
             std::int64_t const& fy_i,
             std::int64_t const& fz_i,
             std::int64_t const& d,
-            std::vector<double> const& sx,
-            std::vector<double> const& sy,
-            std::vector<double> const& sz,
-            std::vector<double> const& egas,
-            std::vector<double> const& tau,
-            std::array<std::vector<double>, NRF> const& U,
-            std::vector<double> const& rho,
+            ::hydro::field_type const& sx,
+            ::hydro::field_type const& sy,
+            ::hydro::field_type const& sz,
+            ::hydro::field_type const& egas,
+            ::hydro::field_type const& tau,
+            ::hydro::state_type const& U,
+            ::hydro::field_type const& rho,
             std::vector<double> const& X_spc,
             std::vector<double> const& Z_spc,
             std::vector<double> const& mmw)
@@ -116,12 +119,12 @@ namespace octotiger { namespace radiation {
         }
 
         void save_case_outs(std::size_t const index,
-            std::vector<double> const& sx,
-            std::vector<double> const& sy,
-            std::vector<double> const& sz,
-            std::vector<double> const& egas,
-            std::vector<double> const& tau,
-            std::array<std::vector<double>, NRF> const& U)
+            ::hydro::field_type const& sx,
+            ::hydro::field_type const& sy,
+            ::hydro::field_type const& sz,
+            ::hydro::field_type const& egas,
+            ::hydro::field_type const& tau,
+            ::hydro::state_type const& U)
         {
             std::string const outs_fn = std::string{basepath} +
                 std::to_string(index) + std::string{".outs"};
@@ -145,14 +148,14 @@ namespace octotiger { namespace radiation {
 
     template <integer er_i, integer fx_i, integer fy_i, integer fz_i>
     void radiation_kernel(integer const d,
-        std::vector<real> const& rho,
-        std::vector<real>& sx,
-        std::vector<real>& sy,
-        std::vector<real>& sz,
-        std::vector<real>& egas,
-        std::vector<real>& tau,
+        ::hydro::field_type const& rho,
+        ::hydro::field_type& sx,
+        ::hydro::field_type& sy,
+        ::hydro::field_type& sz,
+        ::hydro::field_type& egas,
+        ::hydro::field_type& tau,
         real const fgamma,
-        std::vector<std::vector<real>>& U,
+        ::hydro::state_type& U,
         std::vector<real> const& mmw,
         std::vector<real> const& X_spc,
         std::vector<real> const& Z_spc,

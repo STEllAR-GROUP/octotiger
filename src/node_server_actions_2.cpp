@@ -19,6 +19,7 @@
 #include "octotiger/node_client.hpp"
 #include "octotiger/node_registry.hpp"
 #include "octotiger/node_server.hpp"
+#include "octotiger/test_problems/amr/mms_norms.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/profiler.hpp"
 #include "octotiger/taylor.hpp"
@@ -152,7 +153,9 @@ future<analytic_t> node_client::compare_analytic() const {
 
 analytic_t node_server::compare_analytic() {
 	analytic_t a(opts().n_fields);
-	if (!is_refined) {
+	if (opts().problem==AMR_MMS && my_location.level()==0) {
+        a=amr_mms::compare_hierarchy(current_time,step_num);
+    } else if (!is_refined) {
 		a = grid_ptr->compute_analytic(current_time);
 	} else {
 		std::array<future<analytic_t>, NCHILD> futs;

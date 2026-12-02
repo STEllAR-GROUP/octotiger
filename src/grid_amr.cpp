@@ -207,9 +207,10 @@ void grid::complete_hydro_amr_boundary(bool energy_only) {
 }
 
 std::pair<real, real> grid::amr_error() const {
+	if (is_coarse.empty()) return {0.0,0.0};
 
 	const auto is_physical = [this](int i, int j, int k) {
-		const integer iii = hindex(i, j, k);
+		const integer iii = hydro_index(i, j, k);
 		const auto x = X[XDIM][iii];
 		const auto y = X[YDIM][iii];
 		const auto z = X[ZDIM][iii];
@@ -227,17 +228,17 @@ std::pair<real, real> grid::amr_error() const {
 
 	real sum = 0.0, V = 0.0;
 	const real dV = dx * dx * dx;
-	for (int i = 0; i < H_NX; i++) {
-		for (int j = 0; j < H_NX; j++) {
-			for (int k = 0; k < H_NX; k++) {
-				const int iii = hindex(i, j, k);
+	for (int i = 0; i < hydro_pitch(); i++) {
+		for (int j = 0; j < hydro_pitch(); j++) {
+			for (int k = 0; k < hydro_pitch(); k++) {
+				const int iii = hydro_index(i, j, k);
 				const auto x = X[XDIM][iii];
 				const auto y = X[YDIM][iii];
 				const auto z = X[ZDIM][iii];
 				if (!is_physical(i, j, k)) {
-					const int i0 = (i + H_BW) / 2;
-					const int j0 = (j + H_BW) / 2;
-					const int k0 = (k + H_BW) / 2;
+					const int i0 = (i + ghost_width()) / 2;
+					const int j0 = (j + ghost_width()) / 2;
+					const int k0 = (k + ghost_width()) / 2;
 					const int iii0 = hSindex(i0, j0, k0);
 					if (is_coarse[iii0]) {
 						const double v0 = amr_test_analytic(x, y, z);

@@ -20,6 +20,10 @@
 #include <hpx/collectives/broadcast.hpp>
 #include <hpx/io_service/io_service_pool.hpp>
 
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <optional>
 #include <future>
 #include <mutex>
 #include <map>
@@ -72,8 +76,9 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db) {
-	const auto func = [&fname, &db]() {
+void load_options_from_silo(std::string fname, DBfile *db, bool restore_reconstruction, bool restore_riemann, bool restore_integrator, bool restore_face_exchange) {
+	std::optional<std::array<real,2>> wd_ab;
+	const auto func = [&fname, &db, &wd_ab, restore_reconstruction, restore_riemann, restore_integrator, restore_face_exchange]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -85,7 +90,13 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 
 			read_silo_var<integer> ri;
 			read_silo_var<real> rr;
-			integer version = ri(db, "version");
+			if (restore_integrator && DBInqVarExists(db, "time_integrator")) {
+                const integer method = ri(db, "time_integrator");
+                if (method < RK3 || method > RK4)
+                    throw std::runtime_error("Invalid Runge-Kutta method in Silo checkpoint");
+                opts().time_integrator = static_cast<time_integrator_type>(method);
+            }
+            integer version = ri(db, "version");
 			if (version > SILO_VERSION) {
 				printf("WARNING: Attempting to load a version %i SILO file, maximum version allowed for this Octo-tiger is %i\n", int(version), SILO_VERSION);
 			}
@@ -98,12 +109,32 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().code_to_cm = rr(db, "code_to_cm");
 			opts().n_species = ri(db, "n_species");
 			opts().eos = eos_type(ri(db, "eos"));
+            if (opts().eos == WD && DBInqVarExists(db,"wd_eos_ab")) {
+                std::array<real,2> ab;
+                if (DBGetVarLength(db,"wd_eos_ab") != 2 || DBGetVarType(db,"wd_eos_ab") != db_type<real>::d ||
+                    DBReadVar(db,"wd_eos_ab",ab.data()) != 0 || !(ab[0]>0. && ab[1]>0.) ||
+                    !std::isfinite(ab[0]) || !std::isfinite(ab[1]))
+                    throw std::runtime_error("Invalid cold WD EOS coefficients in checkpoint");
+                wd_ab = ab;
+            }
 			opts().gravity = ri(db, "gravity");
 			opts().hydro = ri(db, "hydro");
+			const auto read_method = [db](const char* key, std::string& method) {
+				if (!DBInqVarExists(db, key)) return; // Original checkpoints predate WENO.
+				char value[16];
+				const int size = DBGetVarLength(db, key);
+				if (size < 2 || size > int(sizeof(value)) || DBGetVarType(db, key) != DB_CHAR ||
+						DBReadVar(db, key, value) != 0 || value[size-1] != '\0')
+					throw std::runtime_error(std::string("Invalid checkpoint hydro option: ") + key);
+				method.assign(value, size-1);
+			};
+			if (restore_reconstruction) read_method("hydro_reconstruction", opts().hydro_reconstruction);
+			if (restore_riemann) read_method("hydro_riemann", opts().hydro_riemann);
+            if (restore_face_exchange) read_method("hydro_face_exchange", opts().hydro_face_exchange);
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
-			opts().problem = problem_type(ri(db, "problem"));
 			opts().radiation = ri(db, "radiation");
+			opts().problem = problem_type_from_checkpoint(ri(db,"problem"),opts().radiation);
 			opts().refinement_floor = rr(db, "refinement_floor");
 			opts().xscale = rr(db, "xscale");
 			opts().atomic_number.resize(opts().n_species);
@@ -128,7 +159,13 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 		func();
 	}
 	grid::set_omega(opts().omega, false);
-	set_units(1. / opts().code_to_g, 1. / opts().code_to_cm, 1. / opts().code_to_s, 1); /**/
+	set_units(1. / opts().code_to_g, 1. / opts().code_to_cm, 1. / opts().code_to_s, 1);
+    // Each locality reads the same two code-unit constants. Old checkpoints
+    // use the historical conversion above.
+    if (wd_ab) {
+        physcon().A = (*wd_ab)[0];
+        physcon().B = (*wd_ab)[1];
+    }
 
 }
 
@@ -154,6 +191,42 @@ void load_close() {
 
 HPX_PLAIN_ACTION(load_close, load_close_action);
 HPX_PLAIN_ACTION(load_open, load_open_action);
+
+// A root-only checkpoint has the same interior payload as every other leaf.
+static void restore_silo_leaf(grid& gas, const node_location& loc, const std::string& filename) {
+	silo_load_t load;
+	static const auto hydro_names = grid::get_hydro_field_names();
+	load.vars.resize(hydro_names.size());
+	load.outflows.resize(hydro_names.size());
+	hpx::threads::run_as_os_thread([&]() {
+		static std::mutex mtx;
+		std::lock_guard<std::mutex> lock(mtx);
+		DBfile *db = DBOpenReal(filename.c_str(), DB_UNKNOWN, DB_READ);
+		if (db == NULL) {
+			printf("Unable to open SILO file %s\n", filename.c_str());
+			abort();
+		}
+		const std::string suffix = oct_to_str(loc.to_id());
+		for (int f = 0; f != hydro_names.size(); f++) {
+			const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
+			auto var = DBGetQuadvar(db, this_name.c_str());
+			load.nx = var->dims[0];
+			const int nvar = load.nx * load.nx * load.nx;
+			load.outflows[f].first = load.vars[f].first = hydro_names[f];
+			load.vars[f].second.resize(nvar);
+			read_silo_var<real> rd;
+			load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
+			std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
+			DBFreeQuadvar(var);
+		}
+		DBClose(db);
+	}).get();
+	for (integer f = 0; f < hydro_names.size(); f++) {
+		gas.set(load.vars[f].first, load.vars[f].second.data(), version_);
+		gas.set_outflow(std::move(load.outflows[f]));
+	}
+	gas.rho_from_species();
+}
 
 node_server::node_server(const node_location &loc) :
 		my_location(loc) {
@@ -182,41 +255,8 @@ node_server::node_server(const node_location &loc) :
 		GET(hpx::when_all(futs));
 		assert(nc == 0 || nc == NCHILD);
 	} else {
-	//	printf("Loading %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
-		silo_load_t load;
-		static const auto hydro_names = grid::get_hydro_field_names();
-		load.vars.resize(hydro_names.size());
-		load.outflows.resize(hydro_names.size());
-		hpx::threads::run_as_os_thread([&]() {
-			static std::mutex mtx;
-			std::lock_guard<std::mutex> lock(mtx);
-			const auto this_file = iter->second.filename;
-			DBfile *db = DBOpenReal(this_file.c_str(), DB_UNKNOWN, DB_READ);
-			if (db == NULL) {
-				printf("Unable to open SILO file %s\n", this_file.c_str());
-				abort();
-			}
-			const std::string suffix = oct_to_str(loc.to_id());
-			for (int f = 0; f != hydro_names.size(); f++) {
-				const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
-				auto var = DBGetQuadvar(db, this_name.c_str());
-				load.nx = var->dims[0];
-				const int nvar = load.nx * load.nx * load.nx;
-				load.outflows[f].first = load.vars[f].first = hydro_names[f];
-				load.vars[f].second.resize(nvar);
-				read_silo_var<real> rd;
-				load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
-				std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
-				DBFreeQuadvar(var);
-			}
-			DBClose(db);
-		}).get();
 		is_refined = false;
-		for (integer f = 0; f < hydro_names.size(); f++) {
-			grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-			grid_ptr->set_outflow(std::move(load.outflows[f]));
-		}
-		grid_ptr->rho_from_species();
+		restore_silo_leaf(*grid_ptr, loc, iter->second.filename);
 	}
 	current_time = silo_output_time();
 	rotational_time = silo_output_rotation_time();
@@ -285,6 +325,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 			DBReadVar(db, "node_positions", positions.data());
 		}).get();
 		GET(hpx::threads::run_as_os_thread(DBClose, db));
+		const auto checkpoint_dir = std::filesystem::path(fname).parent_path();
 		std::map<node_location::node_id, std::string> load_locs;
 		for (int i = 0; i < master_mesh->nblocks; i++) {
 			load_locs.insert(split_mesh_id(master_mesh->meshnames[i]));
@@ -296,7 +337,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 			entry.load = bool(tmp != load_locs.end());
 			entry.locality_id = positions[i] * nprocs / positions.size();
 			if (entry.load) {
-				entry.filename = tmp->second;
+				entry.filename = (checkpoint_dir / tmp->second).string();
 			} else {
 				entry.filename = "";
 			}
@@ -330,17 +371,21 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 }
 
 void node_server::reconstruct_tree() {
-	std::vector<hpx::future<void>> futs;
-	is_refined = true;
-	for (integer ci = 0; ci < NCHILD; ci++) {
-		futs.push_back(hpx::async([this, ci]() {
-			auto cloc = my_location.get_child(ci);
-			auto iter = node_dir_.find(cloc.to_id());
-			children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-		})
-		);
+	const auto& root = node_dir_.at(my_location.to_id());
+	is_refined = !root.load;
+	if (is_refined) {
+		std::array<hpx::future<void>, NCHILD> children_ready;
+		for (int ci = 0; ci < NCHILD; ++ci) {
+			children_ready[ci] = hpx::async([this, ci]() {
+				const auto child = my_location.get_child(ci);
+				const auto rank = node_dir_.at(child.to_id()).locality_id;
+				children[ci] = hpx::new_<node_server>(localities[rank], child);
+			});
+		}
+		for (auto& ready : children_ready) ready.get();
+	} else {
+		restore_silo_leaf(*grid_ptr, my_location, root.filename);
 	}
-	hpx::when_all(futs).get();
 	current_time = silo_output_time();
 	rotational_time = silo_output_rotation_time();
 }

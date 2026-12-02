@@ -38,7 +38,10 @@ node_client& node_client::operator=(hpx::future<hpx::id_type>&& fut) {
 
 node_client& node_client::operator=(const hpx::id_type& _id) {
 	id = _id;
-	if (!empty()) {
+	if (empty()) {
+        unmanaged = hpx::invalid_id;
+        local = true;
+    } else {
         unmanaged = hpx::id_type(id.get_gid(), hpx::id_type::management_type::unmanaged);
         local = hpx::naming::get_locality_from_id(id) == hpx::find_here();
 // 		local = bool(hpx::get_colocation_id(id).get() == hpx::find_here());

@@ -1,0 +1,164 @@
+{
+  "timed_revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+  "case_count_by_revision": {
+    "5aeb977cbc4c15a14894cd793a77b2f38cf90db7": 14,
+    "e94d5fe22a894e378891dcb37e6569eadd7b80dc": 4,
+    "e7b8df86501df3d98adc5200cbcd53b2837b445c": 6
+  },
+  "seed": 519,
+  "host": "mrcharlie",
+  "cpu_model": "Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz",
+  "precision": "double",
+  "block_size": 8,
+  "base_cfl": 0.16666666666666666,
+  "final_time": 1,
+  "coarse_cells_per_axis": [
+    16,
+    32
+  ],
+  "half_refined_cells_per_axis": [
+    32,
+    64
+  ],
+  "case_count": 24,
+  "independent_pinned_runs": 18,
+  "absolute_and_relative_norms": [
+    "L1",
+    "L2",
+    "Linf"
+  ],
+  "numeric_equivalence": [
+    {
+      "from_revision": "e94d5fe22a894e378891dcb37e6569eadd7b80dc",
+      "to_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+      "uniform_coarse_max_relative_norm_change": {
+        "wd-weno3-rk3-uniform-L1": 4.502695220304619e-15,
+        "ipr-weno3-rk3-uniform-L1": 2.407717185897806e-15,
+        "wd-weno4-rk4-uniform-L1": 2.134362101260291e-15,
+        "ipr-weno4-rk4-uniform-L1": 2.334899543489094e-15
+      }
+    },
+    {
+      "uniform_coarse_final_checks": {
+        "wd-weno3-rk3-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "85f7112513354cd1fda9541fd25b5eedf88a2dc3",
+          "max_relative_norm_change": 3.3789548407406896e-15,
+          "evolved_cells": 4096,
+          "min_thermal_to_total_energy": 0.2744766555211624,
+          "dual_energy_switch": 0.001
+        },
+        "ipr-weno3-rk3-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "85f7112513354cd1fda9541fd25b5eedf88a2dc3",
+          "max_relative_norm_change": 2.1834335518443546e-15
+        },
+        "wd-weno4-rk4-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "85f7112513354cd1fda9541fd25b5eedf88a2dc3",
+          "max_relative_norm_change": 4.268724202520582e-15,
+          "evolved_cells": 4096,
+          "min_thermal_to_total_energy": 0.2744117282913273,
+          "dual_energy_switch": 0.001
+        },
+        "ipr-weno4-rk4-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "85f7112513354cd1fda9541fd25b5eedf88a2dc3",
+          "max_relative_norm_change": 3.1783718986941923e-15
+        }
+      }
+    },
+    {
+      "graded_coarse_wd_weno3_check": {
+        "source_revisions": [
+          "e94d5fe22a894e378891dcb37e6569eadd7b80dc",
+          "85f7112513354cd1fda9541fd25b5eedf88a2dc3"
+        ],
+        "max_relative_change": {
+          "global": 6.12448960940666e-15,
+          "interface_fine": 1.2022774607076334e-15,
+          "interface_coarse": 2.4219355525342666e-15,
+          "interface_strip": 1.41767353374582e-15
+        }
+      }
+    },
+    {
+      "uniform_coarse_final_checks": {
+        "wd-weno3-rk3-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+          "max_relative_norm_change": 2.7174798168978816e-15,
+          "evolved_cells": 4096,
+          "min_thermal_to_total_energy": 0.2744766555211624,
+          "dual_energy_switch": 0.001
+        },
+        "ipr-weno3-rk3-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+          "max_relative_norm_change": 3.873955965165807e-15
+        },
+        "wd-weno4-rk4-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+          "max_relative_norm_change": 5.691632270027443e-15,
+          "evolved_cells": 4096,
+          "min_thermal_to_total_energy": 0.2744117282913273,
+          "dual_energy_switch": 0.001
+        },
+        "ipr-weno4-rk4-uniform-L1": {
+          "original_revision": "5aeb977cbc4c15a14894cd793a77b2f38cf90db7",
+          "checked_revision": "e7b8df86501df3d98adc5200cbcd53b2837b445c",
+          "max_relative_norm_change": 3.3202067100091892e-15
+        }
+      }
+    },
+    {
+      "graded_coarse_final_check": {
+        "source_revisions": [
+          "85f7112513354cd1fda9541fd25b5eedf88a2dc3",
+          "e7b8df86501df3d98adc5200cbcd53b2837b445c"
+        ],
+        "max_relative_change": {
+          "global": 3.962130876207678e-15,
+          "interface_fine": 8.873347698187538e-16,
+          "interface_coarse": 1.1178164088619707e-15,
+          "interface_strip": 6.903219763342515e-16
+        }
+      }
+    }
+  ],
+  "independent_final_graded_worker_counts": {
+    "ipr-weno3-rk3-graded-L1": {
+      "max_fractional_norm_change": 6.509603382433704e-15,
+      "independent_workers": 4
+    },
+    "wd-weno4-rk4-graded-L1": {
+      "max_fractional_norm_change": 2.167606803754455e-15,
+      "independent_workers": 4
+    },
+    "ipr-weno4-rk4-graded-L1": {
+      "max_fractional_norm_change": 3.8687174094181724e-15,
+      "independent_workers": 4
+    },
+    "wd-legacy-rk3-graded-L1": {
+      "max_fractional_norm_change": 2.6809661332514714e-15,
+      "independent_workers": 4
+    },
+    "ipr-legacy-rk3-graded-L1": {
+      "max_fractional_norm_change": 3.939581581466809e-15,
+      "independent_workers": 4
+    }
+  },
+  "independent_WD_Fourier_oversampling": {
+    "nodes_per_axis": [
+      18,
+      36
+    ],
+    "maximum_interpolation_difference": {
+      "internal_energy": 1.28786e-14,
+      "pressure": 6.43929e-15,
+      "x_enthalpy_flux": 5.10703e-15
+    }
+  },
+  "reproduce": "python3 tools/amr_mms_convergence.py /path/to/octotiger --eos wd ipr --orders 3 4 --legacy --with-uniform --levels 1 2 --threads 8 --timing-cpu 18 --timing-repeats 3 --benchmark-lock /tmp/mrcharlie-benchmark.lock --output-dir mms-results"
+}

@@ -4,6 +4,9 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <cerrno>
+#include <atomic>
+#include <cstdint>
+#include <hpx/include/performance_counters.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -18,12 +21,15 @@
 #include "octotiger/future.hpp"
 #include "octotiger/node_client.hpp"
 #include "octotiger/node_server.hpp"
+#include "octotiger/weno_amr_exchange.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/problem.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/util.hpp"
 #include "octotiger/util/timestep_util.hpp"
 
+#include <algorithm>
+#include <stdexcept>
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
 using send_gravity_boundary_action_type = node_server::send_gravity_boundary_action;
@@ -66,11 +72,66 @@ void node_server::recv_gravity_multipoles(multipole_pass_type &&v, const geo::oc
 	child_gravity_channels[ci].set_value(std::move(v));
 }
 
+namespace {
+struct hydro_traffic {
+    std::atomic<std::uint64_t> messages{0}, bytes{0};
+
+    void record(std::size_t payload) {
+        messages.fetch_add(1, std::memory_order_relaxed);
+        bytes.fetch_add(payload, std::memory_order_relaxed);
+    }
+};
+hydro_traffic halo_traffic, trace_traffic, tree_traffic, timestep_traffic;
+
+std::size_t timestep_payload(const timestep_t& dt) {
+    return (5 + dt.ul.size() + dt.ur.size()) * sizeof(double) + sizeof(dt.dim);
+}
+}
+
+void node_server::register_hydro_traffic_counters() {
+    const auto sample = [](std::atomic<std::uint64_t>& count, bool reset) -> std::int64_t {
+        return reset ? count.exchange(0, std::memory_order_relaxed) : count.load(std::memory_order_relaxed);
+    };
+    const auto add = [sample](std::string name, std::atomic<std::uint64_t>& count, const char* desc) {
+        hpx::performance_counters::install_counter_type(name, [sample, &count](bool reset) {
+            return sample(count, reset);
+        }, desc);
+    };
+    const auto register_pair = [&](std::string name, hydro_traffic& traffic) {
+        add(name+"-messages", traffic.messages, "Remote hydro application messages sent");
+        add(name+"-bytes", traffic.bytes, "Numeric hydro payload bytes sent to other localities");
+    };
+    register_pair("/octotiger/hydro-halo", halo_traffic);
+    register_pair("/octotiger/hydro-trace", trace_traffic);
+    register_pair("/octotiger/hydro-tree", tree_traffic);
+    register_pair("/octotiger/hydro-timestep", timestep_traffic);
+    hpx::performance_counters::install_counter_type("/octotiger/hydro-exchange-traffic", [sample](bool reset) {
+        return std::vector<std::int64_t>{
+            sample(halo_traffic.messages, reset), sample(halo_traffic.bytes, reset),
+            sample(trace_traffic.messages, reset), sample(trace_traffic.bytes, reset),
+            sample(tree_traffic.messages, reset), sample(tree_traffic.bytes, reset),
+            sample(timestep_traffic.messages, reset), sample(timestep_traffic.bytes, reset)};
+    }, "Remote message count and numeric payload bytes for halo, trace, tree and timestep traffic, in that order");
+}
+
 using send_hydro_boundary_action_type = node_server::send_hydro_boundary_action;
 HPX_REGISTER_ACTION(send_hydro_boundary_action_type);
 
 void node_client::send_hydro_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
-	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
+    if (!is_local()) halo_traffic.record(data.size()*sizeof(real));
+	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
+}
+
+void node_client::send_hydro_trace(std::vector<real>&& data, const geo::direction& dir, std::size_t cycle) const {
+    // Halo fields and reconstructed traces share the direction's receive buffer.
+    // Disjoint keys let a fast neighbor enqueue traces while halos are in flight.
+    const auto key = 2*cycle+1;
+    if (is_local() && opts().optimize_local_communication) {
+        get_ptr().get()->recv_hydro_boundary(std::move(data), dir, key);
+    } else {
+        if (!is_local()) trace_traffic.record(data.size()*sizeof(real));
+        hpx::apply<node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, key);
+    }
 }
 
 void node_server::recv_hydro_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -85,7 +146,8 @@ using send_hydro_amr_boundary_action_type = node_server::send_hydro_amr_boundary
 HPX_REGISTER_ACTION(send_hydro_amr_boundary_action_type);
 
 void node_client::send_hydro_amr_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
-  hpx::apply<typename node_server::send_hydro_amr_boundary_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
+    if (!is_local()) halo_traffic.record(data.size()*sizeof(real));
+    hpx::apply<typename node_server::send_hydro_amr_boundary_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
 }
 
 void node_server::recv_hydro_amr_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -99,7 +161,8 @@ using send_flux_check_action_type = node_server::send_flux_check_action;
 HPX_REGISTER_ACTION(send_flux_check_action_type);
 
 void node_client::send_flux_check(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
-	hpx::apply<typename node_server::send_flux_check_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
+    if (!is_local()) tree_traffic.record(data.size()*sizeof(real));
+	hpx::apply<typename node_server::send_flux_check_action>(get_unmanaged_gid(), std::move(data), dir, 2*cycle);
 }
 
 void node_server::recv_flux_check(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
@@ -117,6 +180,7 @@ void node_server::recv_hydro_children(std::vector<real> &&data, const geo::octan
 }
 
 void node_client::send_hydro_children(std::vector<real> &&data, const geo::octant &ci, std::size_t cycle) const {
+    if (!is_local()) tree_traffic.record(data.size()*sizeof(real));
 	hpx::apply<typename node_server::send_hydro_children_action>(get_unmanaged_gid(), std::move(data), ci, cycle);
 }
 
@@ -125,6 +189,7 @@ HPX_REGISTER_ACTION(send_hydro_flux_correct_action_type);
 
 void node_client::send_hydro_flux_correct(std::vector<real> &&data, const geo::face &face,
 		const geo::octant &ci) const {
+    if (!is_local()) tree_traffic.record(data.size()*sizeof(real));
 	hpx::apply<typename node_server::send_hydro_flux_correct_action>(get_unmanaged_gid(), std::move(data), face, ci);
 }
 
@@ -277,7 +342,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		if (!opts().disable_output) {
 			output_all(this, "final", output_cnt, true);
 		}
-		if (get_analytic() != nullptr) {
+		if (get_analytic() != nullptr || opts().problem == AMR_MMS) {
       if (!opts().disable_analytic) { // Pure performance measurements - skip analytics 
           compare_analytic();
       }
@@ -409,6 +474,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		}
 
 		real dt = 0;
+		const integer batch_start = this->step_num;
 		integer next_step = (std::min)(step_num + refinement_freq(), opts().stop_step + 1);
 		real omega_dot = 0.0, omega = 0.0, theta = 0.0, theta_dot = 0.0;
 
@@ -439,6 +505,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			dt = GET(step(next_step - step_num));
 			omega = grid::get_omega();
 		}
+		next_step = step_num + (this->step_num - batch_start);
 
 		double time_elapsed = std::chrono::duration_cast<std::chrono::duration<double>>(
 				std::chrono::high_resolution_clock::now() - time_start).count();
@@ -536,7 +603,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			output_all(this, "final", output_cnt, true);
 		}
 
-		if (!opts().disable_analytic && get_analytic() != nullptr) {
+		if (!opts().disable_analytic && (get_analytic() != nullptr || opts().problem == AMR_MMS)) {
 			compare_analytic();
 			if (opts().gravity) {
 				solve_gravity(true, false);
@@ -566,6 +633,15 @@ future<real> node_client::step(integer steps) const {
 	return hpx::async<typename node_server::step_action>(get_unmanaged_gid(), steps);
 }
 
+void node_server::exchange_stage_boundaries(bool last, real offset) {
+    if (last && opts().hydro_reconstruction == "legacy") energy_hydro_bounds(offset);
+    else {
+        all_hydro_bounds(offset);
+        if (last && (opts().hydro_reconstruction == "weno1" || opts().hydro_reconstruction == "weno2"))
+            weno_amr::complete_dual_energy(my_location,hcycle-1,*grid_ptr,current_time+offset);
+    }
+}
+
 void node_server::refined_step() {
 
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
@@ -574,34 +650,52 @@ void node_server::refined_step() {
 //#endif
 
 	timings::scope ts(timings_, timings::time_computation);
-	const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
-	real cfl0 = opts().cfl;
-
-	real a = std::numeric_limits<real>::min();
+    const auto method = rk_method(opts().time_integrator);
+    const int stages = unitiger_time::stages(method);
+    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy" && opts().problem != AMR_MMS;
 	all_hydro_bounds();
 	timestep_t tstep;
 	tstep.dt = std::numeric_limits<real>::max();
 	local_timestep_channels[NCHILD].set_value(tstep);
-	auto dt_fut = global_timestep_channel.get_future();
+	auto dt_fut = global_timestep_channel.get_future().share();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	for (int rk = 0; rk < stages; ++rk) {
 
 		{
 			timings::scope ts(timings_, timings::time_fmm);
 			compute_fmm(DRHODT, false);
 			compute_fmm(RHO, true);
 		}
-		rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
-
+        if (!legacy_times && rk == 0) dt_ = GET(dt_fut);
+        const bool last = rk+1 == stages;
+        const real next_c = last ? 1.0 : unitiger_time::coefficients(method,rk+1).time_fraction;
+        exchange_stage_boundaries(last, legacy_times ? 0.0 : next_c*dt_.dt);
 	}
-
-	dt_ = GET(dt_fut);
+	if (legacy_times) dt_ = GET(dt_fut);
 	update();
 	if (opts().radiation) {
 		compute_radiation(dt_.dt, grid_ptr->get_omega());
 		all_hydro_bounds();
 	}
 
+}
+
+timestep_t node_server::compute_stage_fluxes() {
+    if (opts().hydro_face_exchange != "traces") return grid_ptr->compute_fluxes();
+    const unsigned faces = weno_amr::trace_faces(my_location);
+    if (!faces) return grid_ptr->compute_fluxes();
+
+    auto peer = grid_ptr->get_weno_face_packets(faces);
+    for (const auto face : geo::face::full_set()) {
+        if (!(faces & (1u << face))) continue;
+        const auto dir = face.to_direction();
+        neighbors[dir].send_hydro_trace(std::move(peer[face]), dir.flip(), hcycle);
+    }
+    for (const auto face : geo::face::full_set()) {
+        if (!(faces & (1u << face))) continue;
+        peer[face] = sibling_hydro_channels[face.to_direction()].get_future(2*hcycle+1).get().data;
+    }
+    return grid_ptr->compute_weno_trace_fluxes(peer);
 }
 
 future<void> node_server::nonrefined_step() {
@@ -613,7 +707,9 @@ future<void> node_server::nonrefined_step() {
 	timings::scope ts(timings_, timings::time_computation);
 
 
-	real cfl0 = opts().cfl;
+    const auto method = rk_method(opts().time_integrator);
+    const int stages = unitiger_time::stages(method);
+    const bool legacy_times = opts().time_integrator == RK3 && opts().hydro_reconstruction == "legacy" && opts().problem != AMR_MMS;
 	dt_.dt = ZERO;
 
 	all_hydro_bounds();
@@ -623,33 +719,34 @@ future<void> node_server::nonrefined_step() {
 
 	hpx::shared_future<timestep_t> dt_fut = global_timestep_channel.get_future();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	for (int rk = 0; rk < stages; ++rk) {
 
 		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost),
 		hpx::annotated_function(
-				[rk, cfl0, this, dt_fut](future<void> f) {
+				[rk, stages, method, legacy_times, this, dt_fut](future<void> f) {
 					GET(f);
-          size_t current_hydro_promise = hcycle % (NRK + 1);
-					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
+                    const real offset = legacy_times || rk == 0 ? 0.0 :
+                        unitiger_time::coefficients(method,rk).time_fraction*dt_.dt;
+                    const real rotation_rate = grid::get_omega() == 0.0 ? 1.0 : grid::get_omega();
+					timestep_t a = compute_stage_fluxes();
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
-//					a = std::max(a, grid_ptr->compute_positivity_speed_limit());
+					grid_ptr->compute_sources(current_time + offset, rotational_time + rotation_rate*offset);
 					if (rk == 0) {
 						const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
 						dt_ = a;
-						dt_.dt = cfl0 * dx / a.a;
+                        real fe_dt = opts().cfl * dx / a.a;
+                        if (!legacy_times) fe_dt = std::min(fe_dt, grid_ptr->source_fe_limit());
+                        dt_.dt = unitiger_time::ssp_coefficient(method) * fe_dt;
+                        if (opts().hard_dt > 0.0) dt_.dt = std::min(dt_.dt, opts().hard_dt);
 						if (opts().stop_time > 0.0) {
-							real maxdt = (opts().stop_time - current_time)
-									/ (refinement_freq() - (step_num % refinement_freq()));
-							if (opts().hard_dt > 0.0) {
-								maxdt = std::min(maxdt, opts().hard_dt);
-							}
+							real maxdt = opts().stop_time - current_time;
+							if (legacy_times) maxdt /= refinement_freq() - step_num % refinement_freq();
 							dt_.dt = std::min(dt_.dt, maxdt);
 						}
 						local_timestep_channels[NCHILD].set_value(dt_);
 					}
 					hpx::annotated_function([&]() {
-					grid_ptr->compute_sources(current_time, rotational_time);
 					grid_ptr->compute_dudt();
 					compute_fmm(DRHODT, false);
 					if (rk == 0) {
@@ -659,9 +756,13 @@ future<void> node_server::nonrefined_step() {
           if (!opts().gravity && opts().optimize_local_communication) {
             all_neighbors_got_hydro[(hcycle-1)%number_hydro_exchange_promises].get();
           }
-					grid_ptr->next_u(rk, current_time, dt_.dt);
+					grid_ptr->next_u(rk, current_time + offset, dt_.dt);
 					compute_fmm(RHO, true);
-					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+                    if (opts().eos == IPR && opts().hydro_reconstruction != "legacy")
+                        grid_ptr->refresh_ipr_temperature();
+					const bool last = rk+1 == stages;
+                    const real next_c = last ? 1.0 : unitiger_time::coefficients(method,rk+1).time_fraction;
+                    exchange_stage_boundaries(last, legacy_times ? 0.0 : next_c*dt_.dt);
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
@@ -682,7 +783,10 @@ future<void> node_server::nonrefined_step() {
 
 void node_server::update() {
 	grid_ptr->dual_energy_update();
-	current_time += dt_.dt;
+	if (opts().stop_time > 0.0 && dt_.dt >= opts().stop_time - current_time)
+		current_time = opts().stop_time;
+	else
+		current_time += dt_.dt;
 	if (grid::get_omega() != 0.0) {
 		rotational_time += grid::get_omega() * dt_.dt;
 	} else {
@@ -694,30 +798,33 @@ future<real> node_server::local_step(integer steps) {
 	future<real> fut = hpx::make_ready_future(0.0);
 	for (integer i = 0; i != steps; ++i) {
 
-		{
-			std::lock_guard<hpx::mutex> lock(node_count_mtx);
-			cumulative_node_count.total++;
-			if (!is_refined) {
-				cumulative_node_count.leaf++;
-			}
-			constexpr auto full_set = geo::octant::full_set();
-			if (amr_flags.size()) {
-				for (auto &ci : full_set) {
-					const auto &flags = amr_flags[ci];
-					for (auto &dir : geo::direction::full_set()) {
-						if (dir.is_face()) {
-							if (flags[dir]) {
-								cumulative_node_count.amr_bnd++;
-							}
-						}
-					}
-				}
-			}
-		}
 
-		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, i, steps](future<void> fut) -> real {
+		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this](future<void> fut) -> real {
       try {
         GET(fut);
+        if (opts().stop_time > 0.0 && current_time >= opts().stop_time)
+            return dt_.dt;
+
+        {
+            std::lock_guard<hpx::mutex> lock(node_count_mtx);
+            cumulative_node_count.total++;
+            if (!is_refined) {
+                cumulative_node_count.leaf++;
+            }
+            constexpr auto full_set = geo::octant::full_set();
+            if (amr_flags.size()) {
+                for (auto &ci : full_set) {
+                    const auto &flags = amr_flags[ci];
+                    for (auto &dir : geo::direction::full_set()) {
+                        if (dir.is_face()) {
+                            if (flags[dir]) {
+                                cumulative_node_count.amr_bnd++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         auto time_start = std::chrono::high_resolution_clock::now();
         auto next_dt = timestep_driver_descend();
 
@@ -733,8 +840,8 @@ future<real> node_server::local_step(integer steps) {
           if (opts().print_times_per_timestep)
             timestep_util::add_time_per_timestep(time_elapsed);
 
-          hpx::threads::run_as_os_thread([=]() {
-            printf("%i %e %e %e %e\n", local_step_num, double(current_time), double(dt_.dt), time_elapsed, rotational_time);
+          hpx::threads::run_as_os_thread([local_step_num, t=current_time, dt=dt_.dt, time_elapsed, rotation=rotational_time]() {
+            printf("%i %e %e %e %e\n", local_step_num, double(t), double(dt), time_elapsed, double(rotation));
           });  // do not wait for output to finish
         }
         ++step_num;
@@ -798,6 +905,7 @@ using timestep_driver_ascend_action_type = node_server::timestep_driver_ascend_a
 HPX_REGISTER_ACTION(timestep_driver_ascend_action_type);
 
 void node_client::timestep_driver_ascend(timestep_t dt) const {
+    if (!is_local()) timestep_traffic.record(timestep_payload(dt));
 	hpx::apply<typename node_server::timestep_driver_ascend_action>(get_unmanaged_gid(), dt);
 }
 
@@ -814,6 +922,7 @@ using set_local_timestep_action_type = node_server::set_local_timestep_action;
 HPX_REGISTER_ACTION(set_local_timestep_action_type);
 
 void node_client::set_local_timestep(integer idx, timestep_t dt) const {
+    if (!is_local()) timestep_traffic.record(timestep_payload(dt));
 	hpx::apply<typename node_server::set_local_timestep_action>(get_unmanaged_gid(), idx, dt);
 }
 
@@ -851,7 +960,10 @@ future<void> node_server::timestep_driver_descend() {
 	} else {
 		return local_timestep_channels[NCHILD].get_future().then(hpx::launch::sync, hpx::annotated_function([this](future<timestep_t> &&f) {
 			timestep_t dt = GET(f);
-			parent.set_local_timestep(my_location.get_child_index(), dt);
+			if (my_location.level() == 0)
+				global_timestep_channel.set_value(std::move(dt));
+			else
+				parent.set_local_timestep(my_location.get_child_index(), dt);
 			return;
 		}, "timestep_driver_descend::set_local_timestep")
 		);

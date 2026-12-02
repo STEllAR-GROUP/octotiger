@@ -12,34 +12,36 @@
 
 //#define FACE_ONLY_HYDRO
 
-template<int NDIM, int INX, class PHYS>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega) {
+namespace hydro {
+
+// Integrate one Riemann flux at each quadrature point using the same geometry
+// and timestep reduction for the production solver and the Unitiger experiment.
+template<int NDIM, int INX, class Flux, class FaceSolver>
+timestep_t integrate_face_fluxes(const recon_type<NDIM>& Q, Flux& F, const x_type& X,
+        safe_real omega, int nf, FaceSolver select_face) {
 
 	PROFILE();
 	// input Q, X
 	// output F
 
-	timestep_t ts;
-	ts.a = 0.0;
+	timestep_t ts{};
 	// bunch of tmp containers
-	static thread_local std::vector<safe_real> UR(nf_), UL(nf_), this_flux(nf_);
+	static thread_local std::vector<safe_real> UR(nf), UL(nf), this_flux(nf);
 
     // bunch of small helpers
 	static const cell_geometry<NDIM, INX> geo;
 	static constexpr auto faces = geo.face_pts();
 	static constexpr auto weights = geo.face_weight();
 	static constexpr auto xloc = geo.xloc();
-	static constexpr auto levi_civita = geo.levi_civita();
 
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 
-  int max_index = 0;
 	for (int dim = 0; dim < NDIM; dim++) {
 
-		const auto indices = geo.get_indexes(3, geo.face_pts()[dim][0]);
+		const auto &indices = geo.get_indexes(geo.H_BW, faces[dim][0]);
 
 		// zero-initialize F
-		for (int f = 0; f < nf_; f++) {
+		for (int f = 0; f < nf; f++) {
 #pragma ivdep
 			for (const auto &i : indices) {
 				F[dim][f][i] = 0.0;
@@ -47,6 +49,7 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 		}
 
 		for (const auto &i : indices) {
+            auto solve = select_face(i, dim);
 			safe_real ap = 0.0, am = 0.0;
 			safe_real this_ap, this_am;
 			for (int fi = 0; fi < geo.NFACEDIR; fi++) {
@@ -57,9 +60,9 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 #endif
 				const auto d = faces[dim][fi];
 				// why store this?
-				for (int f = 0; f < nf_; f++) { 
+				for (int f = 0; f < nf; f++) {
 					UR[f] = Q[f][d][i];
-					UL[f] = Q[f][geo::flip_dim(d, dim)][i - geo.H_DN[dim]];
+					UL[f] = Q[f][geo.flip_dim(d, dim)][i - geo.H_DN[dim]];
 				}
 				std::array < safe_real, NDIM > x;
 				std::array < safe_real, NDIM > vg;
@@ -76,28 +79,11 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 					vg[0] = 0.0;
 				}
 
-				safe_real amr, apr, aml, apl;
-				static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
-
-				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
-				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
-				this_ap = std::max(std::max(apr, apl), safe_real(0.0));
-				this_am = std::min(std::min(amr, aml), safe_real(0.0));
-#pragma ivdep
-				for (int f = 0; f < nf_; f++) {
-					// this isn't vectorized
-					if (this_ap - this_am != 0.0) { 
-						this_flux[f] = (this_ap * FL[f] - this_am * FR[f] + this_ap * this_am * (UR[f] - UL[f])) / (this_ap - this_am);
-						//const auto a = std::max(this_ap, -this_am);
-				//		this_flux[f] = 0.5 * (FL[f] + FR[f] - a * (UR[f] - UL[f]));
-					} else {
-						this_flux[f] = (FL[f] + FR[f]) / 2.0;
-					}
-				}
+				solve(UL, UR, dim, x, vg, this_flux, this_am, this_ap);
 				am = std::min(am, this_am);
 				ap = std::max(ap, this_ap);
 #pragma ivdep
-				for (int f = 0; f < nf_; f++) {
+				for (int f = 0; f < nf; f++) {
 #ifdef FACE_ONLY_HYDRO
 					F[dim][f][i] += this_flux[f];
 #else
@@ -109,16 +95,43 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 			if (this_amax > ts.a) {
 				ts.a = this_amax;
 				ts.x = X[0][i];
-				ts.y = X[1][i];
-				ts.z = X[2][i];
+				ts.y = NDIM >= 2 ? X[1][i] : 0.0;
+				ts.z = NDIM >= 3 ? X[2][i] : 0.0;
 				ts.ur = UL;
 				ts.ul = UR;
 				ts.dim = dim;
-        max_index = i;
 			}
 		}
 	}
 
 	return ts;
+}
+
+// The two reconstructions supply different point sets to the same two-wave solver.
+template<int INX, class PHYS, class Point, class Output>
+inline void legacy_face_flux(const std::vector<safe_real>& UL, const std::vector<safe_real>& UR,
+        int dim, Point& x, Point& vg, Output& flux, safe_real& am, safe_real& ap) {
+    static thread_local std::vector<safe_real> FR(UL.size()), FL(UL.size());
+    safe_real amr, apr, aml, apl;
+    PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
+    PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
+    ap = std::max(std::max(apr, apl), safe_real(0.0));
+    am = std::min(std::min(amr, aml), safe_real(0.0));
+#pragma ivdep
+    for (int f = 0; f < static_cast<int>(UL.size()); ++f) {
+        flux[f] = ap != am
+            ? (ap * FL[f] - am * FR[f] + ap * am * (UR[f] - UL[f])) / (ap - am)
+            : (FL[f] + FR[f]) / 2.0;
+    }
+}
+
+} // namespace hydro
+
+template<int NDIM, int INX, class PHYS>
+template<class Flux>
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type&,
+        const hydro::recon_type<NDIM>& Q, Flux& F, hydro::x_type& X, safe_real omega) {
+    auto legacy = [](auto&... args) { hydro::legacy_face_flux<INX, PHYS>(args...); };
+    return hydro::integrate_face_fluxes<NDIM, INX>(Q, F, X, omega, nf_, [legacy](int, int) { return legacy; });
 }
 #endif

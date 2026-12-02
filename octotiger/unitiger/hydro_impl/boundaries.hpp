@@ -29,40 +29,24 @@ void hydro_computer<NDIM, INX, PHYS>::boundaries(hydro::state_type &U, hydro::x_
 
 		} else if HOST_CONSTEXPR (NDIM == 2) {
 
-			const auto index = [](int i, int j) {
-				return j + geo::H_NX * i;
-			};
-
-			for (int i = 0; i < geo::H_BW; i++) {
-				for (int j = 0; j < geo::H_NX; j++) {
-					int j0 = j;
-					j0 = std::max(j0, geo::H_BW);
-					j0 = std::min(j0, geo::H_NX - 1 - geo::H_BW);
-
-					if (bc_[0] == OUTFLOW) {
-						U[f][index(i, j)] = U[f][index(geo::H_BW, j0)];
-					} else {
-						U[f][index(i, j)] = U[f][index(i + INX, j)];
-					}
-
-					if (bc_[2] == OUTFLOW) {
-						U[f][index(j, i)] = U[f][index(j0, geo::H_BW)];
-					} else {
-						U[f][index(j, i)] = U[f][index(j, i + INX)];
-					}
-
-					if (bc_[1] == OUTFLOW) {
-						U[f][index(geo::H_NX - 1 - i, j)] = U[f][index(geo::H_NX - 1 - geo::H_BW, j0)];
-					} else {
-						U[f][index(geo::H_NX - 1 - i, j)] = U[f][index(2 * geo::H_BW - 1 - i, j)];
-					}
-
-					if (bc_[3] == OUTFLOW) {
-						U[f][index(j, geo::H_NX - 1 - i)] = U[f][index(j0, geo::H_NX - 1 - geo::H_BW)];
-					} else {
-						U[f][index(j, geo::H_NX - 1 - i)] = U[f][index(j, 2 * geo::H_BW - 1 - i)];
-					}
-
+			constexpr int first = geo::H_BW;
+			constexpr int end = first + INX;
+			auto &field = U[f];
+			for (int g = 0; g < first; ++g) {
+				const auto lo = bc_[0] == OUTFLOW ? first : g + INX;
+				const auto hi = bc_[1] == OUTFLOW ? end - 1 : first + g;
+				for (int j = first; j < end; ++j) {
+					field[geo::to_index(g, j, 0)] = field[geo::to_index(lo, j, 0)];
+					field[geo::to_index(end + g, j, 0)] = field[geo::to_index(hi, j, 0)];
+				}
+			}
+			// The x faces are now valid sources for the four corners.
+			for (int i = 0; i < geo::H_NX; ++i) {
+				for (int g = 0; g < first; ++g) {
+					const auto lo = bc_[2] == OUTFLOW ? first : g + INX;
+					const auto hi = bc_[3] == OUTFLOW ? end - 1 : first + g;
+					field[geo::to_index(i, g, 0)] = field[geo::to_index(i, lo, 0)];
+					field[geo::to_index(i, end + g, 0)] = field[geo::to_index(i, hi, 0)];
 				}
 			}
 		} else {

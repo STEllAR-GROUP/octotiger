@@ -1,0 +1,714 @@
+Octo-Tiger 3D manufactured-solution AMR convergence
+2026-12-01T03:13:07-06:00
+Host mrcharlie   HPX workers 1   allowed logical CPUs [18]
+Fixed half-domain refined at x=0. Block interiors remain the same size on both levels.
+Filtered 4-D Fourier profile, seed 519, exact cell averages at each RK stage and physical boundary.
+Ideal gas, full-Davis HLLC, gas-only energy, base CFL 1/6; RK4 full-step CFL 1.
+Absolute L1 is a volume-weighted mean and L2 is RMS. Linf is the largest cell error.
+Relative errors divide by the matching exact norm. Momentum is the Euclidean vector error.
+The combined interface strip is one fine-cell width on each side, with overlap-volume weighting.
+The adjacent directory contains each run's numerical results in JSON. Re-running the driver also writes the solver logs.
+
+weno3-rk3-graded-L1    spacing 1/16 coarse, 1/32 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    38.512 s process wall time    leaf blocks {'1': 4, '2': 32}
+Minimum density 0.942277591    minimum internal energy 0.854154242
+
+global    volume 1    18432 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.537845e-04  2.049621e-04  9.196279e-04        -        -        -
+  momentum      2.028908e-04  2.342080e-04  6.550915e-04        -        -        -
+  momentum_x    1.063532e-04  1.327507e-04  6.107823e-04        -        -        -
+  momentum_y    1.040080e-04  1.382382e-04  5.465415e-04        -        -        -
+  momentum_z    1.020491e-04  1.346136e-04  4.164955e-04        -        -        -
+  gas_energy    1.513722e-04  1.997262e-04  7.437589e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.522551e-04  2.028616e-04  8.650020e-04        -        -        -
+  momentum      7.647072e-04  8.786738e-04  2.089070e-03        -        -        -
+  momentum_x    5.594646e-04  6.902122e-04  2.373913e-03        -        -        -
+  momentum_y    6.459561e-04  8.480724e-04  2.430687e-03        -        -        -
+  momentum_z    1.243142e-03  1.555900e-03  2.853096e-03        -        -        -
+  gas_energy    1.459843e-04  1.921916e-04  6.154458e-04        -        -        -
+
+interface_strip    volume 0.0625    1280 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.139075e-04  3.566373e-04  9.196279e-04        -        -        -
+  momentum      3.296112e-04  3.474182e-04  6.550915e-04        -        -        -
+  momentum_x    1.333529e-04  1.627684e-04  6.107823e-04        -        -        -
+  momentum_y    1.999877e-04  2.322767e-04  5.465415e-04        -        -        -
+  momentum_z    1.753796e-04  2.006324e-04  4.164955e-04        -        -        -
+  gas_energy    1.687931e-04  2.167276e-04  5.973620e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.081142e-04  3.499775e-04  8.650020e-04        -        -        -
+  momentum      1.338758e-03  1.404460e-03  2.316212e-03        -        -        -
+  momentum_x    7.979077e-04  9.616215e-04  2.828297e-03        -        -        -
+  momentum_y    1.221446e-03  1.405628e-03  2.628947e-03        -        -        -
+  momentum_z    2.586530e-03  2.773330e-03  3.526931e-03        -        -        -
+  gas_energy    1.656585e-04  2.122801e-04  5.115943e-04        -        -        -
+
+interface_coarse    volume 0.0625    256 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.471465e-04  3.876684e-04  9.196279e-04        -        -        -
+  momentum      3.551614e-04  3.697339e-04  5.795377e-04        -        -        -
+  momentum_x    1.264615e-04  1.507602e-04  3.682892e-04        -        -        -
+  momentum_y    2.103776e-04  2.450703e-04  5.465415e-04        -        -        -
+  momentum_z    2.068324e-04  2.321961e-04  4.164955e-04        -        -        -
+  gas_energy    2.092665e-04  2.594860e-04  5.973620e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.401700e-04  3.798009e-04  8.652020e-04        -        -        -
+  momentum      1.442794e-03  1.495074e-03  2.055729e-03        -        -        -
+  momentum_x    7.488068e-04  8.818605e-04  1.705405e-03        -        -        -
+  momentum_y    1.300713e-03  1.501796e-03  2.715635e-03        -        -        -
+  momentum_z    3.025791e-03  3.188738e-03  3.526931e-03        -        -        -
+  gas_energy    2.062075e-04  2.551727e-04  5.145509e-04        -        -        -
+
+interface_fine    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.806685e-04  3.226354e-04  8.624341e-04        -        -        -
+  momentum      3.040610e-04  3.235671e-04  6.550915e-04        -        -        -
+  momentum_x    1.402442e-04  1.739497e-04  6.107823e-04        -        -        -
+  momentum_y    1.895977e-04  2.187361e-04  4.932082e-04        -        -        -
+  momentum_z    1.439267e-04  1.630696e-04  3.251147e-04        -        -        -
+  gas_energy    1.283196e-04  1.631217e-04  4.837065e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.759509e-04  3.171359e-04  8.112056e-04        -        -        -
+  momentum      1.234760e-03  1.307689e-03  2.316212e-03        -        -        -
+  momentum_x    8.480514e-04  1.038164e-03  2.839778e-03        -        -        -
+  momentum_y    1.144081e-03  1.307565e-03  2.372406e-03        -        -        -
+  momentum_z    2.140065e-03  2.269068e-03  2.763287e-03        -        -        -
+  gas_energy    1.254335e-04  1.591459e-04  4.142571e-04        -        -        -
+
+weno3-rk3-graded-L2    spacing 1/32 coarse, 1/64 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    396 steps    t=1    667.282 s process wall time    leaf blocks {'2': 32, '3': 256}
+Minimum density 0.942031705    minimum internal energy 0.853009636
+
+global    volume 1    147456 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.889115e-05  2.524114e-05  1.342569e-04    3.025    3.022    2.776
+  momentum      2.469748e-05  2.847881e-05  8.354637e-05    3.038    3.040    2.971
+  momentum_x    1.304945e-05  1.604478e-05  8.005865e-05    3.027    3.049    2.932
+  momentum_y    1.257638e-05  1.675695e-05  7.591281e-05    3.048    3.044    2.848
+  momentum_z    1.243976e-05  1.651703e-05  5.413754e-05    3.036    3.027    2.944
+  gas_energy    1.902631e-05  2.508821e-05  1.044339e-04    2.992    2.993    2.832
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.870327e-05  2.498243e-05  1.262615e-04    3.025    3.022    2.776
+  momentum      9.307964e-05  1.068330e-04  2.663065e-04    3.038    3.040    2.972
+  momentum_x    6.864583e-05  8.341573e-05  3.105445e-04    3.027    3.049    2.934
+  momentum_y    7.810737e-05  1.027943e-04  3.374456e-04    3.048    3.044    2.849
+  momentum_z    1.515386e-04  1.908474e-04  3.692328e-04    3.036    3.027    2.950
+  gas_energy    1.834909e-05  2.414141e-05  8.640961e-05    2.992    2.993    2.832
+
+interface_strip    volume 0.03125    5120 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.501596e-05  4.053163e-05  1.251497e-04    3.164    3.137    2.877
+  momentum      4.037480e-05  4.250137e-05  8.354637e-05    3.029    3.031    2.971
+  momentum_x    1.615233e-05  1.966362e-05  8.005865e-05    3.045    3.049    2.932
+  momentum_y    2.432152e-05  2.836898e-05  7.591281e-05    3.040    3.033    2.848
+  momentum_z    2.176078e-05  2.479737e-05  4.775741e-05    3.011    3.016    3.125
+  gas_energy    2.012623e-05  2.543013e-05  7.275372e-05    3.068    3.091    3.038
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.437612e-05  3.978203e-05  1.176966e-04    3.164    3.137    2.878
+  momentum      1.641038e-04  1.719273e-04  2.955623e-04    3.028    3.030    2.970
+  momentum_x    9.695803e-05  1.165235e-04  3.709214e-04    3.041    3.045    2.931
+  momentum_y    1.482205e-04  1.712941e-04  3.668781e-04    3.043    3.037    2.841
+  momentum_z    3.220913e-04  3.437251e-04  4.048471e-04    3.005    3.012    3.123
+  gas_energy    1.974306e-05  2.489646e-05  6.234847e-05    3.069    3.092    3.037
+
+interface_coarse    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.105714e-05  4.610163e-05  1.251497e-04    3.080    3.072    2.877
+  momentum      4.216327e-05  4.388304e-05  7.829851e-05    3.074    3.075    2.888
+  momentum_x    1.529894e-05  1.827229e-05  4.552939e-05    3.047    3.045    3.016
+  momentum_y    2.493513e-05  2.915743e-05  7.591281e-05    3.077    3.071    2.848
+  momentum_z    2.440171e-05  2.723395e-05  4.692517e-05    3.083    3.092    3.150
+  gas_energy    2.348403e-05  2.911640e-05  7.275372e-05    3.156    3.156    3.038
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.027215e-05  4.521045e-05  1.176990e-04    3.078    3.071    2.878
+  momentum      1.714189e-04  1.775704e-04  2.774405e-04    3.073    3.074    2.889
+  momentum_x    9.138250e-05  1.077671e-04  2.109432e-04    3.035    3.033    3.015
+  momentum_y    1.528858e-04  1.771515e-04  3.725181e-04    3.089    3.084    2.866
+  momentum_z    3.598926e-04  3.764012e-04  3.977920e-04    3.072    3.083    3.148
+  gas_energy    2.308446e-05  2.856337e-05  6.251726e-05    3.159    3.159    3.041
+
+interface_fine    volume 0.015625    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.897477e-05  3.406267e-05  1.125348e-04    3.276    3.244    2.938
+  momentum      3.858634e-05  4.107324e-05  8.354637e-05    2.978    2.978    2.971
+  momentum_x    1.700572e-05  2.096280e-05  8.005865e-05    3.044    3.053    2.932
+  momentum_y    2.370791e-05  2.755797e-05  6.845708e-05    3.000    2.989    2.849
+  momentum_z    1.911986e-05  2.209368e-05  4.775741e-05    2.912    2.884    2.767
+  gas_energy    1.676842e-05  2.110968e-05  6.326941e-05    2.936    2.950    2.935
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.846991e-05  3.346128e-05  1.058329e-04    3.277    3.245    2.938
+  momentum      1.567926e-04  1.660999e-04  2.955623e-04    2.977    2.977    2.970
+  momentum_x    1.025891e-04  1.248177e-04  3.720127e-04    3.047    3.056    2.932
+  momentum_y    1.436114e-04  1.653798e-04  3.308454e-04    2.994    2.983    2.842
+  momentum_z    2.840184e-04  3.071471e-04  4.053702e-04    2.914    2.885    2.769
+  gas_energy    1.641538e-05  2.062489e-05  5.422061e-05    2.934    2.948    2.934
+
+weno3-rk3-uniform-L1    spacing 1/16 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    99 steps    t=1    4.300 s process wall time    leaf blocks {'1': 8}
+Minimum density 0.942937054    minimum internal energy 0.854209773
+
+global    volume 1    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.135726e-04  2.627317e-04  9.661446e-04        -        -        -
+  momentum      2.784731e-04  3.039436e-04  7.803015e-04        -        -        -
+  momentum_x    1.369337e-04  1.658684e-04  4.699286e-04        -        -        -
+  momentum_y    1.562348e-04  1.906787e-04  6.361206e-04        -        -        -
+  momentum_z    1.338063e-04  1.688520e-04  5.454587e-04        -        -        -
+  gas_energy    2.021139e-04  2.570263e-04  9.028899e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.114486e-04  2.600398e-04  9.089657e-04        -        -        -
+  momentum      1.049648e-03  1.140398e-03  2.491448e-03        -        -        -
+  momentum_x    7.203313e-04  8.624548e-04  1.826461e-03        -        -        -
+  momentum_y    9.703180e-04  1.169874e-03  2.840782e-03        -        -        -
+  momentum_z    1.630001e-03  1.952131e-03  3.736526e-03        -        -        -
+  gas_energy    1.949199e-04  2.473326e-04  7.482613e-04        -        -        -
+
+weno3-rk3-uniform-L2    spacing 1/32 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    64.048 s process wall time    leaf blocks {'2': 64}
+Minimum density 0.942263847    minimum internal energy 0.853018341
+
+global    volume 1    32768 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.590091e-05  3.198995e-05  1.417436e-04    3.044    3.038    2.769
+  momentum      3.416911e-05  3.751585e-05  1.066312e-04    3.027    3.018    2.871
+  momentum_x    1.705953e-05  2.050874e-05  6.367688e-05    3.005    3.016    2.884
+  momentum_y    1.909489e-05  2.340692e-05  7.816940e-05    3.032    3.026    3.025
+  momentum_z    1.640821e-05  2.095106e-05  7.372845e-05    3.028    3.011    2.887
+  gas_energy    2.576466e-05  3.260181e-05  1.190422e-04    2.972    2.979    2.923
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.564332e-05  3.166208e-05  1.333050e-04    3.044    3.038    2.769
+  momentum      1.287783e-04  1.407368e-04  3.400442e-04    3.027    3.018    2.873
+  momentum_x    8.974062e-05  1.066252e-04  2.470003e-04    3.005    3.016    2.886
+  momentum_y    1.185915e-04  1.435907e-04  3.476503e-04    3.032    3.026    3.031
+  momentum_z    1.998815e-04  2.420963e-04  5.028482e-04    3.028    3.011    2.894
+  gas_energy    2.484760e-05  3.137154e-05  9.850509e-05    2.972    2.979    2.925
+
+weno4-rk4-graded-L1    spacing 1/16 coarse, 1/32 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    33 steps    t=1    28.904 s process wall time    leaf blocks {'1': 4, '2': 32}
+Minimum density 0.942284413    minimum internal energy 0.854158431
+
+global    volume 1    18432 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.304935e-05  2.872487e-05  1.150756e-04        -        -        -
+  momentum      3.687268e-05  4.194037e-05  1.088261e-04        -        -        -
+  momentum_x    1.913532e-05  2.368526e-05  9.650024e-05        -        -        -
+  momentum_y    1.792976e-05  2.410981e-05  8.806191e-05        -        -        -
+  momentum_z    1.855249e-05  2.483386e-05  9.362642e-05        -        -        -
+  gas_energy    2.782035e-05  3.530139e-05  1.261328e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.282012e-05  2.843050e-05  1.082401e-04        -        -        -
+  momentum      1.389753e-04  1.573469e-04  3.470437e-04        -        -        -
+  momentum_x    1.006602e-04  1.231470e-04  3.750652e-04        -        -        -
+  momentum_y    1.113553e-04  1.479103e-04  3.916463e-04        -        -        -
+  momentum_z    2.260026e-04  2.870363e-04  6.413640e-04        -        -        -
+  gas_energy    2.683012e-05  3.396965e-05  1.043724e-04        -        -        -
+
+interface_strip    volume 0.0625    1280 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.314785e-05  2.914195e-05  8.329546e-05        -        -        -
+  momentum      5.447989e-05  5.838471e-05  1.061702e-04        -        -        -
+  momentum_x    2.230249e-05  2.714263e-05  8.129206e-05        -        -        -
+  momentum_y    3.777643e-05  4.396913e-05  8.806191e-05        -        -        -
+  momentum_z    2.122001e-05  2.718028e-05  8.043234e-05        -        -        -
+  gas_energy    2.702747e-05  3.545968e-05  1.233511e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.272065e-05  2.859776e-05  7.834771e-05        -        -        -
+  momentum      2.212771e-04  2.360239e-04  3.753869e-04        -        -        -
+  momentum_x    1.334454e-04  1.603562e-04  3.764321e-04        -        -        -
+  momentum_y    2.307235e-04  2.660803e-04  4.235911e-04        -        -        -
+  momentum_z    3.129566e-04  3.757113e-04  6.811102e-04        -        -        -
+  gas_energy    2.652556e-05  3.473202e-05  1.056407e-04        -        -        -
+
+interface_coarse    volume 0.0625    256 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.594320e-05  3.176023e-05  7.258210e-05        -        -        -
+  momentum      5.736093e-05  6.149565e-05  1.047830e-04        -        -        -
+  momentum_x    1.939246e-05  2.377493e-05  5.519235e-05        -        -        -
+  momentum_y    3.971291e-05  4.598408e-05  8.460161e-05        -        -        -
+  momentum_z    2.737951e-05  3.319536e-05  8.043234e-05        -        -        -
+  gas_energy    3.242716e-05  4.156936e-05  1.233511e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.542182e-05  3.111567e-05  6.828650e-05        -        -        -
+  momentum      2.330208e-04  2.486669e-04  3.716850e-04        -        -        -
+  momentum_x    1.148271e-04  1.390697e-04  2.555745e-04        -        -        -
+  momentum_y    2.455353e-04  2.817915e-04  4.203653e-04        -        -        -
+  momentum_z    4.005402e-04  4.558702e-04  6.811102e-04        -        -        -
+  gas_energy    3.195315e-05  4.087837e-05  1.062512e-04        -        -        -
+
+interface_fine    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.035250e-05  2.626394e-05  8.329546e-05        -        -        -
+  momentum      5.159886e-05  5.509840e-05  1.061702e-04        -        -        -
+  momentum_x    2.521252e-05  3.013631e-05  8.129206e-05        -        -        -
+  momentum_y    3.583994e-05  4.185730e-05  8.806191e-05        -        -        -
+  momentum_z    1.506050e-05  1.938049e-05  6.097707e-05        -        -        -
+  gas_energy    2.162778e-05  2.804936e-05  7.439463e-05        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.001041e-05  2.581626e-05  7.834771e-05        -        -        -
+  momentum      2.095376e-04  2.226789e-04  3.753869e-04        -        -        -
+  momentum_x    1.524592e-04  1.798592e-04  3.779602e-04        -        -        -
+  momentum_y    2.162674e-04  2.502155e-04  4.235911e-04        -        -        -
+  momentum_z    2.239365e-04  2.696741e-04  5.182698e-04        -        -        -
+  gas_energy    2.114134e-05  2.736570e-05  6.371324e-05        -        -        -
+
+weno4-rk4-graded-L2    spacing 1/32 coarse, 1/64 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    66 steps    t=1    548.449 s process wall time    leaf blocks {'2': 32, '3': 256}
+Minimum density 0.942028091    minimum internal energy 0.853001201
+
+global    volume 1    147456 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.192435e-06  1.535275e-06  7.019142e-06    4.273    4.226    4.035
+  momentum      1.944522e-06  2.255882e-06  6.609745e-06    4.245    4.217    4.041
+  momentum_x    1.043384e-06  1.320847e-06  5.974446e-06    4.197    4.164    4.014
+  momentum_y    9.820754e-07  1.341774e-06  5.408522e-06    4.190    4.167    4.025
+  momentum_z    9.025596e-07  1.242582e-06  6.162577e-06    4.361    4.321    3.925
+  gas_energy    1.383787e-06  1.753835e-06  7.238383e-06    4.329    4.331    4.123
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.180576e-06  1.519539e-06  6.601126e-06    4.273    4.226    4.035
+  momentum      7.328496e-06  8.462523e-06  2.106875e-05    4.245    4.217    4.042
+  momentum_x    5.488657e-06  6.866994e-06  2.317465e-05    4.197    4.165    4.017
+  momentum_y    6.099315e-06  8.231014e-06  2.404182e-05    4.190    4.168    4.026
+  momentum_z    1.099480e-05  1.435752e-05  4.203047e-05    4.361    4.321    3.932
+  gas_energy    1.334533e-06  1.687647e-06  5.989108e-06    4.329    4.331    4.123
+
+interface_strip    volume 0.03125    5120 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.270401e-06  1.589501e-06  4.762820e-06    4.188    4.196    4.128
+  momentum      3.023602e-06  3.229610e-06  5.594893e-06    4.171    4.176    4.246
+  momentum_x    1.222902e-06  1.468271e-06  4.661179e-06    4.189    4.208    4.124
+  momentum_y    2.221202e-06  2.568983e-06  5.408522e-06    4.088    4.097    4.025
+  momentum_z    1.046278e-06  1.294176e-06  4.242719e-06    4.342    4.392    4.245
+  gas_energy    1.305587e-06  1.719983e-06  6.129935e-06    4.372    4.366    4.331
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.247187e-06  1.560104e-06  4.479176e-06    4.187    4.196    4.129
+  momentum      1.228946e-05  1.306448e-05  1.979307e-05    4.170    4.175    4.245
+  momentum_x    7.340746e-06  8.700744e-06  2.159581e-05    4.184    4.204    4.124
+  momentum_y    1.353648e-05  1.551172e-05  2.613878e-05    4.091    4.100    4.018
+  momentum_z    1.548643e-05  1.793903e-05  3.596620e-05    4.337    4.388    4.243
+  gas_energy    1.280731e-06  1.683888e-06  5.253231e-06    4.372    4.366    4.330
+
+interface_coarse    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.300657e-06  1.631727e-06  4.700978e-06    4.318    4.283    3.949
+  momentum      3.199223e-06  3.415649e-06  5.479680e-06    4.164    4.170    4.257
+  momentum_x    1.179786e-06  1.409722e-06  3.321189e-06    4.039    4.076    4.055
+  momentum_y    2.362315e-06  2.722681e-06  5.301142e-06    4.071    4.078    3.996
+  momentum_z    1.259216e-06  1.505441e-06  4.242719e-06    4.442    4.463    4.245
+  gas_energy    1.477477e-06  1.903571e-06  6.129935e-06    4.456    4.449    4.331
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.275789e-06  1.600184e-06  4.421109e-06    4.317    4.281    3.949
+  momentum      1.300675e-05  1.382124e-05  1.941653e-05    4.163    4.169    4.259
+  momentum_x    7.047011e-06  8.314315e-06  1.538747e-05    4.026    4.064    4.054
+  momentum_y    1.448417e-05  1.654216e-05  2.601368e-05    4.083    4.090    4.014
+  momentum_z    1.857176e-05  2.080674e-05  3.596620e-05    4.431    4.454    4.243
+  gas_energy    1.452339e-06  1.867415e-06  5.267453e-06    4.460    4.452    4.334
+
+interface_fine    volume 0.015625    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.240144e-06  1.546122e-06  4.762820e-06    4.037    4.086    4.128
+  momentum      2.847981e-06  3.032179e-06  5.594893e-06    4.179    4.184    4.246
+  momentum_x    1.266018e-06  1.524574e-06  4.661179e-06    4.316    4.305    4.124
+  momentum_y    2.080088e-06  2.405484e-06  5.408522e-06    4.107    4.121    4.025
+  momentum_z    8.333388e-07  1.040880e-06  4.186324e-06    4.176    4.219    3.865
+  gas_energy    1.133697e-06  1.514299e-06  4.612298e-06    4.254    4.211    4.012
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.218535e-06  1.518825e-06  4.479176e-06    4.038    4.087    4.129
+  momentum      1.157255e-05  1.226211e-05  1.979307e-05    4.178    4.183    4.245
+  momentum_x    7.637407e-06  9.077688e-06  2.165934e-05    4.319    4.308    4.125
+  momentum_y    1.260020e-05  1.443569e-05  2.613878e-05    4.101    4.115    4.018
+  momentum_z    1.237894e-05  1.447035e-05  3.553399e-05    4.177    4.220    3.866
+  gas_energy    1.109828e-06  1.479523e-06  3.952646e-06    4.252    4.209    4.011
+
+weno4-rk4-uniform-L1    spacing 1/16 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    17 steps    t=1    3.548 s process wall time    leaf blocks {'1': 8}
+Minimum density 0.943028033    minimum internal energy 0.854163269
+
+global    volume 1    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.120258e-05  3.854293e-05  1.338989e-04        -        -        -
+  momentum      4.764348e-05  5.201103e-05  1.444826e-04        -        -        -
+  momentum_x    2.415790e-05  3.041110e-05  1.143496e-04        -        -        -
+  momentum_y    2.663788e-05  3.187079e-05  7.368872e-05        -        -        -
+  momentum_z    2.196600e-05  2.765077e-05  7.888839e-05        -        -        -
+  gas_energy    3.993853e-05  4.841095e-05  1.396827e-04        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.089226e-05  3.814802e-05  1.259744e-04        -        -        -
+  momentum      1.795824e-04  1.951457e-04  4.613228e-04        -        -        -
+  momentum_x    1.270812e-04  1.581266e-04  4.444399e-04        -        -        -
+  momentum_y    1.654382e-04  1.955373e-04  3.290785e-04        -        -        -
+  momentum_z    2.675854e-04  3.196760e-04  5.404048e-04        -        -        -
+  gas_energy    3.851697e-05  4.658514e-05  1.157607e-04        -        -        -
+
+weno4-rk4-uniform-L2    spacing 1/32 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    33 steps    t=1    47.684 s process wall time    leaf blocks {'2': 64}
+Minimum density 0.942267722    minimum internal energy 0.853001955
+
+global    volume 1    32768 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.671977e-06  2.117540e-06  7.999993e-06    4.222    4.186    4.065
+  momentum      2.450543e-06  2.686150e-06  7.271020e-06    4.281    4.275    4.313
+  momentum_x    1.270981e-06  1.629684e-06  6.021260e-06    4.248    4.222    4.247
+  momentum_y    1.382931e-06  1.652706e-06  4.549717e-06    4.268    4.269    4.018
+  momentum_z    1.069052e-06  1.352072e-06  5.625309e-06    4.361    4.354    3.810
+  gas_energy    1.940603e-06  2.373090e-06  7.324535e-06    4.363    4.350    4.253
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.655349e-06  2.095837e-06  7.523720e-06    4.222    4.186    4.066
+  momentum      9.235732e-06  1.007681e-05  2.318710e-05    4.281    4.275    4.314
+  momentum_x    6.685921e-06  8.472747e-06  2.335624e-05    4.248    4.222    4.250
+  momentum_y    8.588882e-06  1.013859e-05  2.023440e-05    4.268    4.270    4.024
+  momentum_z    1.302297e-05  1.562362e-05  3.836615e-05    4.361    4.355    3.816
+  gas_energy    1.871530e-06  2.283538e-06  6.060908e-06    4.363    4.351    4.255
+
+weno2-rk2-graded-L1    spacing 1/16 coarse, 1/32 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    16.811 s process wall time    leaf blocks {'1': 4, '2': 32}
+Minimum density 0.941416735    minimum internal energy 0.853445075
+
+global    volume 1    18432 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.509252e-03  2.059253e-03  8.172810e-03        -        -        -
+  momentum      1.774954e-03  2.057187e-03  6.339890e-03        -        -        -
+  momentum_x    9.631434e-04  1.236906e-03  5.433086e-03        -        -        -
+  momentum_y    7.622022e-04  1.005308e-03  3.769450e-03        -        -        -
+  momentum_z    9.464462e-04  1.300554e-03  5.664551e-03        -        -        -
+  gas_energy    1.370392e-03  1.804294e-03  7.284822e-03        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.494242e-03  2.038150e-03  7.687345e-03        -        -        -
+  momentum      6.689903e-03  7.717912e-03  2.021775e-02        -        -        -
+  momentum_x    5.066558e-03  6.431056e-03  2.111665e-02        -        -        -
+  momentum_y    4.733763e-03  6.167425e-03  1.676424e-02        -        -        -
+  momentum_z    1.152942e-02  1.503215e-02  3.880356e-02        -        -        -
+  gas_energy    1.321614e-03  1.736228e-03  6.028046e-03        -        -        -
+
+interface_strip    volume 0.0625    1280 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.616169e-03  3.150661e-03  8.172810e-03        -        -        -
+  momentum      2.392821e-03  2.638250e-03  6.339890e-03        -        -        -
+  momentum_x    1.032695e-03  1.328560e-03  5.433086e-03        -        -        -
+  momentum_y    9.732912e-04  1.225731e-03  3.769450e-03        -        -        -
+  momentum_z    1.550297e-03  1.921685e-03  5.664551e-03        -        -        -
+  gas_energy    1.912909e-03  2.339760e-03  7.088204e-03        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.567887e-03  3.091826e-03  7.687345e-03        -        -        -
+  momentum      9.718750e-03  1.066529e-02  2.241600e-02        -        -        -
+  momentum_x    6.179060e-03  7.849017e-03  2.515852e-02        -        -        -
+  momentum_y    5.944478e-03  7.417543e-03  1.813162e-02        -        -        -
+  momentum_z    2.286407e-02  2.656334e-02  4.796806e-02        -        -        -
+  gas_energy    1.877385e-03  2.291746e-03  6.070498e-03        -        -        -
+
+interface_coarse    volume 0.0625    256 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.881556e-03  3.421781e-03  8.172810e-03        -        -        -
+  momentum      2.486029e-03  2.730118e-03  6.299642e-03        -        -        -
+  momentum_x    9.033822e-04  1.160399e-03  3.349278e-03        -        -        -
+  momentum_y    1.023093e-03  1.282311e-03  3.769450e-03        -        -        -
+  momentum_z    1.716453e-03  2.112509e-03  5.664551e-03        -        -        -
+  gas_energy    2.145293e-03  2.631996e-03  7.088204e-03        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.823646e-03  3.352339e-03  7.689122e-03        -        -        -
+  momentum      1.009915e-02  1.103964e-02  2.234601e-02        -        -        -
+  momentum_x    5.349127e-03  6.787670e-03  1.550921e-02        -        -        -
+  momentum_y    6.325536e-03  7.858031e-03  1.872951e-02        -        -        -
+  momentum_z    2.511033e-02  2.901098e-02  4.796806e-02        -        -        -
+  gas_energy    2.113933e-03  2.588246e-03  6.105581e-03        -        -        -
+
+interface_fine    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.350783e-03  2.853900e-03  7.798830e-03        -        -        -
+  momentum      2.299614e-03  2.543066e-03  6.339890e-03        -        -        -
+  momentum_x    1.162008e-03  1.477707e-03  5.433086e-03        -        -        -
+  momentum_y    9.234893e-04  1.166410e-03  3.565136e-03        -        -        -
+  momentum_z    1.384141e-03  1.709694e-03  4.472019e-03        -        -        -
+  gas_energy    1.680524e-03  2.005380e-03  5.906168e-03        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.311270e-03  2.805254e-03  7.335580e-03        -        -        -
+  momentum      9.338492e-03  1.027774e-02  2.241600e-02        -        -        -
+  momentum_x    7.026617e-03  8.819232e-03  2.526065e-02        -        -        -
+  momentum_y    5.572573e-03  6.972593e-03  1.714884e-02        -        -        -
+  momentum_z    2.058098e-02  2.378992e-02  3.800957e-02        -        -        -
+  gas_energy    1.642727e-03  1.956502e-03  5.058175e-03        -        -        -
+
+weno2-rk2-graded-L2    spacing 1/32 coarse, 1/64 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    396 steps    t=1    283.866 s process wall time    leaf blocks {'2': 32, '3': 256}
+Minimum density 0.94195953    minimum internal energy 0.852661159
+
+global    volume 1    147456 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.337113e-04  6.009541e-04  2.986744e-03    1.799    1.777    1.452
+  momentum      4.888610e-04  5.765568e-04  2.059141e-03    1.860    1.835    1.622
+  momentum_x    2.620442e-04  3.477657e-04  1.665147e-03    1.878    1.831    1.706
+  momentum_y    2.130245e-04  2.911526e-04  1.448580e-03    1.839    1.788    1.380
+  momentum_z    2.586940e-04  3.559592e-04  1.817388e-03    1.871    1.869    1.640
+  gas_energy    3.740915e-04  4.963227e-04  2.080600e-03    1.873    1.862    1.808
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.293979e-04  5.947945e-04  2.808872e-03    1.799    1.777    1.452
+  momentum      1.842415e-03  2.162846e-03  6.563571e-03    1.860    1.835    1.623
+  momentum_x    1.378468e-03  1.808010e-03  6.459044e-03    1.878    1.831    1.709
+  momentum_y    1.323018e-03  1.786055e-03  6.439192e-03    1.839    1.788    1.380
+  momentum_z    3.151359e-03  4.112961e-03  1.239508e-02    1.871    1.870    1.646
+  gas_energy    3.607762e-04  4.775920e-04  1.721509e-03    1.873    1.862    1.808
+
+interface_strip    volume 0.03125    5120 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       7.401073e-04  9.202254e-04  2.907037e-03    1.822    1.776    1.491
+  momentum      6.883859e-04  7.655834e-04  2.059141e-03    1.797    1.785    1.622
+  momentum_x    3.061868e-04  4.028145e-04  1.665147e-03    1.754    1.722    1.706
+  momentum_y    2.887659e-04  3.599455e-04  1.093945e-03    1.753    1.768    1.785
+  momentum_z    4.303795e-04  5.424922e-04  1.817388e-03    1.849    1.825    1.640
+  gas_energy    5.165806e-04  6.323208e-04  2.080600e-03    1.889    1.888    1.768
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       7.265836e-04  9.032066e-04  2.733912e-03    1.821    1.775    1.492
+  momentum      2.797951e-03  3.096953e-03  7.284629e-03    1.796    1.784    1.622
+  momentum_x    1.837956e-03  2.387015e-03  7.714830e-03    1.749    1.717    1.705
+  momentum_y    1.759801e-03  2.173379e-03  5.286911e-03    1.756    1.771    1.778
+  momentum_z    6.370244e-03  7.519677e-03  1.540628e-02    1.844    1.821    1.639
+  gas_energy    5.067458e-04  6.190511e-04  1.783032e-03    1.889    1.888    1.767
+
+interface_coarse    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       8.220004e-04  9.981605e-04  2.907037e-03    1.810    1.777    1.491
+  momentum      6.896581e-04  7.706149e-04  1.866444e-03    1.850    1.825    1.755
+  momentum_x    2.748699e-04  3.629686e-04  1.441059e-03    1.717    1.677    1.217
+  momentum_y    2.930795e-04  3.619896e-04  1.093945e-03    1.804    1.825    1.785
+  momentum_z    4.483441e-04  5.753821e-04  1.817388e-03    1.937    1.876    1.640
+  gas_energy    5.644218e-04  6.947626e-04  2.080600e-03    1.926    1.922    1.768
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       8.062842e-04  9.788652e-04  2.733969e-03    1.808    1.776    1.492
+  momentum      2.803872e-03  3.118252e-03  6.613499e-03    1.849    1.824    1.757
+  momentum_x    1.641832e-03  2.140731e-03  6.676601e-03    1.704    1.665    1.216
+  momentum_y    1.796971e-03  2.199336e-03  5.368188e-03    1.816    1.837    1.803
+  momentum_z    6.612477e-03  7.952372e-03  1.540628e-02    1.925    1.867    1.639
+  gas_energy    5.548185e-04  6.815663e-04  1.787860e-03    1.930    1.925    1.772
+
+interface_fine    volume 0.015625    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       6.582142e-04  8.350480e-04  2.842734e-03    1.837    1.773    1.456
+  momentum      6.871137e-04  7.605187e-04  2.059141e-03    1.743    1.742    1.622
+  momentum_x    3.375038e-04  4.390589e-04  1.665147e-03    1.784    1.751    1.706
+  momentum_y    2.844523e-04  3.578897e-04  1.045081e-03    1.699    1.704    1.770
+  momentum_z    4.124150e-04  5.074751e-04  1.603913e-03    1.747    1.752    1.479
+  gas_energy    4.687395e-04  5.629956e-04  1.574485e-03    1.842    1.833    1.907
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       6.467453e-04  8.203050e-04  2.673439e-03    1.837    1.774    1.456
+  momentum      2.792033e-03  3.075532e-03  7.284629e-03    1.742    1.741    1.622
+  momentum_x    2.036033e-03  2.614265e-03  7.737526e-03    1.787    1.754    1.707
+  momentum_y    1.723079e-03  2.147753e-03  5.050757e-03    1.693    1.699    1.764
+  momentum_z    6.126270e-03  7.054939e-03  1.361419e-02    1.748    1.754    1.481
+  gas_energy    4.588707e-04  5.500662e-04  1.349302e-03    1.840    1.831    1.906
+
+weno2-rk2-uniform-L1    spacing 1/16 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    99 steps    t=1    2.333 s process wall time    leaf blocks {'1': 8}
+Minimum density 0.941385396    minimum internal energy 0.853933607
+
+global    volume 1    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.024033e-03  2.619031e-03  9.243917e-03        -        -        -
+  momentum      2.384529e-03  2.601767e-03  6.742332e-03        -        -        -
+  momentum_x    1.160361e-03  1.422932e-03  4.641354e-03        -        -        -
+  momentum_y    1.130322e-03  1.455899e-03  6.699647e-03        -        -        -
+  momentum_z    1.278741e-03  1.620128e-03  5.205475e-03        -        -        -
+  gas_energy    1.875009e-03  2.381381e-03  9.034406e-03        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.003903e-03  2.592196e-03  8.696839e-03        -        -        -
+  momentum      8.987999e-03  9.761848e-03  2.152779e-02        -        -        -
+  momentum_x    6.104012e-03  7.398726e-03  1.803944e-02        -        -        -
+  momentum_y    7.020019e-03  8.932401e-03  2.991923e-02        -        -        -
+  momentum_z    1.557736e-02  1.873061e-02  3.565878e-02        -        -        -
+  gas_energy    1.808270e-03  2.291568e-03  7.487177e-03        -        -        -
+
+weno2-rk2-uniform-L2    spacing 1/32 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    28.336 s process wall time    leaf blocks {'2': 64}
+Minimum density 0.941388709    minimum internal energy 0.8527741
+
+global    volume 1    32768 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.912496e-04  7.616373e-04  3.147970e-03    1.775    1.782    1.554
+  momentum      6.638551e-04  7.295821e-04  2.483087e-03    1.845    1.834    1.441
+  momentum_x    3.333166e-04  4.171228e-04  1.556494e-03    1.800    1.770    1.576
+  momentum_y    3.088795e-04  4.005338e-04  2.452944e-03    1.872    1.862    1.450
+  momentum_z    3.487908e-04  4.448272e-04  1.591826e-03    1.874    1.865    1.709
+  gas_energy    5.254806e-04  6.603396e-04  2.874761e-03    1.835    1.851    1.652
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.853695e-04  7.538312e-04  2.960559e-03    1.775    1.782    1.555
+  momentum      2.501971e-03  2.736951e-03  7.918504e-03    1.845    1.835    1.443
+  momentum_x    1.753392e-03  2.168627e-03  6.037583e-03    1.800    1.770    1.579
+  momentum_y    1.918339e-03  2.457091e-03  1.090922e-02    1.872    1.862    1.456
+  momentum_z    4.248900e-03  5.140121e-03  1.085669e-02    1.874    1.866    1.716
+  gas_energy    5.067767e-04  6.354207e-04  2.378808e-03    1.835    1.851    1.654
+
+weno1-rk1-graded-L1    spacing 1/16 coarse, 1/32 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    8.349 s process wall time    leaf blocks {'1': 4, '2': 32}
+Minimum density 0.94343411    minimum internal energy 0.863827556
+
+global    volume 1    18432 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.413173e-03  6.790515e-03  1.978696e-02        -        -        -
+  momentum      6.967291e-03  7.694604e-03  1.793720e-02        -        -        -
+  momentum_x    3.777841e-03  4.493426e-03  1.188267e-02        -        -        -
+  momentum_y    3.534492e-03  4.374230e-03  1.440680e-02        -        -        -
+  momentum_z    3.383705e-03  4.458943e-03  1.353215e-02        -        -        -
+  gas_energy    5.692079e-03  7.394437e-03  2.642885e-02        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.359337e-03  6.720926e-03  1.861161e-02        -        -        -
+  momentum      2.626012e-02  2.886771e-02  5.720127e-02        -        -        -
+  momentum_x    1.987310e-02  2.336272e-02  4.618411e-02        -        -        -
+  momentum_y    2.195146e-02  2.683530e-02  6.407277e-02        -        -        -
+  momentum_z    4.121962e-02  5.153764e-02  9.269858e-02        -        -        -
+  gas_energy    5.489477e-03  7.115483e-03  2.186935e-02        -        -        -
+
+interface_strip    volume 0.0625    1280 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       9.560546e-03  1.083214e-02  1.978696e-02        -        -        -
+  momentum      8.521768e-03  8.957430e-03  1.539710e-02        -        -        -
+  momentum_x    3.501035e-03  4.095293e-03  9.017091e-03        -        -        -
+  momentum_y    4.742562e-03  5.566771e-03  1.322724e-02        -        -        -
+  momentum_z    4.847928e-03  5.698700e-03  1.269020e-02        -        -        -
+  gas_energy    5.828767e-03  7.471010e-03  2.146449e-02        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       9.384103e-03  1.062986e-02  1.861161e-02        -        -        -
+  momentum      3.461225e-02  3.621098e-02  5.443965e-02        -        -        -
+  momentum_x    2.094821e-02  2.419463e-02  4.175467e-02        -        -        -
+  momentum_y    2.896569e-02  3.368746e-02  6.362500e-02        -        -        -
+  momentum_z    7.149814e-02  7.877278e-02  1.074620e-01        -        -        -
+  gas_energy    5.720525e-03  7.317698e-03  1.838267e-02        -        -        -
+
+interface_coarse    volume 0.0625    256 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.024189e-02  1.150095e-02  1.978696e-02        -        -        -
+  momentum      9.158181e-03  9.527699e-03  1.539710e-02        -        -        -
+  momentum_x    3.536832e-03  4.092009e-03  7.609499e-03        -        -        -
+  momentum_y    5.039379e-03  5.910874e-03  1.322724e-02        -        -        -
+  momentum_z    5.406533e-03  6.252525e-03  1.269020e-02        -        -        -
+  gas_energy    6.548591e-03  8.354029e-03  2.146449e-02        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       1.003606e-02  1.126754e-02  1.861591e-02        -        -        -
+  momentum      3.720384e-02  3.852668e-02  5.461640e-02        -        -        -
+  momentum_x    2.094237e-02  2.393590e-02  3.523665e-02        -        -        -
+  momentum_y    3.115725e-02  3.622197e-02  6.572300e-02        -        -        -
+  momentum_z    7.909322e-02  8.586561e-02  1.074620e-01        -        -        -
+  gas_energy    6.452865e-03  8.215165e-03  1.848891e-02        -        -        -
+
+interface_fine    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       8.879206e-03  1.011922e-02  1.931055e-02        -        -        -
+  momentum      7.885354e-03  8.348298e-03  1.474889e-02        -        -        -
+  momentum_x    3.465239e-03  4.098575e-03  9.017091e-03        -        -        -
+  momentum_y    4.445745e-03  5.199948e-03  1.159806e-02        -        -        -
+  momentum_z    4.289322e-03  5.084909e-03  1.095981e-02        -        -        -
+  gas_energy    5.108944e-03  6.468553e-03  1.679815e-02        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       8.729961e-03  9.946735e-03  1.816350e-02        -        -        -
+  momentum      3.202160e-02  3.373945e-02  5.214777e-02        -        -        -
+  momentum_x    2.095417e-02  2.446107e-02  4.192416e-02        -        -        -
+  momentum_y    2.682677e-02  3.108436e-02  5.578843e-02        -        -        -
+  momentum_z    6.377848e-02  7.075508e-02  9.315202e-02        -        -        -
+  gas_energy    4.994036e-03  6.310892e-03  1.438632e-02        -        -        -
+
+weno1-rk1-graded-L2    spacing 1/32 coarse, 1/64 fine
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    396 steps    t=1    141.206 s process wall time    leaf blocks {'2': 32, '3': 256}
+Minimum density 0.942934337    minimum internal energy 0.857191695
+
+global    volume 1    147456 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.844763e-03  3.613949e-03  1.118586e-02    0.928    0.910    0.823
+  momentum      3.676800e-03  4.078184e-03  9.824342e-03    0.922    0.916    0.869
+  momentum_x    1.954267e-03  2.316879e-03  6.226248e-03    0.951    0.956    0.932
+  momentum_y    1.910502e-03  2.368821e-03  8.245336e-03    0.888    0.885    0.805
+  momentum_z    1.809546e-03  2.377466e-03  7.530669e-03    0.903    0.907    0.846
+  gas_energy    2.917124e-03  3.765061e-03  1.361484e-02    0.964    0.974    0.957
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       2.816472e-03  3.576908e-03  1.051970e-02    0.928    0.910    0.823
+  momentum      1.385709e-02  1.529855e-02  3.131538e-02    0.922    0.916    0.869
+  momentum_x    1.028031e-02  1.204530e-02  2.415138e-02    0.951    0.956    0.935
+  momentum_y    1.186544e-02  1.453136e-02  3.665195e-02    0.888    0.885    0.806
+  momentum_z    2.204352e-02  2.747063e-02  5.136122e-02    0.903    0.908    0.852
+  gas_energy    2.813293e-03  3.622971e-03  1.126505e-02    0.964    0.974    0.957
+
+interface_strip    volume 0.03125    5120 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.100401e-03  5.836051e-03  1.090104e-02    0.906    0.892    0.860
+  momentum      4.769216e-03  5.000846e-03  8.764495e-03    0.837    0.841    0.813
+  momentum_x    1.948296e-03  2.277713e-03  5.047811e-03    0.846    0.846    0.837
+  momentum_y    2.720041e-03  3.168446e-03  7.490674e-03    0.802    0.813    0.820
+  momentum_z    2.709100e-03  3.127528e-03  6.808138e-03    0.840    0.866    0.898
+  gas_energy    3.027708e-03  3.856292e-03  1.053756e-02    0.945    0.954    1.026
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.007204e-03  5.728118e-03  1.025184e-02    0.906    0.892    0.860
+  momentum      1.938452e-02  2.022952e-02  3.100618e-02    0.836    0.840    0.812
+  momentum_x    1.169509e-02  1.349737e-02  2.338712e-02    0.841    0.842    0.836
+  momentum_y    1.657651e-02  1.913133e-02  3.620158e-02    0.805    0.816    0.814
+  momentum_z    4.009862e-02  4.335178e-02  5.771366e-02    0.834    0.862    0.897
+  gas_energy    2.970066e-03  3.775365e-03  9.030476e-03    0.946    0.955    1.025
+
+interface_coarse    volume 0.03125    1024 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.604106e-03  6.351877e-03  1.090104e-02    0.870    0.856    0.860
+  momentum      4.962840e-03  5.162154e-03  8.568381e-03    0.884    0.884    0.846
+  momentum_x    1.950158e-03  2.254394e-03  4.160464e-03    0.859    0.860    0.871
+  momentum_y    2.791066e-03  3.251236e-03  7.490674e-03    0.852    0.862    0.820
+  momentum_z    2.906897e-03  3.315872e-03  6.808138e-03    0.895    0.915    0.898
+  gas_energy    3.280951e-03  4.178852e-03  1.053756e-02    0.997    0.999    1.026
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       5.496958e-03  6.229089e-03  1.025206e-02    0.868    0.855    0.861
+  momentum      2.017691e-02  2.088838e-02  3.036094e-02    0.883    0.883    0.847
+  momentum_x    1.164854e-02  1.329606e-02  1.927593e-02    0.846    0.848    0.870
+  momentum_y    1.711299e-02  1.975350e-02  3.675812e-02    0.864    0.875    0.838
+  momentum_z    4.287285e-02  4.582876e-02  5.771366e-02    0.883    0.906    0.897
+  gas_energy    3.225127e-03  4.099478e-03  9.054924e-03    1.001    1.003    1.030
+
+interface_fine    volume 0.015625    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.596697e-03  5.269976e-03  1.011379e-02    0.950    0.941    0.933
+  momentum      4.575592e-03  4.834159e-03  8.764495e-03    0.785    0.788    0.751
+  momentum_x    1.946434e-03  2.300796e-03  5.047811e-03    0.832    0.833    0.837
+  momentum_y    2.649016e-03  3.083435e-03  7.015059e-03    0.747    0.754    0.725
+  momentum_z    2.511302e-03  2.927090e-03  6.220276e-03    0.772    0.797    0.817
+  gas_energy    2.774465e-03  3.504166e-03  9.184951e-03    0.881    0.884    0.871
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       4.516603e-03  5.176933e-03  9.511478e-03    0.951    0.942    0.933
+  momentum      1.859256e-02  1.954930e-02  3.100618e-02    0.784    0.787    0.750
+  momentum_x    1.174210e-02  1.369950e-02  2.345592e-02    0.836    0.836    0.838
+  momentum_y    1.604650e-02  1.850418e-02  3.390299e-02    0.741    0.748    0.719
+  momentum_z    3.730445e-02  4.069252e-02  5.279840e-02    0.774    0.798    0.819
+  gas_energy    2.716052e-03  3.423692e-03  7.871318e-03    0.879    0.882    0.870
+
+weno1-rk1-uniform-L1    spacing 1/16 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    99 steps    t=1    1.586 s process wall time    leaf blocks {'1': 8}
+Minimum density 0.9430783    minimum internal energy 0.864601516
+
+global    volume 1    4096 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       6.547670e-03  8.065577e-03  2.008825e-02        -        -        -
+  momentum      8.505912e-03  9.223299e-03  1.913245e-02        -        -        -
+  momentum_x    4.551463e-03  5.363763e-03  1.247689e-02        -        -        -
+  momentum_y    4.406206e-03  5.369390e-03  1.535656e-02        -        -        -
+  momentum_z    4.021822e-03  5.241082e-03  1.381546e-02        -        -        -
+  gas_energy    7.242084e-03  9.050102e-03  2.872542e-02        -        -        -
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       6.482552e-03  7.982937e-03  1.889937e-02        -        -        -
+  momentum      3.206131e-02  3.460588e-02  6.108856e-02        -        -        -
+  momentum_x    2.394270e-02  2.788960e-02  4.849361e-02        -        -        -
+  momentum_y    2.736535e-02  3.294290e-02  6.857921e-02        -        -        -
+  momentum_z    4.899303e-02  6.059317e-02  9.463929e-02        -        -        -
+  gas_energy    6.984311e-03  8.708780e-03  2.380591e-02        -        -        -
+
+weno1-rk1-uniform-L2    spacing 1/32 uniform
+Git 547dfdd3ab3986f5c495f5426e8a95e359a33bdf    198 steps    t=1    13.202 s process wall time    leaf blocks {'2': 64}
+Minimum density 0.942945323    minimum internal energy 0.857668565
+
+global    volume 1    32768 sampled cells
+  absolute                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.476543e-03  4.307795e-03  1.139809e-02    0.913    0.905    0.818
+  momentum      4.539336e-03  4.965543e-03  1.056199e-02    0.906    0.893    0.857
+  momentum_x    2.377524e-03  2.829113e-03  7.015564e-03    0.937    0.923    0.831
+  momentum_y    2.429555e-03  2.979112e-03  8.780249e-03    0.859    0.850    0.807
+  momentum_z    2.135586e-03  2.788840e-03  7.653085e-03    0.913    0.910    0.852
+  gas_energy    3.655617e-03  4.578411e-03  1.499569e-02    0.986    0.983    0.938
+  relative                L1            L2          Linf    p(L1)    p(L2)  p(Linf)
+  density       3.441968e-03  4.263644e-03  1.071951e-02    0.913    0.905    0.818
+  momentum      1.710808e-02  1.862772e-02  3.368194e-02    0.906    0.894    0.859
+  momentum_x    1.250682e-02  1.470860e-02  2.721311e-02    0.937    0.923    0.833
+  momentum_y    1.508909e-02  1.827549e-02  3.904925e-02    0.859    0.850    0.812
+  momentum_z    2.601528e-02  3.222594e-02  5.219613e-02    0.913    0.911    0.858
+  gas_energy    3.525500e-03  4.405638e-03  1.240864e-02    0.986    0.983    0.940

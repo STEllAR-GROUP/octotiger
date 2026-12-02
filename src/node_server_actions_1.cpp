@@ -11,6 +11,7 @@
 #include "octotiger/future.hpp"
 #include "octotiger/node_client.hpp"
 #include "octotiger/node_registry.hpp"
+#include "octotiger/weno_amr_exchange.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/profiler.hpp"
@@ -51,7 +52,8 @@ std::pair<real, real> node_server::amr_error() {
 			sum.second += tmp.second;
 		}
 	} else {
-		sum = grid_ptr->amr_error();
+		sum = opts().hydro_reconstruction == "legacy" ? grid_ptr->amr_error() :
+            weno_amr::amr_error(my_location,*grid_ptr);
 	}
 	return sum;
 }
@@ -130,7 +132,8 @@ future<hpx::id_type> node_server::create_child(hpx::id_type const &locality, int
 		hpx::id_type child_id = child_idf.get();
 		node_client child = child_id;
 		{
-			std::array<integer, NDIM> lb = {2 * H_BW, 2 * H_BW, 2 * H_BW};
+			const integer fine_start = 2 * grid_ptr->ghost_width();
+			std::array<integer, NDIM> lb = {fine_start, fine_start, fine_start};
 			std::array<integer, NDIM> ub;
 			lb[XDIM] += (1 & (ci >> 0)) * (INX);
 			lb[YDIM] += (1 & (ci >> 1)) * (INX);
@@ -266,6 +269,7 @@ node_count_type node_server::regrid(const hpx::id_type &root_gid, real omega, re
 	tstart = timer.elapsed();
 	printf("forming tree connections\n");
 	a.amr_bnd = form_tree(hpx::unmanaged(root_gid));
+	if (opts().hydro_reconstruction != "legacy") weno_amr::rebuild();
 	printf("%lu amr boundaries\n", a.amr_bnd);
 	tstop = timer.elapsed();
 	printf("Formed tree in %f seconds\n", real(tstop - tstart));

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "safe_real.hpp"
+#include "octotiger/unitiger/field_storage.hpp"
 
 //#define SAFE_MATH_ON
 #include "../../octotiger/safe_math.hpp"
@@ -21,6 +22,7 @@ using std::launch;
 
 #include "octotiger/unitiger/cell_geometry.hpp"
 #include "octotiger/unitiger/util.hpp"
+#include "octotiger/unitiger/time_integrator.hpp"
 
 
 
@@ -46,20 +48,18 @@ struct timestep_t {
 
 namespace hydro {
 
-using x_type = std::vector<std::vector<safe_real>>;
 
 using flux_type = std::vector<std::vector<std::vector<safe_real>>>;
 
 template<int NDIM>
 using recon_type =std::vector<std::vector<std::vector<safe_real>>>;
 
-using state_type = std::vector<std::vector<safe_real>>;
 }
 
 template<int NDIM, int INX, class PHYSICS>
 struct hydro_computer: public cell_geometry<NDIM, INX> {
 
-	void reconstruct_ppm(std::vector<std::vector<safe_real>> &q, const std::vector<safe_real> &u, bool smooth, bool disc_detect,
+	void reconstruct_ppm(std::vector<std::vector<safe_real>> &q, const ::hydro::field_type &u, bool smooth, bool disc_detect,
 			const std::vector<std::vector<double>> &disc);
 
 	using geo = cell_geometry<NDIM,INX>;
@@ -73,15 +73,17 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 	const hydro::recon_type<NDIM>& reconstruct_cuda(hydro::state_type &U, const hydro::x_type&, safe_real);
 //#endif
 
-	timestep_t flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
+	template<class Flux>
+	timestep_t flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, Flux &F, hydro::x_type &X, safe_real omega);
 	timestep_t flux_experimental(const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X, safe_real omega);
 
 	void post_process(hydro::state_type &U, const hydro::state_type &X, safe_real dx);
 
 	void boundaries(hydro::state_type &U, const hydro::x_type &X);
 
-	void advance(const hydro::state_type &U0, hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type &X, safe_real dx, safe_real dt,
-			safe_real beta, safe_real omega);
+	template<class Flux>
+	void advance(hydro::state_type &saved, hydro::state_type &U, const Flux &F, const hydro::x_type &X, safe_real dx, safe_real dt,
+			unitiger_time::stage_coefficients stage, safe_real omega);
 
 	void output(const hydro::state_type &U, const hydro::x_type &X, int num, safe_real);
 
@@ -89,13 +91,15 @@ struct hydro_computer: public cell_geometry<NDIM, INX> {
 
 	void outputQ(const hydro::recon_type<NDIM> &Q, int num, std::string test_type);
 
-	void outputF(const hydro::flux_type &Fl, int num, std::string test_type);
+	template<class Flux>
+	void outputF(const Flux &Fl, int num, std::string test_type);
 
 	int compareU(const hydro::state_type &U, int num, std::string test_type);
 
 	int compareQ(const hydro::recon_type<NDIM> &Q, int num, std::string test_type);
 
-	int compareF(const hydro::flux_type &Fl, int num, std::string test_type);
+	template<class Flux>
+	int compareF(const Flux &Fl, int num, std::string test_type);
 
 	void use_smooth_recon(int field);
 

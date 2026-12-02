@@ -1,0 +1,78 @@
+Unitiger sinusoidal contact wave convergence study
+Started 2026-12-01 19:31:19 CST
+Git revision e7b8df86501df3d98adc5200cbcd53b2837b445c
+Serial CPU hydro, one thread
+CPU Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz, allowed logical CPUs 1
+Reconstruction: weno4 (5-cell CWENO4, one point per face)
+Time integrator: rk4 (10-stage SSPRK(10,4))
+3D CWENO/HLLC SIMD width: 8
+HLLC SIMD layout: faces
+Full-step CFL = 1 (RK3 baseline 1/6, SSP coefficient 6).
+Riemann solver: hllc (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.
+Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.
+Relative errors divide by the corresponding exact norm on the same grid.
+Orders p = log2(coarse error / fine error).
+Smooth periodic contact wave on [-0.5,0.5].
+Velocity 0.5, pressure 1. Density is 1 + 0.1*sin(2*pi*(x-0.5*t)).
+Cold WD plus gamma=1.4 thermal gas, A=0.25 and B=1 in code units.
+EOS energy integrated by 10-point Gauss-Legendre quadrature over the analytic density wave.
+Contact pressure diagnostic evaluates the EOS at the cell-averaged conserved state.
+Periodic boundaries, 10-stage SSPRK(10,4), final time 1.
+Exact conserved cell averages of the advected profile supply the reference.
+Evolution measures single-thread wall time, excluding initialization and reference evaluation.
+
+Grid 16 cells, 29 steps, final time 1
+Evolution 0.010168 s, 45634 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 5.14789e-06, max |u-0.5| 1.30338e-06
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           2.88202e-04  3.13794e-04  4.64502e-04  2.88202e-04  3.13023e-04  4.23256e-04            -            -            -            -            -            -
+momentum x        1.44095e-04  1.56910e-04  2.32428e-04  2.88189e-04  3.13049e-04  4.23578e-04            -            -            -            -            -            -
+total gas energy  6.47329e-05  7.03587e-05  1.00218e-04  2.72334e-05  2.95996e-05  4.17818e-05            -            -            -            -            -            -
+
+Grid 32 cells, 57 steps, final time 1
+Evolution 0.032454 s, 56203 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 9.14392e-07, max |u-0.5| 5.90780e-08
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           1.62718e-05  1.88513e-05  3.02504e-05  1.62718e-05  1.88045e-05  2.75164e-05        4.147        4.057        3.941        4.147        4.057        3.943
+momentum x        8.13560e-06  9.42742e-06  1.51649e-05  1.62712e-05  1.88080e-05  2.75886e-05        4.147        4.057        3.938        4.147        4.057        3.940
+total gas energy  3.64901e-06  4.21612e-06  6.55591e-06  1.53516e-06  1.77370e-06  2.73274e-06        4.149        4.061        3.934        4.149        4.061        3.934
+
+Grid 64 cells, 113 steps, final time 1
+Evolution 0.125552 s, 57601 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 1.99547e-07, max |u-0.5| 4.03874e-09
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           9.23456e-07  1.09586e-06  1.81503e-06  9.23456e-07  1.09313e-06  1.65027e-06        4.139        4.105        4.059        4.139        4.105        4.060
+momentum x        4.61715e-07  5.48074e-07  9.10701e-07  9.23431e-07  1.09342e-06  1.65606e-06        4.139        4.104        4.058        4.139        4.104        4.058
+total gas energy  2.05947e-07  2.44623e-07  4.02489e-07  8.66430e-08  1.02912e-07  1.67765e-07        4.147        4.107        4.026        4.147        4.107        4.026
+
+Grid 128 cells, 226 steps, final time 1
+Evolution 0.493770 s, 58586 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 4.80298e-08, max |u-0.5| 2.69545e-10
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           5.52305e-08  6.59616e-08  1.10319e-07  5.52305e-08  6.57973e-08  1.00294e-07        4.064        4.054        4.040        4.064        4.054        4.040
+momentum x        2.76120e-08  3.29906e-08  5.53910e-08  5.52240e-08  6.58168e-08  1.00715e-07        4.064        4.054        4.039        4.064        4.054        4.039
+total gas energy  1.23226e-08  1.47096e-08  2.46225e-08  5.18416e-09  6.18828e-09  1.02630e-08        4.063        4.056        4.031        4.063        4.056        4.031
+
+Grid 256 cells, 452 steps, final time 1
+Evolution 1.806876 s, 64040 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 1.19003e-08, max |u-0.5| 1.74757e-11
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           3.38883e-09  4.04925e-09  6.80443e-09  3.38883e-09  4.03916e-09  6.18590e-09        4.027        4.026        4.019        4.027        4.026        4.019
+momentum x        1.69431e-09  2.02525e-09  3.41802e-09  3.38863e-09  4.04041e-09  6.21463e-09        4.027        4.026        4.018        4.027        4.026        4.018
+total gas energy  7.55790e-10  9.02531e-10  1.52250e-09  3.17964e-10  3.79691e-10  6.34597e-10        4.027        4.027        4.015        4.027        4.027        4.015
+
+Grid 512 cells, 903 steps, final time 1
+Evolution 13.335020 s, 34671 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Contact equilibrium: max |p-1| 2.96849e-09, max |u-0.5| 1.11511e-12
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           2.09963e-10  2.50896e-10  4.22423e-10  2.09963e-10  2.50271e-10  3.84022e-10        4.013        4.012        4.010        4.013        4.012        4.010
+momentum x        1.04973e-10  1.25487e-10  2.12228e-10  2.09947e-10  2.50349e-10  3.85870e-10        4.013        4.012        4.009        4.013        4.012        4.009
+total gas energy  4.68214e-11  5.59068e-11  9.46172e-11  1.96980e-11  2.35197e-11  3.94377e-11        4.013        4.013        4.008        4.013        4.013        4.008
+
+Study complete.

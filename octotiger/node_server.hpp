@@ -136,10 +136,12 @@ private:
 	static node_count_type cumulative_node_count;
 	static bool static_initialized;
 	static std::atomic<integer> static_initializing;
-	void initialize(real, real);
+	void initialize(real, real, std::shared_ptr<grid> restored = {});
 	void send_hydro_amr_boundaries(bool energy_only=false);
-	void collect_hydro_boundaries(bool energy_only=false);
+	void collect_hydro_boundaries(bool energy_only=false, real stage_offset=0.0);
 	static void static_initialize();
+    static void register_hydro_traffic_counters();
+    timestep_t compute_stage_fluxes();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
 
@@ -156,11 +158,22 @@ public:
 		return step_num;
 	}
 	void exchange_interlevel_hydro_data();
-	void all_hydro_bounds();
-	void energy_hydro_bounds();
+	void all_hydro_bounds(real stage_offset=0.0);
+    void exchange_stage_boundaries(bool final_stage, real stage_offset);
+	void energy_hydro_bounds(real stage_offset=0.0);
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));
 	}
+    // Bit 2*d+s identifies a physical block face. The masks distinguish
+    // fine leaves adjacent to an aunt from coarse leaves adjacent to nieces.
+    std::pair<unsigned,unsigned> coarse_fine_face_masks() const {
+        unsigned fine=0,coarse=0;
+        for (const auto f : geo::face::full_set()) {
+            if (!aunts[f].empty()) fine |= 1u<<int(f);
+            if (nieces[f]==1) coarse |= 1u<<int(f);
+        }
+        return {fine,coarse};
+    }
 	bool refined() const {
 		return is_refined;
 	}

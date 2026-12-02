@@ -1,0 +1,71 @@
+Unitiger Sod shock tube convergence study
+Started 2026-12-01 19:27:38 CST
+Git revision e7b8df86501df3d98adc5200cbcd53b2837b445c
+Serial CPU hydro, one thread
+CPU Intel(R) Xeon(R) Gold 5118 CPU @ 2.30GHz, allowed logical CPUs 3
+Reconstruction: weno4 (5-cell CWENO4, one point per face)
+Time integrator: rk4 (10-stage SSPRK(10,4))
+3D CWENO/HLLC SIMD width: 8
+HLLC SIMD layout: faces
+Full-step CFL = 1 (RK3 baseline 1/6, SSP coefficient 6).
+Riemann solver: hllc (full Davis speeds; HLL then exact fallback). Energy flux includes mass flux times potential.
+Absolute L1 = sum(volume * |error|), L2 = sqrt(sum(volume * |error|^2)), Linf = max over cells of |error|.
+Relative errors divide by the corresponding exact norm on the same grid.
+Orders p = log2(coarse error / fine error).
+Planar Sod shock tube on [-2.5,2.5], diaphragm at x=0.
+Left (rho,u,p)=(1,0,1), right (0.125,0,0.1).
+IPR, gamma=1.4, five fixed equal mass fractions; R=9.1678984309116381e-08, a=1.4186089030965548e-26 in code units.
+General-EOS shock Hugoniot and isentropic rarefaction; exact FV integrals from x U - t F at both edges.
+Transmissive boundaries, 10-stage SSPRK(10,4), final time 1.
+Cell averages of the analytic Riemann solution supply the reference.
+Evolution measures single-thread wall time, excluding initialization and reference evaluation.
+
+Grid 16 cells, 6 steps, final time 1
+Evolution 0.001288 s, 74529 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           1.23316e-01  7.37943e-02  6.60284e-02  4.38455e-02  5.07796e-02  6.60284e-02            -            -            -            -            -            -
+momentum x        1.11680e-01  6.64130e-02  6.98820e-02  1.24089e-01  1.21762e-01  1.77803e-01            -            -            -            -            -            -
+total gas energy  3.32011e-01  2.11573e-01  2.41079e-01  4.22030e-02  5.18700e-02  8.43786e-02            -            -            -            -            -            -
+
+Grid 32 cells, 13 steps, final time 1
+Evolution 0.008115 s, 51265 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           7.41517e-02  5.03075e-02  5.99420e-02  2.63650e-02  3.45891e-02  5.99420e-02        0.734        0.553        0.140        0.734        0.554        0.140
+momentum x        6.62500e-02  5.07616e-02  6.44769e-02  7.36111e-02  9.21725e-02  1.64050e-01        0.753        0.388        0.116        0.753        0.402        0.116
+total gas energy  2.02190e-01  1.49798e-01  2.16008e-01  2.57010e-02  3.66650e-02  7.56035e-02        0.716        0.498        0.158        0.716        0.500        0.158
+
+Grid 64 cells, 27 steps, final time 1
+Evolution 0.029663 s, 58254 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           4.07344e-02  3.16554e-02  5.71065e-02  1.44834e-02  2.17623e-02  5.71065e-02        0.864        0.668        0.070        0.864        0.668        0.070
+momentum x        3.58086e-02  3.29860e-02  5.61223e-02  3.97874e-02  5.98623e-02  1.42794e-01        0.888        0.622        0.200        0.888        0.623        0.200
+total gas energy  1.04425e-01  9.13553e-02  1.53155e-01  1.32739e-02  2.23571e-02  5.36047e-02        0.953        0.713        0.496        0.953        0.714        0.496
+
+Grid 128 cells, 55 steps, final time 1
+Evolution 0.133564 s, 52709 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           2.04281e-02  1.91140e-02  5.28547e-02  7.26333e-03  1.31398e-02  5.28547e-02        0.996        0.728        0.112        0.996        0.728        0.112
+momentum x        1.73640e-02  1.98056e-02  5.01022e-02  1.92933e-02  3.59290e-02  1.27476e-01        1.044        0.736        0.164        1.044        0.736        0.164
+total gas energy  5.09082e-02  5.16729e-02  1.26637e-01  6.47111e-03  1.26449e-02  4.43234e-02        1.037        0.822        0.274        1.037        0.822        0.274
+
+Grid 256 cells, 111 steps, final time 1
+Evolution 0.742123 s, 38290 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           1.03362e-02  1.21799e-02  4.70431e-02  3.67510e-03  8.37267e-03  4.70431e-02        0.983        0.650        0.168        0.983        0.650        0.168
+momentum x        8.81384e-03  1.27878e-02  4.45656e-02  9.79315e-03  2.31858e-02  1.13389e-01        0.978        0.631        0.169        0.978        0.632        0.169
+total gas energy  2.52272e-02  3.06348e-02  1.14853e-01  3.20671e-03  7.49612e-03  4.01991e-02        1.013        0.754        0.141        1.013        0.754        0.141
+
+Grid 512 cells, 223 steps, final time 1
+Evolution 3.460809 s, 32991 cell-steps/s
+Fallbacks at face quadrature points: HLL 0, exact 0
+Field                  abs L1       abs L2     abs Linf       rel L1       rel L2     rel Linf    p(abs L1)    p(abs L2)  p(abs Linf)    p(rel L1)    p(rel L2)  p(rel Linf)
+density           6.34073e-03  1.10460e-02  6.23719e-02  2.25448e-03  7.59293e-03  6.23719e-02        0.705        0.141       -0.407        0.705        0.141       -0.407
+momentum x        5.60596e-03  1.19078e-02  5.90925e-02  6.22884e-03  2.15806e-02  1.50351e-01        0.653        0.103       -0.407        0.653        0.104       -0.407
+total gas energy  1.41281e-02  2.36928e-02  1.44300e-01  1.79587e-03  5.79719e-03  5.05054e-02        0.836        0.371       -0.329        0.836        0.371       -0.329
+
+Study complete.

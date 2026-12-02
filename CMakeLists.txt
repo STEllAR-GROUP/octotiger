@@ -136,6 +136,7 @@ unset(OCTOTIGER_CXX_DRIVER)
 find_package(HPX REQUIRED NO_CMAKE_PACKAGE_REGISTRY 1.8.1)
 find_package(CPPuddle REQUIRED)
 find_package(Silo REQUIRED)
+find_package(FFTW3 REQUIRED)
 find_package(Boost COMPONENTS filesystem program_options REQUIRED)
 add_library(octotiger_stacktrace STATIC src/stack_trace.cpp)
 target_include_directories(octotiger_stacktrace PUBLIC "${PROJECT_SOURCE_DIR}")
@@ -217,6 +218,8 @@ set(source_files
     src/geometry.cpp
     src/grid_amr.cpp
     src/grid.cpp
+    src/grid_layout.cpp
+    src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp
@@ -225,9 +228,11 @@ set(source_files
     src/node_client.cpp
     src/node_location.cpp
     src/node_registry.cpp
+    src/weno_amr_exchange.cpp
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
+    src/test_problems/amr/mms_norms.cpp
     src/node_server_actions_3.cpp
     src/physcon.cpp
     src/problem.cpp
@@ -266,6 +271,8 @@ set(source_files
     src/test_problems/sod/sod.cpp
     src/test_problems/sod/exact_sod.cpp
     src/test_problems/amr/amr.cpp
+    src/test_problems/amr/mms.cpp
+    src/unitiger/mms_profile.cpp
     src/test_problems/blast/sedov.cpp
 
     src/unitiger/hydro_impl/hydro_boundary_exchange.cpp # TODO Move to different location - it's not unitiger
@@ -351,7 +358,7 @@ set(header_files
     
 )
 
-list(APPEND octo_dependencies Silo::silo Vc::Vc Boost::boost Boost::program_options CPPuddle::buffer_manager CPPuddle::stream_manager)
+list(APPEND octo_dependencies FFTW3::fftw3 Silo::silo Vc::Vc Boost::boost Boost::program_options CPPuddle::buffer_manager CPPuddle::stream_manager)
 # Can't completely remove Vc yet. compute_multipole and compute_expansions currently only work with Vc
 #if(OCTOTIGER_WITH_Vc)
 #  list(APPEND octo_dependencies Vc::Vc )
@@ -542,7 +549,12 @@ function(octotiger_require_strict_fp)
 endfunction()
 octotiger_require_strict_fp(
   src/grid.cpp
+  src/grid_weno.cpp
+  src/weno_amr_exchange.cpp
   src/problem.cpp
+  src/test_problems/amr/mms_norms.cpp
+  src/test_problems/amr/mms.cpp
+  src/unitiger/mms_profile.cpp
   src/test_problems/wd_equilibrium.cpp)
 
 # Hydro library
@@ -577,15 +589,21 @@ if(OCTOTIGER_WITH_KOKKOS)
 
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
+    src/grid_layout.cpp
+    src/grid_weno.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp 
     src/node_client.cpp
     src/node_location.cpp
     src/node_registry.cpp
+    src/weno_amr_exchange.cpp
     src/node_server.cpp
     src/node_server_actions_1.cpp
     src/node_server_actions_2.cpp
+    src/test_problems/amr/mms_norms.cpp
+    src/test_problems/amr/mms.cpp
+    src/unitiger/mms_profile.cpp
     src/node_server_actions_3.cpp
     src/physcon.cpp 
     src/io/silo_out.cpp
@@ -667,17 +685,35 @@ if(OCTOTIGER_WITH_KOKKOS)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_KOKKOS)
 endif()
 
+# The packed reconstruction and Riemann kernels use the configured host ISA.
+# Scalar buffers keep their interfaces independent of the native SIMD width.
+add_library(unitiger_face_flux OBJECT src/unitiger/riemann_hllc_simd.cpp src/unitiger/cweno_face4.cpp)
+target_link_libraries(unitiger_face_flux PRIVATE hydrolib)
+target_compile_definitions(unitiger_face_flux PRIVATE OCTOTIGER_LIBRARY_EXPORTS)
+set_target_properties(unitiger_face_flux PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_sources(octolib PRIVATE $<TARGET_OBJECTS:unitiger_face_flux>)
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  separate_arguments(unitiger_face_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+  target_compile_options(unitiger_face_flux PRIVATE ${unitiger_face_arch}
+    -fno-fast-math -ffp-contract=off)
+endif()
+
 # Unitiger executable
 add_hpx_executable(
   unitiger
   DEPENDENCIES
-    Silo::silo hydrolib octolib
+    Silo::silo hydrolib octolib Boost::program_options FFTW3::fftw3
   SOURCES
     src/unitiger/main.cpp
+    src/unitiger/carbuncle.cpp
+    src/unitiger/mms_solver.cpp
+    src/unitiger/mms_study.cpp
+    src/unitiger/convergence_report.cpp
+    src/unitiger/sod_convergence.cpp
   HEADERS
     ${hydro_header_files}
 )
-set_property(TARGET octotiger PROPERTY FOLDER "Octo-Tiger")
+set_property(TARGET unitiger PROPERTY FOLDER "Octo-Tiger")
 
 foreach(target octotiger unitiger)
   target_link_libraries(${target} PRIVATE octotiger_stacktrace)
@@ -713,7 +749,7 @@ if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
   else()
     set(octotiger_host_fp_contract off)
   endif()
-  foreach(target octolib hydrolib)
+  foreach(target octolib hydrolib unitiger)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math;-ffp-contract=${octotiger_host_fp_contract}>")
   endforeach()
@@ -768,7 +804,7 @@ else()
       endif()
       target_compile_options(unitiger PRIVATE
         -Wno-ignored-attributes -Wno-attributes -Wno-deprecated-declarations
-        -Wno-unused-result -ffast-math -Wno-write-strings)
+        -Wno-unused-result -Wno-write-strings)
     elseif(${CMAKE_CXX_COMPILER_ID} STREQUAL Intel)
         #set(CMAKE_CXX_FLAGS_RELEASE "-Ofast -ipo -Wunused-result ")
         #set(CMAKE_EXE_LINKER_FLAGS_RELEASE "-Ofast -ipo")
@@ -1083,6 +1119,20 @@ if(OCTOTIGER_WITH_DOCU)
 endif()
 
 find_package(Git)
+# Capture exactly the sources in this Unitiger binary, including commits made
+# since configuration. The header changes only when the revision changes.
+add_custom_target(unitiger_revision
+  COMMAND "${CMAKE_COMMAND}" "-DGIT_EXECUTABLE=${GIT_EXECUTABLE}"
+    "-DSOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DOUTPUT=${PROJECT_BINARY_DIR}/unitiger_revision.hpp"
+    -P "${PROJECT_SOURCE_DIR}/cmake/UnitigerRevision.cmake"
+  BYPRODUCTS "${PROJECT_BINARY_DIR}/unitiger_revision.hpp"
+  VERBATIM)
+add_dependencies(octolib unitiger_revision)
+target_include_directories(octolib PRIVATE "${PROJECT_BINARY_DIR}")
+add_dependencies(unitiger unitiger_revision)
+target_include_directories(unitiger PRIVATE "${PROJECT_BINARY_DIR}")
+
 if(GIT_FOUND)
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" "log" "--pretty=%H" "-1"

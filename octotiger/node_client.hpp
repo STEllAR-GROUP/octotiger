@@ -50,11 +50,9 @@ public:
     template <class Arc>
     void load(Arc& arc, unsigned)
     {
-        arc& id;
-        if (!empty())
-        {
-            unmanaged = hpx::id_type(id.get_gid(), hpx::id_type::management_type::unmanaged);
-        }
+        hpx::id_type restored;
+        arc& restored;
+        *this = restored;
     }
 
     template <class Arc>
@@ -106,6 +104,7 @@ public:
         std::size_t cycle) const;
     void send_hydro_boundary(std::vector<real>&&, const geo::direction& dir,
         std::size_t cycle) const;
+    void send_hydro_trace(std::vector<real>&&, const geo::direction&, std::size_t cycle) const;
     void send_hydro_amr_boundary(std::vector<real>&&, const geo::direction& dir,
         std::size_t cycle) const;
     void send_rad_amr_boundary(std::vector<real>&&, const geo::direction& dir,
