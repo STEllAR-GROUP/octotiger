@@ -54,6 +54,31 @@ both modes and both node counts.
 Staging saved 0.70 ms per step in this pair, compared with 20.56 ms on four
 nodes. The single short eight-node run leaves the timing effectively tied.
 
+### Adaptive Queen Bee comparison
+
+On December 3, 2026, Slurm job `1227438` ran all four pairs in 2 minutes
+30 seconds with commit `b0cdcc5aa`. The 5° Sod shock used 4,169 subgrids,
+including 3,648 leaves. Its 2,816 fine faces touched 704 coarse faces. The
+tree had 77,792 directed same-level neighbors. Staging used 21,384 face sends
+and 188 direct edge or corner sends per same-level halo exchange. The
+[input file](../../test_problems/sod/sod_amr_exchange.ini) reproduces the case.
+
+Each node hosted one MPI rank with 32 pinned HPX workers. Each pair ran direct
+first, then staged, using the same executable. Five warmup steps ended with a
+regrid. The next two steps were timed together by the distributed driver. The
+mesh counts and physical timesteps matched in all eight launches.
+
+| Nodes | Direct s/step | Staged s/step | Staged time change | MPI_Isend calls, direct → staged | MPI_Isend payload MB, direct → staged |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4.6332 | 4.3373 | −6.4% | 0 → 0 | 0 → 0 |
+| 2 | 2.3841 | 2.3471 | −1.5% | 69,297 → 38,869 | 592.3 → 579.7 |
+| 4 | 1.1808 | 1.2226 | +3.5% | 163,549 → 89,274 | 1,277.8 → 1,006.4 |
+| 8 | 0.6374 | 0.6275 | −1.6% | 442,343 → 224,720 | 3,942.3 → 2,453.2 |
+
+MPI counters cover the whole launch and MB denotes one million bytes. Staging
+reduced traffic at every distributed node count. The direction of the timing
+difference varied across these short pairs.
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
