@@ -4,6 +4,7 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <fenv.h>
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -918,27 +919,46 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 	}
 }
 
-void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
+namespace {
+// A later sweep carries the ghost layers received across earlier faces.
+// Clipping physical sides keeps the domain boundary fill in its original order.
+integer hydro_packet_bounds(std::array<integer, NDIM>& lb, std::array<integer, NDIM>& ub,
+		const geo::direction& dir, const geo::side& side, integer width, unsigned extended_faces) {
+	const auto size = get_boundary_size(lb, ub, dir, side, INX, H_BW, width);
+	if (extended_faces == 0) return size;
+	integer volume = 1;
+	for (const auto dim : geo::dimension::full_set()) {
+		if (extended_faces & (1u << (2 * dim))) lb[dim] -= width;
+		if (extended_faces & (2u << (2 * dim))) ub[dim] += width;
+		volume *= ub[dim] - lb[dim];
+	}
+	return volume;
+}
+}
+
+void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only,
+		unsigned extended_faces) {
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
 	const auto &bw = energy_only ? energy_bw : field_bw;
 
 	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[field]);
+		if (bw[field] == 0) continue;
+		hydro_packet_bounds(lb, ub, dir, OUTER, bw[field], extended_faces);
 		auto &Ufield = U[field];
+		const auto row_size = ub[ZDIM] - lb[ZDIM];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					Ufield[hindex(i, j, k)] = data[iter];
-					++iter;
-				}
+				std::copy_n(data.begin() + iter, row_size, Ufield.begin() + hindex(i, j, lb[ZDIM]));
+				iter += row_size;
 			}
 		}
 	}
+	assert(iter == static_cast<integer>(data.size()));
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, unsigned extended_faces) {
 	PROFILE();
 
 	const auto &bw = energy_only ? energy_bw : field_bw;
@@ -947,22 +967,22 @@ std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energ
 	integer size = 0;
 
 	for (integer field = 0; field != opts().n_fields; ++field) {
-		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
+		if (bw[field] != 0) size += hydro_packet_bounds(lb, ub, dir, INNER, bw[field], extended_faces);
 	}
-	data.resize(size);
-	integer iter = 0;
+	data.reserve(size);
 	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+		if (bw[field] == 0) continue;
+		hydro_packet_bounds(lb, ub, dir, INNER, bw[field], extended_faces);
+		const auto &Ufield = U[field];
+		const auto row_size = ub[ZDIM] - lb[ZDIM];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					data[iter] = Ufield[hindex(i, j, k)];
-					++iter;
-				}
+				const auto row = Ufield.begin() + hindex(i, j, lb[ZDIM]);
+				data.insert(data.end(), row, row + row_size);
 			}
 		}
 	}
+	assert(static_cast<integer>(data.size()) == size);
 	return data;
 
 }

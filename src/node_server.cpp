@@ -191,9 +191,42 @@ void node_server::exchange_interlevel_hydro_data() {
   }, "all_hydro_bounds::exchange_interlevel_hydro_data")();
 }
 
-void node_server::collect_hydro_boundaries(bool energy_only) {
-  hpx::annotated_function([&]() {
-	grid_ptr->clear_amr();
+void node_server::receive_hydro_packet(const geo::direction& dir, bool energy_only, unsigned extended_faces) {
+	sibling_hydro_channels[dir].get_future(hcycle).then(hpx::annotated_function(
+		[this, dir, energy_only, extended_faces](future<sibling_hydro_type>&& f) {
+			auto packet = GET(f);
+			if (neighbors[dir].empty()) {
+				grid_ptr->set_hydro_amr_boundary(packet.data, dir, energy_only);
+			} else {
+				grid_ptr->set_hydro_boundary(packet.data, dir, energy_only, extended_faces);
+			}
+		}, "node_server::collect_hydro_boundaries::set_hydro_boundary")).get();
+}
+
+void node_server::exchange_staged_hydro_boundaries(bool energy_only) {
+	unsigned extended_faces = 0;
+	for (const auto dim : geo::dimension::full_set()) {
+		const auto faces = geo::face::dimension_subset(dim);
+		for (const auto face : faces) {
+			const auto dir = face.to_direction();
+			if (!neighbors[dir].empty()) {
+				auto data = grid_ptr->get_hydro_boundary(dir, energy_only, extended_faces);
+				neighbors[dir].send_hydro_boundary(std::move(data), dir.flip(), hcycle);
+			}
+		}
+		unsigned received_faces = 0;
+		for (const auto face : faces) {
+			const auto dir = face.to_direction();
+			if (!neighbors[dir].empty()) {
+				receive_hydro_packet(dir, energy_only, extended_faces);
+				received_faces |= 1u << face;
+			}
+		}
+		extended_faces |= received_faces;
+	}
+}
+
+void node_server::send_direct_hydro_boundaries(bool energy_only) {
   const bool use_local_optimization = opts().optimize_local_communication;
   const bool use_local_amr_optimization = opts().optimize_local_communication;
 
@@ -348,36 +381,25 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
     if (!is_refined)
       all_neighbors_got_hydro[hcycle%number_hydro_exchange_promises] = hpx::when_all(neighbors_finished_reading);
   }
-	std::array<future<void>, geo::direction::count()> results; 
-	integer index = 0;
-	for (auto const &dir : geo::direction::full_set()) {
-    // receive data from neighbor via sibling_hydro_channels
-    if (my_location.level() != 0) {
-    bool is_local = !neighbors[dir].empty() && neighbors[dir].is_local() || neighbors[dir].empty() && parent.is_local();
-    if (!is_local || (neighbors[dir].empty() && !use_local_amr_optimization) ||
-        (!neighbors[dir].empty() && !use_local_optimization)) {
-      results[index++] = sibling_hydro_channels[dir].get_future(hcycle).then( // 3s?
-      hpx::annotated_function([this, energy_only, dir](future<sibling_hydro_type> &&f) -> void {
-        auto &&tmp = GET(f);
-        if (!neighbors[dir].empty()) {
-          grid_ptr->set_hydro_boundary(tmp.data, tmp.direction, energy_only); // 1.5s
-        } else {
-          grid_ptr->set_hydro_amr_boundary(tmp.data, tmp.direction, energy_only); // 1.5s
+}
 
-        }
-      }, "node_server::collect_hydro_boundaries::set_hydro_boundary"));
-      // sync
-      results[index - 1].get();
-    }
-  }
-  }
-	/* while (index < geo::direction::count()) { */
-	/* 	results[index++] = hpx::make_ready_future(); */
-	/* } */
-//	wait_all_and_propagate_exceptions(std::move(results));
-	/* for (auto &f : results) { */
-	/* 	GET(f); */
-	/* } */
+void node_server::collect_hydro_boundaries(bool energy_only) {
+  hpx::annotated_function([&]() {
+	grid_ptr->clear_amr();
+	const bool staged = opts().staged_hydro_exchange;
+	if (staged) {
+		exchange_staged_hydro_boundaries(energy_only);
+	} else {
+		send_direct_hydro_boundaries(energy_only);
+	}
+	if (my_location.level() != 0) {
+		for (const auto dir : geo::direction::full_set()) {
+			const auto& neighbor = neighbors[dir];
+			if (staged && !neighbor.empty()) continue; // Already received during the face sweeps.
+			if (opts().optimize_local_communication && (neighbor.empty() ? parent : neighbor).is_local()) continue;
+			receive_hydro_packet(dir, energy_only);
+		}
+	}
 
 	amr_boundary_type kernel_type = opts().amr_boundary_kernel_type;
   hpx::annotated_function([&]() {

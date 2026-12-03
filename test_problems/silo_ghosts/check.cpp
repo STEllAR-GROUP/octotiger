@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -88,7 +89,8 @@ std::set<std::string> hydro_fields() {
         "rho_1", "rho_2", "rho_3", "rho_4", "rho_5"};
 }
 
-snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_output) {
+snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_output,
+    int expected_blocks = 8) {
     file_ptr root(DBOpen(filename.c_str(), DB_UNKNOWN, DB_READ), DBClose);
     require(root != nullptr, "Cannot open " + filename.string());
     double scale = 0;
@@ -124,7 +126,7 @@ snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_
         require(toc->nmultimesh == 1, "Expected exactly one mesh in " + directory);
         std::string const mesh_name = ghosts ? "mesh" : "quadmesh";
         multimesh_ptr mesh(DBGetMultimesh(root.get(), mesh_name.c_str()), DBFreeMultimesh);
-        require(mesh != nullptr && mesh->nblocks == 8, "Expected eight level-one leaf meshes");
+        require(mesh != nullptr && mesh->nblocks == expected_blocks, "Unexpected leaf mesh count");
         std::vector<std::string> ids;
         int const cells = n + (ghosts ? 6 : 0);
         for (int i = 0; i < mesh->nblocks; i++) {
@@ -209,7 +211,8 @@ snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_
     return result;
 }
 
-void compare(blocks const &left, blocks const &right, std::string const &context) {
+void compare(blocks const &left, blocks const &right, std::string const &context,
+    bool exact = false) {
     require(left.size() == right.size(), context + ": block count changed");
     for (auto const &entry : left) {
         require(right.count(entry.first) == 1, context + ": block missing");
@@ -224,8 +227,12 @@ void compare(blocks const &left, blocks const &right, std::string const &context
             auto const &other = b.fields.at(field.first);
             require(field.second.size() == other.size(), context + ": field size changed");
             for (size_t i = 0; i < other.size(); i++) {
-                require(equal(field.second[i], other[i]), context + ": " + field.first +
-                    " differs in block " + entry.first + " at cell " + std::to_string(i));
+                double const& value = field.second[i];
+                if (exact ? !std::isfinite(value) || std::memcmp(&value, &other[i], sizeof(value)) != 0 :
+                            !equal(value, other[i])) {
+                    throw std::runtime_error(context + ": " + field.first +
+                        " differs or is nonfinite in block " + entry.first + " at cell " + std::to_string(i));
+                }
             }
         }
     }
@@ -307,6 +314,16 @@ void check_ghosts(snapshot const &data, int n, std::array<int, 3> const &offset)
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 6 && std::string(argv[1]) == "--compare-halos") {
+            int const n = std::stoi(argv[2]);
+            int const leaves = std::stoi(argv[3]);
+            auto const direct = read_snapshot(argv[4], n, true, leaves);
+            auto const staged = read_snapshot(argv[5], n, true, leaves);
+            require(direct.normal.begin()->second.time > 0, "The hydro step did not advance");
+            compare(direct.normal, staged.normal, "Owned hydro cells", true);
+            compare(direct.ghosts, staged.ghosts, "Hydro ghost snapshot", true);
+            return EXIT_SUCCESS;
+        }
         require(argc == 8, "Usage: silo_ghosts_check grid_size off on shift_off shift_on restart_off restart_on");
         int const n = std::stoi(argv[1]);
         require(n > 0, "Invalid grid size");

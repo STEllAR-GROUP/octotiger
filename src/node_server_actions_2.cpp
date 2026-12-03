@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <stdexcept>
 #include <fenv.h>
 
 #include <hpx/include/lcos.hpp>
@@ -460,6 +461,9 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 	std::fill(nieces.begin(), nieces.end(), 0);
 	for (auto dir : geo::direction::full_set()) {
 		neighbors[dir] = std::move(neighbor_gids[dir]);
+		if (opts().staged_hydro_exchange && neighbors[dir].empty() && my_location.has_neighbor(dir)) {
+			throw std::runtime_error("staged_hydro_exchange requires a uniform mesh: a same-level neighbor is missing");
+		}
 	}
 	me = std::move(self_gid);
 	node_registry::add(my_location, me);

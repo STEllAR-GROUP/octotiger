@@ -139,6 +139,9 @@ private:
 	void initialize(real, real);
 	void send_hydro_amr_boundaries(bool energy_only=false);
 	void collect_hydro_boundaries(bool energy_only=false);
+	void send_direct_hydro_boundaries(bool energy_only);
+	void exchange_staged_hydro_boundaries(bool energy_only);
+	void receive_hydro_packet(const geo::direction&, bool energy_only, unsigned extended_faces = 0);
 	static void static_initialize();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();

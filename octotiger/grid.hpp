@@ -305,8 +305,10 @@ public:
 	void set_coordinates();
 	std::vector<real> get_flux_check(const geo::face&);
 	void set_flux_check(const std::vector<real>&, const geo::face&);
-	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
-	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only);
+	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only,
+			unsigned extended_faces = 0);
+	std::vector<real> get_hydro_boundary(const geo::direction&, bool energy_only,
+			unsigned extended_faces = 0);
 	scf_data_t scf_params();
 	real scf_update(real, real, real, real, real, real, real, struct_eos, struct_eos);
 	std::pair<std::vector<real>, std::vector<real> > field_range() const;

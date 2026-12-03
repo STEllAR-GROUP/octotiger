@@ -1,5 +1,21 @@
 # Program Options
 
+## Uniform-grid hydro boundary exchange
+
+With `unigrid=1` and `optimize_local_communication=0`, set
+`staged_hydro_exchange=1` to send hydro halos through face neighbors in three
+stages. The x packets contain owned face cells. The y packets add the x ghost
+strips from the first stage. The z packets add the x and y strips and the xy
+corners. An interior block sends six same-level packets per exchange, two per
+stage. Physical boundaries and parent–child transfers use their usual routines.
+Both modes complete the entire halo before starting the block's hydro fluxes.
+
+For a direct comparison, run the same uniform configuration with
+`staged_hydro_exchange=0` (the default). It sends directly to each of the
+26 neighbors of an interior block. Adaptive grids continue to use direct
+exchange because an edge or corner neighbor can exist without an intervening
+same-level face neighbor.
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
