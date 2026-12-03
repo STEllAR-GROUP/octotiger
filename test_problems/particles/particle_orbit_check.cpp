@@ -36,11 +36,28 @@ struct particle {
 	double mass;
 	std::string leaf;
 	int owner;
-	std::array<bool, 2> borders_crossing;
+	std::array<double, 6> bounds;
+
+	bool leaf_contains(std::array<double, 3> const &point) const {
+		for (int d = 0; d < 3; ++d) {
+			if (!(point[d] >= bounds[d] && point[d] < bounds[d + 3])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool leaf_borders_crossing(bool rising) const {
+		double const crossing_x = rising ? 0.65 : 0.45;
+		return (bounds[2] == 0.0 || bounds[5] == 0.0) &&
+			bounds[0] <= crossing_x && crossing_x < bounds[3] &&
+			bounds[1] <= 0.35 && 0.35 < bounds[4];
+	}
 };
 
 struct snapshot {
 	double time;
+	long long step;
 	std::array<particle, 2> particles;
 	std::map<std::string, int> leaves;  // octal octree ID -> HPX locality
 };
@@ -78,6 +95,7 @@ snapshot read_snapshot(std::filesystem::path const &name, int localities) {
 	double const gram = read_scalar<double>(top, "code_to_g");
 	snapshot state;
 	state.time = read_scalar<double>(top, "cgs_time") / sec;
+	state.step = read_scalar<long long>(top, "step_count");
 
 	DBmultimesh *points = DBGetMultimesh(top, "pointmesh");
 	if (!points) {
@@ -147,18 +165,11 @@ snapshot read_snapshot(std::filesystem::path const &name, int localities) {
 				fail("particle and owning leaf are in different output groups");
 			}
 			double const *bounds = mesh->extents + 6 * b;
-			for (int d = 0; d < 3; ++d) {
-				if (!(p.pos[d] >= bounds[d] / cm && p.pos[d] < bounds[d + 3] / cm)) {
-					fail("particle lies outside its owning leaf " + p.leaf);
-				}
+			for (int d = 0; d < 6; ++d) {
+				p.bounds[d] = bounds[d] / cm;
 			}
-			// The orbit cuts z=0 at its two x extrema. Identify the leaves sharing
-			// each crossing face, including the x and y extent of the fine leaf.
-			for (int side = 0; side < 2; ++side) {
-				double const crossing_x = (side == 0 ? 0.45 : 0.65) * cm;
-				p.borders_crossing[side] = (bounds[2] == 0.0 || bounds[5] == 0.0) &&
-					bounds[0] <= crossing_x && crossing_x < bounds[3] &&
-					bounds[1] <= 0.35 * cm && 0.35 * cm < bounds[4];
+			if (!p.leaf_contains(p.pos)) {
+				fail("particle lies outside its owning leaf " + p.leaf);
 			}
 		}
 	}
@@ -173,18 +184,24 @@ snapshot read_snapshot(std::filesystem::path const &name, int localities) {
 }  // namespace
 
 int main(int argc, char **argv) {
-	if (argc < 4 || (std::string(argv[1]) != "1" && std::string(argv[1]) != "2")) {
-		std::fprintf(stderr, "usage: particle_orbit_check <1|2 localities> initial.silo [samples ...] final.silo\n");
+	bool const regrid = argc > 2 && std::string(argv[2]) == "--regrid";
+	int const first = regrid ? 3 : 2;
+	if (argc < first + 2 || (std::string(argv[1]) != "1" && std::string(argv[1]) != "2")) {
+		std::fprintf(stderr, "usage: particle_orbit_check <1|2 localities> [--regrid] "
+			"initial.silo [samples ...] final.silo\n");
 		return 2;
 	}
 	int const localities = std::atoi(argv[1]);
 	snapshot previous;
 	std::array<bool, 2> entered_fine{}, entered_coarse{};
 	double max_pos = 0.0, max_vel = 0.0;
-	for (int arg = 2; arg < argc; ++arg) {
+	for (int arg = first; arg < argc; ++arg) {
 		auto state = read_snapshot(argv[arg], localities);
-		if (arg == 2 ? state.time != 0.0 : !(state.time > previous.time)) {
+		if (arg == first ? state.time != 0.0 : !(state.time > previous.time)) {
 			fail("checkpoints must start at t=0 and advance in time");
+		}
+		if (regrid && state.step != 5LL * (arg - first)) {
+			fail("expected consecutive post-regrid checkpoints starting at step zero");
 		}
 		// In code units G=1, the equal masses 0.004 are 0.2 apart, so omega=1.
 		// Rotate the initial displacement (0.08, 0, -0.06) about the barycentre.
@@ -201,13 +218,30 @@ int main(int argc, char **argv) {
 			if (!std::isfinite(pos) || !std::isfinite(vel)) fail("nonfinite orbit");
 			max_pos = std::max(max_pos, pos);
 			max_vel = std::max(max_vel, vel);
-			if (arg == 2) continue;
+			if (arg == first) continue;
 			auto const &old = previous.particles[id];
+			if (regrid) {
+				// Between consecutive outputs there is one regrid, immediately before
+				// the second snapshot. Compare the old and new meshes at the particle's
+				// *same* endpoint position to exclude motion across an existing interface.
+				if (old.leaf.size() != p.leaf.size() && old.leaf_contains(p.pos) &&
+						!state.leaves.count(old.leaf) && !previous.leaves.count(p.leaf)) {
+					bool const split = old.leaf.size() < p.leaf.size();
+					std::printf("step %lld ID %d occupied leaf %s %s -> %s\n", state.step, id,
+						split ? "split" : "merge", old.leaf.c_str(), p.leaf.c_str());
+					// Require a later sample to verify continued evolution after each event.
+					if (arg + 1 < argc) {
+						entered_fine[id] |= split;
+						entered_coarse[id] |= !split;
+					}
+				}
+				continue;
+			}
 			// Rising through z=0 crosses the right-hand face at x=0.65, falling
 			// crosses the left at x=0.45. Both endpoint leaves must share that point.
 			bool const now_above = p.pos[2] >= 0.0;
 			if (now_above == (old.pos[2] >= 0.0) ||
-					!old.borders_crossing[now_above] || !p.borders_crossing[now_above]) {
+					!old.leaf_borders_crossing(now_above) || !p.leaf_borders_crossing(now_above)) {
 				continue;
 			}
 			// Both leaves must exist with the same owners in both snapshots. A leaf split,
@@ -225,11 +259,18 @@ int main(int argc, char **argv) {
 		previous = std::move(state);
 	}
 	std::printf("max relative position/velocity error %.5g %.5g\n", max_pos, max_vel);
-	if (std::abs(previous.time - 2.0 * std::acos(-1.0)) > 1.0e-10) {
+	if (regrid) {
+		if (previous.step != 20) {
+			fail("last regrid checkpoint must be at step 20");
+		}
+	} else if (std::abs(previous.time - 2.0 * std::acos(-1.0)) > 1.0e-10) {
 		fail("last checkpoint must be at one orbital period");
 	}
 	for (int id = 0; id < 2; ++id) {
 		if (!entered_fine[id] || !entered_coarse[id]) {
+			if (regrid) {
+				fail("missing occupied-leaf split, merge or subsequent evolution for ID " + std::to_string(id));
+			}
 			fail("missing coarse/fine round trip for ID " + std::to_string(id) +
 				(localities == 2 ? " across the locality boundary" : ""));
 		}

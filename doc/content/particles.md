@@ -109,14 +109,23 @@ to different HPX localities. Five checkpoints verify the particle IDs, masses, o
 velocities. On both one and two localities the largest sampled position error was `9.1e-6` of the orbital radius
 and the largest velocity error was `9.4e-6` of the orbital speed. Both regression limits are `1e-3`.
 
-Run `ctest -R 'particles\.orbit_' --output-on-failure` from the build directory. The two-locality case uses
+The regridding test follows a short arc of the same orbit with `RUFFERT` smoothing. A dilute gas clump and a
+target of 15 grid blocks make the density criterion split and merge the two occupied blocks during evolution.
+Every five steps the test locates each particle's current position in both the old and new meshes. On one and
+two HPX localities, the occupied blocks coarsened at steps 5 and 15 and refined at steps 10 and 20. Both
+particles retained their IDs and masses. In the two-locality run each locality kept one particle through
+the mesh changes. Over those 20 steps the largest sampled position and velocity errors were `4.2e-10` of the
+orbital radius and `9.6e-9` of the orbital speed, respectively.
+
+Run `ctest -R 'particles\.orbit_' --output-on-failure` from the build directory. The two-locality cases use
 HPX's MPI parcelport and an MPI launcher.
 
 ## Supported
 
 * On one HPX locality with legacy CPU gravity kernels, all four softening kernels, runs with and without self
   interaction, and restart of runs with particles.
-* Two-body evolution across a fixed coarse–fine interface on one or two HPX localities in the configuration above.
+* Two-body evolution across a fixed coarse–fine interface and live refinement and coarsening of the occupied
+  blocks on one or two HPX localities in the configurations above.
 
 ## Known limitations
 
@@ -127,5 +136,4 @@ HPX's MPI parcelport and an MPI launcher.
 ## Awaiting validation
 
 * Particle runs on more than two HPX localities and distributed particle restarts.
-* Refining or coarsening the mesh around moving particles.
 * The stellar models with a core particle listed above.
