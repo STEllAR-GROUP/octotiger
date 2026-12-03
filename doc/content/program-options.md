@@ -36,6 +36,23 @@ steps. All ten reported simulation times and step sizes matched. The MPI
 counters include startup and other solver traffic. These measurements cover
 one paired run on this mesh and rank placement.
 
+### Eight-node Queen Bee comparison
+
+Slurm job `1227271` repeated the same A/B on `qbd381` through `qbd388`
+with the same executable and the same 512 leaf blocks. This gave 64 leaf
+blocks per node on average. The direct run again went first, followed by the
+staged run. All ten reported simulation times and step sizes matched across
+both modes and both node counts.
+
+| Measurement | Direct | Staged x, y, z | Reduction |
+|---|---:|---:|---:|
+| Mean wall time per step, steps 6–10 | 137.24 ms | 136.54 ms | 0.51% |
+| MPI_Isend calls, entire launch | 118,351 | 64,096 | 45.8% |
+| MPI_Isend payload bytes, entire launch | 975,897,822 | 712,325,985 | 27.0% |
+
+Staging saved 0.70 ms per step in this pair, compared with 20.56 ms on four
+nodes. The single short eight-node run leaves the timing effectively tied.
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
