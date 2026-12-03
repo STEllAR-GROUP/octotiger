@@ -16,6 +16,26 @@ For a direct comparison, run the same uniform configuration with
 exchange because an edge or corner neighbor can exist without an intervening
 same-level face neighbor.
 
+### Four-node Queen Bee comparison
+
+On December 3, 2026, Slurm job `1227213` ran commit `9445d9ac2` on
+`qbd381` through `qbd384`. Each node hosted one MPI locality with 32 HPX
+threads pinned to physical cores. A uniform level-3 Sod problem had 512 leaf
+blocks of 8³ cells. Both runs used the same executable, whole-block legacy CPU
+hydro, CFL 0.4 and `optimize_local_communication=0`, with gravity, diagnostics
+and output disabled. The direct run went first. Only the exchange flag changed.
+
+| Measurement | Direct | Staged x, y, z | Reduction |
+|---|---:|---:|---:|
+| Mean wall time per step, steps 6–10 | 226.7 ms | 206.1 ms | 9.1% |
+| MPI_Isend calls, entire launch | 61,747 | 35,372 | 42.7% |
+| MPI_Isend payload bytes, entire launch | 682,875,504 | 574,011,864 | 15.9% |
+
+The driver timed the second batch of five distributed steps after five warmup
+steps. All ten reported simulation times and step sizes matched. The MPI
+counters include startup and other solver traffic. These measurements cover
+one paired run on this mesh and rank placement.
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
