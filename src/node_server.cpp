@@ -154,9 +154,9 @@ future<void> node_server::exchange_flux_corrections() {
 	}, "node_server::set_flux_restrict")();
 }
 
-void node_server::all_hydro_bounds() {
+void node_server::all_hydro_bounds(bool compute_piecemeal) {
 	exchange_interlevel_hydro_data(); // bottom up step
-	collect_hydro_boundaries(); // interlevel step
+	collect_hydro_boundaries(false, compute_piecemeal); // interlevel step
 	send_hydro_amr_boundaries(); // up-down step
 	++hcycle;
 }
@@ -203,7 +203,7 @@ void node_server::receive_hydro_packet(const geo::direction& dir, bool energy_on
 		}, "node_server::collect_hydro_boundaries::set_hydro_boundary")).get();
 }
 
-void node_server::exchange_staged_hydro_boundaries(bool energy_only) {
+void node_server::exchange_staged_hydro_boundaries(bool energy_only, bool compute_piecemeal) {
 	if (hydro_face_plan.direct_sends) {
 		for (const auto dir : geo::direction::full_set()) {
 			if (hydro_face_plan.direct_sends & (1u << dir.flat_index())) {
@@ -220,6 +220,12 @@ void node_server::exchange_staged_hydro_boundaries(bool energy_only) {
 				auto data = grid_ptr->get_hydro_boundary(dir, energy_only, hydro_face_plan.send[dim]);
 				neighbors[dir].send_hydro_boundary(std::move(data), dir.flip(), hcycle);
 			}
+		}
+		// Forward this axis first so local computation overlaps the incoming halo.
+		if (compute_piecemeal) {
+			if (dim == XDIM) grid_ptr->begin_piecemeal_hydro();
+			const auto ready = dim == XDIM ? 0u : hydro_face_plan.ready_after_axis[dim - 1];
+			grid_ptr->compute_piecemeal_hydro(dim, ready);
 		}
 		for (const auto face : faces) {
 			const auto dir = face.to_direction();
@@ -387,12 +393,12 @@ void node_server::send_direct_hydro_boundaries(bool energy_only) {
   }
 }
 
-void node_server::collect_hydro_boundaries(bool energy_only) {
+void node_server::collect_hydro_boundaries(bool energy_only, bool compute_piecemeal) {
   hpx::annotated_function([&]() {
 	grid_ptr->clear_amr();
 	const bool staged = opts().staged_hydro_exchange;
 	if (staged) {
-		exchange_staged_hydro_boundaries(energy_only);
+		exchange_staged_hydro_boundaries(energy_only, compute_piecemeal);
 	} else {
 		send_direct_hydro_boundaries(energy_only);
 	}
@@ -447,6 +453,10 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 		if (my_location.is_physical_boundary(face)) {
 			grid_ptr->set_physical_boundaries(face, current_time);
 		}
+	}
+	if (compute_piecemeal) {
+		// Direct fallback, coarse interpolation and physical boundary fills are now complete.
+		grid_ptr->compute_piecemeal_hydro(NDIM, (1u << geo::direction::count()) - 1u);
 	}
   }, "all_hydro_bounds::collect_hydro_boundaries")();
 }

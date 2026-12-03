@@ -29,6 +29,7 @@ struct hydro_face_exchange_plan {
 	std::array<hydro_packet_shape, NFACE> receive;
 	std::uint32_t direct_sends = 0;
 	std::uint32_t direct_receives = 0;
+	std::array<std::uint32_t, 2> ready_after_axis{};
 
 	// All intermediate points of an adjacent x -> y -> z route lie in
 	// each endpoint's 3x3x3 stencil. No remote topology queries are needed.
@@ -73,6 +74,10 @@ struct hydro_face_exchange_plan {
 			} else {
 				if (!reachable(center, other)) plan.direct_sends |= bit;
 				if (!reachable(other, center)) plan.direct_receives |= bit;
+			}
+			if (other[ZDIM] == 0 && !(plan.direct_receives & bit)) {
+				plan.ready_after_axis[YDIM] |= bit;
+				if (other[YDIM] == 0) plan.ready_after_axis[XDIM] |= bit;
 			}
 		}
 		return plan;

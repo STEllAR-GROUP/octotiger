@@ -138,6 +138,7 @@ public:
 	bool root_node_on_device;
 	bool optimize_local_communication;
 	bool staged_hydro_exchange;
+	bool piecemeal_hydro;
   int polling_threads;
 
 	std::string input_file;
@@ -278,6 +279,7 @@ public:
 	  arc & root_node_on_device;
 	  arc & optimize_local_communication;
 	  arc & staged_hydro_exchange;
+	  arc & piecemeal_hydro;
     arc & polling_threads;
     arc & detected_intel_compiler;
     arc & print_times_per_timestep;

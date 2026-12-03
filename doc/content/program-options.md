@@ -8,7 +8,7 @@ stages. The x packets contain owned face cells. The y packets add the x ghost
 strips from the first stage. The z packets add the x and y strips and the xy
 corners. An interior block sends six same-level packets per exchange, two per
 stage. Physical boundaries and parent–child transfers use their usual routines.
-Both modes complete the entire halo before starting the block's hydro fluxes.
+By default the solver completes the entire halo before computing the block's hydro fluxes.
 
 For a direct comparison, run the same configuration with
 `staged_hydro_exchange=0` (the default). It sends directly to each of the
@@ -78,6 +78,34 @@ mesh counts and physical timesteps matched in all eight launches.
 MPI counters cover the whole launch and MB denotes one million bytes. Staging
 reduced traffic at every distributed node count. The direction of the timing
 difference varied across these short pairs.
+
+### Computing hydro fluxes during the staged exchange
+
+Set `piecemeal_hydro=1` with `staged_hydro_exchange=1`,
+`optimize_local_communication=0`, `hydro_host_kernel_type=LEGACY` and
+`hydro_device_kernel_type=OFF`. For a timing comparison, change only
+`piecemeal_hydro` to `0` to run whole-block hydro with the same exchange.
+
+Each Runge–Kutta hydro stage seeds the three directional flux registers with
+the current cell state. After posting the x sends, the solver starts the
+interior reconstruction. It then processes newly available stencils after x,
+after y, and after the final boundary fills. On a fully surrounded 8³ leaf the
+four sets of newly available owned reconstruction centers and completed faces are
+
+| Halos available | New owned centers | Newly completed faces |
+|---|---|---:|
+| Interior only | 4 × 4 × 4 | 144 |
+| x | Two 2 × 4 × 4 slabs | 192 |
+| x and y, including xy | Two 8 × 2 × 4 slabs | 432 |
+| Full halo | Two 8 × 8 × 2 slabs | 960 |
+
+Each directional pair is reconstructed once per center. A face keeps the first
+side's quadrature states until the second side is available, then writes its
+integrated flux into the register. Neighboring stencils share primitive values
+and evaluate some of the same intermediate PPM slopes. Physical boundaries,
+coarse interpolation, and direct edge or corner packets can delay affected
+stencils until the last stage. Flux correction and the conservative update use
+the complete set of fluxes.
 
 ## Inspecting hydro ghost zones in SILO
 

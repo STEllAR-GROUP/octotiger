@@ -99,6 +99,8 @@ struct physics {
 
 	template<int INX>
 	static const std::vector<std::vector<double>>& find_contact_discs(const hydro::state_type &U);
+	template<class Read>
+	static safe_real contact_pressure(const Read& read, int cell);
 
 	static void set_n_species(int n);
 	static int get_n_species() {

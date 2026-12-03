@@ -139,9 +139,9 @@ private:
 	static std::atomic<integer> static_initializing;
 	void initialize(real, real);
 	void send_hydro_amr_boundaries(bool energy_only=false);
-	void collect_hydro_boundaries(bool energy_only=false);
+	void collect_hydro_boundaries(bool energy_only=false, bool compute_piecemeal=false);
 	void send_direct_hydro_boundaries(bool energy_only);
-	void exchange_staged_hydro_boundaries(bool energy_only);
+	void exchange_staged_hydro_boundaries(bool energy_only, bool compute_piecemeal);
 	void receive_hydro_packet(const geo::direction&, bool energy_only, hydro_packet_shape shape = {});
 	static void static_initialize();
 	void clear_family();
@@ -160,7 +160,7 @@ public:
 		return step_num;
 	}
 	void exchange_interlevel_hydro_data();
-	void all_hydro_bounds();
+	void all_hydro_bounds(bool compute_piecemeal=false);
 	void energy_hydro_bounds();
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));

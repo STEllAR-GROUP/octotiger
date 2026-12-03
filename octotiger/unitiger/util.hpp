@@ -54,4 +54,23 @@ static inline safe_real minmod_theta(safe_real a, safe_real b, safe_real c) {
 	return minmod(c * minmod(a, b), 0.5 * (a + b));
 }
 
+// Contact steepening modifies the two traces of a single PPM parabola.
+inline void steepen_ppm_contact(safe_real umm, safe_real um, safe_real u0,
+		safe_real up, safe_real upp, safe_real pressure_jump, safe_real& qp, safe_real& qm) {
+	const auto dif = up - um;
+	const auto minimum = std::min(std::abs(up), std::abs(um));
+	if (!(std::abs(dif) > pressure_jump * minimum &&
+			minimum / std::max(std::abs(up), std::abs(um)) > 0.001)) return;
+	const auto d2p = (1.0 / 6.0) * (upp + u0 - 2.0 * up);
+	const auto d2m = (1.0 / 6.0) * (u0 + umm - 2.0 * um);
+	if (!(d2p * d2m < 0.0 && std::abs(dif) > 0.01 * minimum)) return;
+	const auto eta = std::max(0.0, std::min(20.0 * (-(d2p - d2m) / dif - 0.05), 1.0));
+	if (eta > 0) {
+		const auto ul = um + 0.5 * minmod_theta(u0 - um, um - umm, 2.0);
+		const auto ur = up - 0.5 * minmod_theta(upp - up, up - u0, 2.0);
+		qp += eta * (ur - qp);
+		qm += eta * (ul - qm);
+	}
+}
+
 #endif /* OCTOTIGER_UNITIGER_UTIL_HPP_ */

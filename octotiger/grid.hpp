@@ -162,6 +162,12 @@ private:
 	std::vector<std::vector<safe_real>> U0;
 	std::vector<std::vector<safe_real>> dUdt;
 	std::vector<hydro_state_t<std::vector<safe_real>>> F;
+	struct piecemeal_state;
+	struct piecemeal_deleter {
+		void operator()(piecemeal_state*) const noexcept;
+	};
+	std::unique_ptr<piecemeal_state, piecemeal_deleter> piecemeal;
+	void configure_hydro_fluxes();
 	std::vector<std::vector<safe_real>> X;
 #if defined(__AVX2__) && defined(OCTOTIGER_LEGACY_VC)
 	std::vector<v4sd> G;
@@ -251,6 +257,9 @@ public:
 	}
 	const std::vector<safe_real>& get_field(integer f) const {
 		return U[f];
+	}
+	const std::vector<safe_real>& get_flux_field(integer dim, integer field) const {
+		return F[dim][field];
 	}
 	void set_field(std::vector<safe_real> &&data, integer f) {
 		U[f] = std::move(data);
@@ -359,8 +368,7 @@ public:
 	grid(const init_func_type&, real dx, std::array<real, NDIM> xmin);
 	grid(real dx, std::array<real, NDIM>);
 	grid();
-	~grid() {
-	}
+	~grid() = default;
 	grid(const grid&) = delete;
 	grid(grid&&) = default;
 	grid& operator=(const grid&) = delete;
@@ -379,6 +387,9 @@ public:
 	void store();
 	void restore();
 	timestep_t compute_fluxes();
+	void begin_piecemeal_hydro();
+	void compute_piecemeal_hydro(int phase, unsigned ready_pieces);
+	timestep_t finish_piecemeal_hydro();
 	real compute_positivity_speed_limit() const;
 	void compute_sources(real t, real);
 	void set_physical_boundaries(const geo::face&, real t);

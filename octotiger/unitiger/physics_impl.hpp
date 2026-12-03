@@ -390,6 +390,28 @@ void physics<NDIM>::set_mu(std::vector<safe_real> atomic_mass, std::vector<safe_
 }
 
 template<int NDIM>
+template<class Read>
+safe_real physics<NDIM>::contact_pressure(const Read& read, int i) {
+	const auto rho = read(rho_i, i);
+	const auto rhoinv = 1.0 / rho;
+	double pdeg = 0.0, edeg = 0.0;
+	if (A_ != 0.0) {
+		const auto x = std::pow(rho / B_, 1.0 / 3.0);
+		const auto hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
+		pdeg = deg_pres(x);
+		edeg = rho * hdeg - pdeg;
+	}
+	safe_real ek = 0.0;
+	for (int dim = 0; dim < NDIM; ++dim) {
+		ek += pow(read(sx_i + dim, i), 2) * rhoinv * safe_real(0.5);
+	}
+	const auto egas = read(egas_i, i);
+	auto ein = egas - ek - edeg;
+	if (ein < de_switch_1 * egas) ein = pow(read(tau_i, i), fgamma_);
+	return (fgamma_ - 1.0) * ein + pdeg;
+}
+
+template<int NDIM>
 template<int INX>
 const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(const hydro::state_type &U) {
 	PROFILE();
@@ -402,25 +424,7 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 #pragma ivdep
 			for (int l = 0; l < geo.H_NX_ZM2; l++) {
 				const int i = geo.to_index(j + 1, k + 1, l + 1);
-				const auto rho = U[rho_i][i];
-				const auto rhoinv = 1.0 / U[rho_i][i];
-				double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
-				if (A_ != 0.0) {
-					const auto x = std::pow(rho / B_, 1.0 / 3.0);
-					hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
-					pdeg = deg_pres(x);
-					edeg = rho * hdeg - pdeg;
-				}
-				safe_real ek = 0.0;
-				for (int dim = 0; dim < NDIM; dim++) {
-					ek += pow(U[sx_i + dim][i], 2) * rhoinv * safe_real(0.5);
-				}
-				auto ein = U[egas_i][i] - ek - edeg;
-				if (ein < de_switch_1 * U[egas_i][i]) {
-					//	printf( "%e\n", U[tau_i][i]);
-					ein = pow(U[tau_i][i], fgamma_);
-				}
-				P[i] = (fgamma_ - 1.0) * ein + pdeg;
+				P[i] = contact_pressure([&](int f, int cell) { return U[f][cell]; }, i);
 			}
 		}
 	}

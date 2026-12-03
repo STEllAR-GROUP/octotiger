@@ -219,6 +219,7 @@ set(source_files
     src/geometry.cpp
     src/grid_amr.cpp
     src/grid.cpp
+    src/grid_piecemeal.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp
@@ -544,6 +545,7 @@ function(octotiger_require_strict_fp)
 endfunction()
 octotiger_require_strict_fp(
   src/grid.cpp
+  src/grid_piecemeal.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
 
@@ -579,6 +581,7 @@ if(OCTOTIGER_WITH_KOKKOS)
 
     # Other reasons for host-only compilation (hpx actions)
     src/grid.cpp
+    src/grid_piecemeal.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
     src/grid_scf.cpp 

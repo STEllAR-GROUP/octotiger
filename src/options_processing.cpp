@@ -178,6 +178,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("root_node_on_device", po::value<bool>(&(opts().root_node_on_device))->default_value(true), "Offload root node gravity kernels to the GPU? May degrade performance given weak GPUs") //
 	("optimize_local_communication", po::value<bool>(&(opts().optimize_local_communication))->default_value(true), "Use pointers of neighbors in local subgrids directly") //
 	("staged_hydro_exchange", po::value<bool>(&(opts().staged_hydro_exchange))->default_value(false), "Exchange same-level hydro halos in x, y, z face stages (requires optimize_local_communication=0)")
+	("piecemeal_hydro", po::value<bool>(&(opts().piecemeal_hydro))->default_value(false), "Compute legacy CPU hydro fluxes as the staged x, y and z halos arrive")
 	("print_times_per_timestep", po::value<bool>(&(opts().print_times_per_timestep))->default_value(false), "Print times per timestep during cleanup") //
 	("input_file", po::value<std::string>(&(opts().input_file))->default_value(""), "input file for test problems") //
 	("config_file", po::value<std::string>(&(opts().config_file))->default_value(""), "configuration file") //
@@ -235,6 +236,9 @@ bool options::process_options(int argc, char *argv[]) {
 	n_fields = n_species + spc_i;
 	if (staged_hydro_exchange && optimize_local_communication) {
 		throw std::invalid_argument("staged_hydro_exchange requires optimize_local_communication=0");
+	}
+	if (piecemeal_hydro && (!staged_hydro_exchange || hydro_host_kernel_type != LEGACY || hydro_device_kernel_type != OFF)) {
+		throw std::invalid_argument("piecemeal_hydro requires staged_hydro_exchange=1, hydro_host_kernel_type=LEGACY and hydro_device_kernel_type=OFF");
 	}
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
@@ -354,6 +358,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(root_node_on_device);
 		SHOW(optimize_local_communication);
 		SHOW(staged_hydro_exchange);
+		SHOW(piecemeal_hydro);
 		SHOW(multipole_device_kernel_type);
 		SHOW(multipole_host_kernel_type);
 		SHOW(monopole_device_kernel_type);

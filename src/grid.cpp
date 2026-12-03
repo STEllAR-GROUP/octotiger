@@ -2015,8 +2015,7 @@ void grid::rad_init() {
 	rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
 }
 
-timestep_t grid::compute_fluxes() {
-	PROFILE();
+void grid::configure_hydro_fluxes() {
 	static hpx::once_flag flag;
 	hpx::call_once(flag, [this]() {
 		physics<NDIM>::set_fgamma(fgamma);
@@ -2040,7 +2039,12 @@ timestep_t grid::compute_fluxes() {
 		}
 	}
 	hydro.use_smooth_recon(pot_i);
-    
+}
+
+timestep_t grid::compute_fluxes() {
+	PROFILE();
+	configure_hydro_fluxes();
+
   const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
   const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
   const size_t device_queue_length = opts().max_gpu_executor_queue_length;

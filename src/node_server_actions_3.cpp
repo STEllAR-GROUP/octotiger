@@ -613,7 +613,7 @@ future<void> node_server::nonrefined_step() {
 	real cfl0 = opts().cfl;
 	dt_.dt = ZERO;
 
-	all_hydro_bounds();
+	all_hydro_bounds(opts().piecemeal_hydro);
 
 	grid_ptr->store();
 	future<void> fut = hpx::make_ready_future();
@@ -626,8 +626,8 @@ future<void> node_server::nonrefined_step() {
 		hpx::annotated_function(
 				[rk, cfl0, this, dt_fut](future<void> f) {
 					GET(f);
-          size_t current_hydro_promise = hcycle % (NRK + 1);
-					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
+					timestep_t a = opts().piecemeal_hydro ?
+						grid_ptr->finish_piecemeal_hydro() : grid_ptr->compute_fluxes();
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
 //					a = std::max(a, grid_ptr->compute_positivity_speed_limit());
@@ -658,7 +658,7 @@ future<void> node_server::nonrefined_step() {
           }
 					grid_ptr->next_u(rk, current_time, dt_.dt);
 					compute_fmm(RHO, true);
-					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds(opts().piecemeal_hydro);
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
