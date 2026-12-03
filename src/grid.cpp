@@ -922,65 +922,83 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 namespace {
 // A later sweep carries the ghost layers received across earlier faces.
 // Clipping physical sides keeps the domain boundary fill in its original order.
-integer hydro_packet_bounds(std::array<integer, NDIM>& lb, std::array<integer, NDIM>& ub,
-		const geo::direction& dir, const geo::side& side, integer width, unsigned extended_faces) {
-	const auto size = get_boundary_size(lb, ub, dir, side, INX, H_BW, width);
-	if (extended_faces == 0) return size;
-	integer volume = 1;
-	for (const auto dim : geo::dimension::full_set()) {
-		if (extended_faces & (1u << (2 * dim))) lb[dim] -= width;
-		if (extended_faces & (2u << (2 * dim))) ub[dim] += width;
-		volume *= ub[dim] - lb[dim];
+template<class Visit>
+void visit_hydro_packet_boxes(const geo::direction& dir, const geo::side& side, integer width,
+		hydro_packet_shape shape, Visit visit) {
+	std::array<integer, NDIM> lb, ub;
+	get_boundary_size(lb, ub, dir, side, INX, H_BW, width);
+	if (!(shape.code & hydro_packet_shape::irregular)) {
+		if (shape.code & 1u) lb[XDIM] -= width;
+		if (shape.code & 2u) ub[XDIM] += width;
+		if (shape.code & 4u) lb[YDIM] -= width;
+		if (shape.code & 8u) ub[YDIM] += width;
+		visit(lb, ub);
+		return;
 	}
-	return volume;
+
+	// On a sparse z face, each present y band can receive its x edges
+	// independently. A missing sector stays available for its original source.
+	const integer y_edges[] = {H_BW-width, H_BW, H_BW+INX, H_BW+INX+width};
+	for (int band = 0; band < 3; ++band) {
+		const unsigned sectors = (shape.code >> (3 * band)) & 7u;
+		if (!sectors) continue;
+		lb[XDIM] = H_BW - ((sectors & 1u) ? width : 0);
+		ub[XDIM] = H_BW + INX + ((sectors & 4u) ? width : 0);
+		lb[YDIM] = y_edges[band];
+		ub[YDIM] = y_edges[band+1];
+		visit(lb, ub);
+	}
 }
 }
 
 void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only,
-		unsigned extended_faces) {
+		hydro_packet_shape shape) {
 	PROFILE();
-	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
 	const auto &bw = energy_only ? energy_bw : field_bw;
 
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		if (bw[field] == 0) continue;
-		hydro_packet_bounds(lb, ub, dir, OUTER, bw[field], extended_faces);
-		auto &Ufield = U[field];
-		const auto row_size = ub[ZDIM] - lb[ZDIM];
-		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
-			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				std::copy_n(data.begin() + iter, row_size, Ufield.begin() + hindex(i, j, lb[ZDIM]));
-				iter += row_size;
+		visit_hydro_packet_boxes(dir, OUTER, bw[field], shape, [&](const auto& lb, const auto& ub) {
+			auto &Ufield = U[field];
+			const auto row_size = ub[ZDIM] - lb[ZDIM];
+			for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
+				for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
+					std::copy_n(data.begin() + iter, row_size, Ufield.begin() + hindex(i, j, lb[ZDIM]));
+					iter += row_size;
+				}
 			}
-		}
+		});
 	}
 	assert(iter == static_cast<integer>(data.size()));
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, unsigned extended_faces) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, hydro_packet_shape shape) {
 	PROFILE();
 
 	const auto &bw = energy_only ? energy_bw : field_bw;
-	std::array<integer, NDIM> lb, ub;
 	std::vector<real> data;
 	integer size = 0;
 
 	for (integer field = 0; field != opts().n_fields; ++field) {
-		if (bw[field] != 0) size += hydro_packet_bounds(lb, ub, dir, INNER, bw[field], extended_faces);
+		if (bw[field] == 0) continue;
+		visit_hydro_packet_boxes(dir, INNER, bw[field], shape, [&](const auto& lb, const auto& ub) {
+			size += (ub[0] - lb[0]) * (ub[1] - lb[1]) * (ub[2] - lb[2]);
+		});
 	}
 	data.reserve(size);
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		if (bw[field] == 0) continue;
-		hydro_packet_bounds(lb, ub, dir, INNER, bw[field], extended_faces);
-		const auto &Ufield = U[field];
-		const auto row_size = ub[ZDIM] - lb[ZDIM];
-		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
-			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				const auto row = Ufield.begin() + hindex(i, j, lb[ZDIM]);
-				data.insert(data.end(), row, row + row_size);
+		visit_hydro_packet_boxes(dir, INNER, bw[field], shape, [&](const auto& lb, const auto& ub) {
+			const auto &Ufield = U[field];
+			const auto row_size = ub[ZDIM] - lb[ZDIM];
+			for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
+				for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
+					const auto row = Ufield.begin() + hindex(i, j, lb[ZDIM]);
+					data.insert(data.end(), row, row + row_size);
+				}
 			}
-		}
+		});
 	}
 	assert(static_cast<integer>(data.size()) == size);
 	return data;

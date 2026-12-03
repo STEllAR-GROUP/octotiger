@@ -88,6 +88,7 @@ private:
 	/* neighbors refers to the up to 26 adjacent neighbors to this node (on the same refinement level). These are in the directions
 	 *  of the 6 faces, 12 edges, and 8 vertices of the subgrid cube. If there is an AMR boundary to a coarser level, that neighbor is empty. */
 	std::vector<node_client> neighbors;
+	hydro_face_exchange_plan hydro_face_plan;
 	/* Child refers to the up to 8 refined children of this node. Either all or none exist.*/
 	std::array<node_client, NCHILD> children;
 	/* nieces are the children of neighbors that are adjacent to this node. They are one level finer than this node
@@ -141,7 +142,7 @@ private:
 	void collect_hydro_boundaries(bool energy_only=false);
 	void send_direct_hydro_boundaries(bool energy_only);
 	void exchange_staged_hydro_boundaries(bool energy_only);
-	void receive_hydro_packet(const geo::direction&, bool energy_only, unsigned extended_faces = 0);
+	void receive_hydro_packet(const geo::direction&, bool energy_only, hydro_packet_shape shape = {});
 	static void static_initialize();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();

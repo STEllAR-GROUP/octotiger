@@ -3,20 +3,16 @@
 
 if(BOUNDARY STREQUAL "unsupported")
   file(MAKE_DIRECTORY "${TEST_DIRECTORY}")
-  function(check_rejection uniform local_copy)
-    execute_process(
-      COMMAND "${CMAKE_COMMAND}" -E env "HPX_COMMANDLINE_OPTIONS=--hpx:ini=hpx.bind!=none"
-        "${OCTOTIGER}" --hpx:threads=2 --problem=sod --staged_hydro_exchange=1
-        --unigrid=${uniform} --optimize_local_communication=${local_copy}
-      WORKING_DIRECTORY "${TEST_DIRECTORY}" RESULT_VARIABLE result
-      OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 15)
-    if(result STREQUAL "0" OR NOT "${stdout}${stderr}" MATCHES
-        "staged_hydro_exchange requires unigrid=1 and optimize_local_communication=0")
-      message(FATAL_ERROR "Missing rejection for unigrid=${uniform}, local copy=${local_copy}: ${stdout}${stderr}")
-    endif()
-  endfunction()
-  check_rejection(0 0)
-  check_rejection(1 1)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "HPX_COMMANDLINE_OPTIONS=--hpx:ini=hpx.bind!=none"
+      "${OCTOTIGER}" --hpx:threads=2 --problem=sod --staged_hydro_exchange=1
+      --optimize_local_communication=1
+    WORKING_DIRECTORY "${TEST_DIRECTORY}" RESULT_VARIABLE result
+    OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 15)
+  if(result STREQUAL "0" OR NOT "${stdout}${stderr}" MATCHES
+      "staged_hydro_exchange requires optimize_local_communication=0")
+    message(FATAL_ERROR "Missing rejection for optimized local copies: ${stdout}${stderr}")
+  endif()
   return()
 elseif(BOUNDARY STREQUAL "outflow")
   # A 4 x 4 x 4 block mesh contains blocks with all 26 neighbors.
@@ -26,10 +22,22 @@ elseif(BOUNDARY STREQUAL "reflecting")
   # All eight blocks have a physical corner and seven same-level neighbors.
   set(level 1)
   set(reflect 1)
+elseif(BOUNDARY STREQUAL "adaptive")
+  # Refine around the oblique Sod front and preserve coarse leaves away from it.
+  set(level 3)
+  set(reflect 0)
 else()
   message(FATAL_ERROR "Unknown boundary '${BOUNDARY}'")
 endif()
-math(EXPR leaves "1 << (3 * ${level})")
+if(BOUNDARY STREQUAL "adaptive")
+  set(uniform 0)
+  set(min_level 1)
+  set(leaves adaptive)
+else()
+  set(uniform 1)
+  set(min_level ${level})
+  math(EXPR leaves "1 << (3 * ${level})")
+endif()
 foreach(staged 0 1)
   set(directory "${TEST_DIRECTORY}/mode-${staged}")
   file(MAKE_DIRECTORY "${directory}")
@@ -37,7 +45,7 @@ foreach(staged 0 1)
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "HPX_COMMANDLINE_OPTIONS=--hpx:ini=hpx.bind!=none"
       "${OCTOTIGER}" --hpx:threads=2 --problem=sod --sod_theta=23 --sod_phi=61
-      --unigrid=1 --min_level=${level} --max_level=${level} --reflect_bc=${reflect}
+      --unigrid=${uniform} --min_level=${min_level} --max_level=${level} --reflect_bc=${reflect}
       --optimize_local_communication=0 --staged_hydro_exchange=${staged}
       --hydro_host_kernel_type=LEGACY --hydro_device_kernel_type=OFF --number_gpus=0
       --gravity=0 --radiation=0 --n_species=5 --silo_ghost_zones=1

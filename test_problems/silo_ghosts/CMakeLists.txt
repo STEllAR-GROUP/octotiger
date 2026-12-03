@@ -14,7 +14,7 @@ add_test(NAME test_problems.cpu.silo_ghosts
 set_tests_properties(test_problems.cpu.silo_ghosts PROPERTIES
   PROCESSORS 2 RUN_SERIAL TRUE TIMEOUT 780 LABELS "silo;cpu")
 
-foreach(boundary outflow reflecting unsupported)
+foreach(boundary outflow reflecting adaptive unsupported)
   add_test(NAME test_problems.cpu.staged_hydro_exchange.${boundary}
     COMMAND ${CMAKE_COMMAND}
       -DOCTOTIGER=$<TARGET_FILE:octotiger>

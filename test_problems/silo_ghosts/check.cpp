@@ -89,6 +89,78 @@ std::set<std::string> hydro_fields() {
         "rho_1", "rho_2", "rho_3", "rho_4", "rho_5"};
 }
 
+// Derive real face contacts from the leaf octree, including their orientation.
+// Boundary-condition faces have no corresponding coarse leaf in this mesh.
+void check_amr_mesh(std::filesystem::path const& path, bool require_sparse_route) {
+    file_ptr root(DBOpen(path.c_str(), DB_UNKNOWN, DB_READ), DBClose);
+    require(root != nullptr, "Cannot open " + path.string());
+    multimesh_ptr mesh(DBGetMultimesh(root.get(), "quadmesh"), DBFreeMultimesh);
+    require(mesh != nullptr, "Missing leaf multimesh");
+    using location = std::array<int, 4>; // x, y, z, level
+    std::set<location> leaves;
+    std::set<location> nodes;
+    std::map<int, int> level_counts;
+    for (int i = 0; i < mesh->nblocks; ++i) {
+        std::string const ref = mesh->meshnames[i];
+        auto const colon = ref.find(':');
+        require(colon != std::string::npos, "Missing external mesh reference");
+        auto const id = block_id(ref.substr(colon + 1));
+        require(id.front() == '1' && id.size() < 32, "Invalid block ID " + id);
+        location leaf{};
+        // Octo-Tiger writes octal octants from the finest coordinate bit first.
+        for (size_t bit = 0; bit + 1 < id.size(); ++bit) {
+            int const octant = id[bit + 1] - '0';
+            require(octant >= 0 && octant < 8, "Invalid octant in " + id);
+            for (int d = 0; d < 3; ++d) {
+                leaf[d] |= ((octant >> (2 - d)) & 1) << bit;
+            }
+        }
+        leaf[3] = static_cast<int>(id.size() - 1);
+        require(leaves.insert(leaf).second, "Duplicate leaf " + id);
+        ++level_counts[leaf[3]];
+        auto node = leaf;
+        while (nodes.insert(node).second && node[3] > 0) {
+            node = {node[0] / 2, node[1] / 2, node[2] / 2, node[3] - 1};
+        }
+    }
+    std::array<int, 3> faces{};
+    for (auto const& fine : leaves) {
+        if (fine[3] == 0) continue;
+        for (int d = 0; d < 3; ++d) {
+            for (int side : {-1, 1}) {
+                auto peer = fine;
+                peer[d] += side;
+                if (peer[d] < 0 || peer[d] >= (1 << fine[3])) continue;
+                location const parent{peer[0] / 2, peer[1] / 2, peer[2] / 2, peer[3] - 1};
+                faces[d] += leaves.count(parent);
+            }
+        }
+    }
+    require(faces[0] + faces[1] + faces[2] > 0, "No interior coarse/fine face contacts");
+    int sparse_routes = 0;
+    for (auto const& source : nodes) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            int const x = source[0] + dx;
+            for (int dy = -1; dy <= 1; ++dy) {
+                int const y = source[1] + dy;
+                // Endpoints with both x and xy relay nodes can always exchange via faces.
+                if (nodes.count({x, source[1], source[2], source[3]}) &&
+                    nodes.count({x, y, source[2], source[3]})) continue;
+                for (int dz = -1; dz <= 1; ++dz) {
+                    sparse_routes += nodes.count({x, y, source[2] + dz, source[3]});
+                }
+            }
+        }
+    }
+    require(!require_sparse_route || sparse_routes > 0, "No same-level pair requires a direct fallback");
+    for (auto const& entry : level_counts) {
+        std::cout << "Level " << entry.first << " leaves " << entry.second << '\n';
+    }
+    std::cout << "Fine faces touching a coarse leaf (x y z) "
+              << faces[0] << ' ' << faces[1] << ' ' << faces[2] << '\n';
+    std::cout << "Directed same-level neighbors with a missing relay " << sparse_routes << '\n';
+}
+
 snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_output,
     int expected_blocks = 8) {
     file_ptr root(DBOpen(filename.c_str(), DB_UNKNOWN, DB_READ), DBClose);
@@ -126,7 +198,8 @@ snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_
         require(toc->nmultimesh == 1, "Expected exactly one mesh in " + directory);
         std::string const mesh_name = ghosts ? "mesh" : "quadmesh";
         multimesh_ptr mesh(DBGetMultimesh(root.get(), mesh_name.c_str()), DBFreeMultimesh);
-        require(mesh != nullptr && mesh->nblocks == expected_blocks, "Unexpected leaf mesh count");
+        require(mesh != nullptr && mesh->nblocks > 0 && (!expected_blocks || mesh->nblocks == expected_blocks),
+            "Unexpected leaf mesh count");
         std::vector<std::string> ids;
         int const cells = n + (ghosts ? 6 : 0);
         for (int i = 0; i < mesh->nblocks; i++) {
@@ -314,9 +387,15 @@ void check_ghosts(snapshot const &data, int n, std::array<int, 3> const &offset)
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--amr-mesh") {
+            check_amr_mesh(argv[2], false);
+            return EXIT_SUCCESS;
+        }
         if (argc == 6 && std::string(argv[1]) == "--compare-halos") {
             int const n = std::stoi(argv[2]);
-            int const leaves = std::stoi(argv[3]);
+            bool const adaptive = std::string(argv[3]) == "adaptive";
+            int const leaves = adaptive ? 0 : std::stoi(argv[3]);
+            if (adaptive) check_amr_mesh(argv[4], true);
             auto const direct = read_snapshot(argv[4], n, true, leaves);
             auto const staged = read_snapshot(argv[5], n, true, leaves);
             require(direct.normal.begin()->second.time > 0, "The hydro step did not advance");

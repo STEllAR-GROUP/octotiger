@@ -1,8 +1,8 @@
 # Program Options
 
-## Uniform-grid hydro boundary exchange
+## Hydro boundary exchange
 
-With `unigrid=1` and `optimize_local_communication=0`, set
+With `optimize_local_communication=0`, set
 `staged_hydro_exchange=1` to send hydro halos through face neighbors in three
 stages. The x packets contain owned face cells. The y packets add the x ghost
 strips from the first stage. The z packets add the x and y strips and the xy
@@ -10,11 +10,12 @@ corners. An interior block sends six same-level packets per exchange, two per
 stage. Physical boundaries and parent–child transfers use their usual routines.
 Both modes complete the entire halo before starting the block's hydro fluxes.
 
-For a direct comparison, run the same uniform configuration with
+For a direct comparison, run the same configuration with
 `staged_hydro_exchange=0` (the default). It sends directly to each of the
-26 neighbors of an interior block. Adaptive grids continue to use direct
-exchange because an edge or corner neighbor can exist without an intervening
-same-level face neighbor.
+26 neighbors of an interior block. On an adaptive mesh, a fine edge or corner
+neighbor can exist across a gap in the same-level face route. In that case the
+source sends that edge or corner directly. Ghost cells with a coarser source
+use the same parent data and interpolation in both modes.
 
 ### Four-node Queen Bee comparison
 

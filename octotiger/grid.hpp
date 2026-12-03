@@ -21,6 +21,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/geometry.hpp"
+#include "octotiger/hydro_face_exchange.hpp"
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/problem.hpp"
 #include "octotiger/radiation/rad_grid.hpp"
@@ -306,9 +307,9 @@ public:
 	std::vector<real> get_flux_check(const geo::face&);
 	void set_flux_check(const std::vector<real>&, const geo::face&);
 	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only,
-			unsigned extended_faces = 0);
+			hydro_packet_shape shape = {});
 	std::vector<real> get_hydro_boundary(const geo::direction&, bool energy_only,
-			unsigned extended_faces = 0);
+			hydro_packet_shape shape = {});
 	scf_data_t scf_params();
 	real scf_update(real, real, real, real, real, real, real, struct_eos, struct_eos);
 	std::pair<std::vector<real>, std::vector<real> > field_range() const;
