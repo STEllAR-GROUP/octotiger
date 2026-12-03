@@ -1,0 +1,37 @@
+<section class="shell panel" id="piecemeal-hydro" aria-labelledby="piecemeal-title">
+  <div class="intro">
+    <h2 id="piecemeal-title">Computing hydro fluxes as boundaries arrive</h2>
+    <p>On Queen Bee, an adaptive Sod shock took <strong>38% less wall time per timestep on eight CPU nodes</strong> when each block began computing fluxes as soon as its inputs arrived. On one node, the reduction was <strong>48%</strong>.</p>
+  </div>
+  <p>Both runs exchanged ghost cells through the x, y and z faces in that order. Whole-block hydro waited for the complete halo. Piecemeal hydro started with the inner 4 × 4 × 4 cells of each 8³ leaf and worked outwards. Each face flux was evaluated once, when both reconstructed states were ready.</p>
+  <div class="time-tables">
+    <div class="table-wrap"><table>
+      <caption>Wall time per timestep (seconds)</caption>
+      <thead><tr><th scope="col">Nodes</th><th scope="col">Whole block</th><th scope="col">Piecemeal</th><th scope="col">Time saved</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">1</th><td>4.1793</td><td>2.1667</td><td>48.2%</td></tr>
+        <tr><th scope="row">2</th><td>2.4494</td><td>1.3746</td><td>43.9%</td></tr>
+        <tr><th scope="row">4</th><td>1.2014</td><td>0.7015</td><td>41.6%</td></tr>
+        <tr><th scope="row">8</th><td>0.6227</td><td>0.3862</td><td>38.0%</td></tr>
+      </tbody>
+    </table></div>
+    <div class="table-wrap"><table>
+      <caption>Highest peak memory of any MPI rank (GiB)</caption>
+      <thead><tr><th scope="col">Nodes</th><th scope="col">Whole block</th><th scope="col">Piecemeal</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">1</th><td>7.19</td><td>7.78</td></tr>
+        <tr><th scope="row">2</th><td>4.78</td><td>4.94</td></tr>
+        <tr><th scope="row">4</th><td>3.31</td><td>3.02</td></tr>
+        <tr><th scope="row">8</th><td>2.37</td><td>2.16</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+  <p class="footnote">Each row is one short pair on the same nodes. Both runs used 4,169 subgrids (3,648 leaves), the legacy CPU solver, and one MPI rank with 32 pinned HPX workers per node. Whole-block hydro ran first. The timing averages two synchronized timesteps after five warmups and a regrid.</p>
+  <p class="footnote">The one-node run made zero MPI sends, so local computation and scheduling contributed to the gain. In the multi-node runs, total MPI send payload differed by less than 0.08% within each pair.</p>
+  <details class="trials"><summary>Exchange order and numerical checks</summary>
+    <p>Each Runge–Kutta stage seeds three directional flux registers with the current cell state. On a leaf surrounded by same-level neighbors, the interior yields 144 completed faces. The x halos unlock another 192, the y halos another 432, and the full halo the final 960. Coarse–fine and physical boundaries can delay affected stencils until the last stage.</p>
+    <p>The timing runs used a fixed timestep of 10<sup>−6</sup>, and the mesh and CFL diagnostics agreed in every pair. In a separate two-rank test with adaptive timesteps, both modes took the same six reported steps through a regrid. The final owned and ghost fields matched bit for bit.</p>
+    <p>Queen Bee job <code>1227644</code> ran solver revision <code>e5853a8e5</code> on December 3, 2026. Only <code>piecemeal_hydro</code> changed between runs.</p>
+  </details>
+  <div class="downloads"><a href="data/piecemeal-hydro.csv" download>Timing, peak memory and MPI measurements (CSV)</a><a href="https://github.com/STEllAR-GROUP/octotiger/blob/piecemeal-hydro/test_problems/sod/sod_amr_exchange.ini">Benchmark input file</a></div>
+</section>
