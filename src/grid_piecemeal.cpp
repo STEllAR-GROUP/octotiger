@@ -125,7 +125,12 @@ constexpr int owned_cells = INX * INX * INX;
 
 auto bind_primitive_rows(std::vector<std::vector<safe_real>>& chunks,
         double* tail, int nf) {
+	// Keep the normal 8^3 table local. Larger tables can exceed an HPX task stack.
+#if OCTOTIGER_GRIDDIM > 8
+	std::unique_ptr<double*[]> rows(new double*[owned_cells]);
+#else
 	std::array<double*, owned_cells> rows;
+#endif
 	const int rows_per_chunk = owned_cells / nf;
 	int cell = 0;
 	for (auto& chunk : chunks) {
