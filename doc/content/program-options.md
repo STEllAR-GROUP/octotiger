@@ -107,6 +107,34 @@ coarse interpolation, and direct edge or corner packets can delay affected
 stencils until the last stage. Flux correction and the conservative update use
 the complete set of fluxes.
 
+### Piecemeal hydro on Queen Bee
+
+On December 3, 2026, Slurm job `1227644` ran the same 4,169-subgrid AMR
+Sod case (3,648 leaves) with solver revision `e5853a8e5`. Both modes used
+staged face exchange, one MPI rank and 32 pinned HPX workers per node. At each
+node count the whole-block run went first, followed by the piecemeal run on
+the same nodes. Only `piecemeal_hydro` changed. Each measurement averages the
+two synchronized steps after five warmups and a regrid. All eight launches
+finished in one two-minute allocation.
+
+| Nodes | Whole block (s/step) | Piecemeal (s/step) | Time saved | Highest rank peak RSS, whole → piecemeal (GiB) |
+|---:|---:|---:|---:|---:|
+| 1 | 4.1793 | 2.1667 | 48.2% | 7.19 → 7.78 |
+| 2 | 2.4494 | 1.3746 | 43.9% | 4.78 → 4.94 |
+| 4 | 1.2014 | 0.7015 | 41.6% | 3.31 → 3.02 |
+| 8 | 0.6227 | 0.3862 | 38.0% | 2.37 → 2.16 |
+
+Both modes reported the same mesh, physical timesteps and CFL diagnostics
+within every pair. The one-node run had zero MPI sends. Across 2, 4 and 8
+nodes the measured whole-launch `MPI_Isend` payload totals differed by less
+than 0.08% within each pair. The timing includes changes in local flux
+computation and scheduling as well as overlap with halo exchange.
+
+In a separate two-rank adaptive-CFL test, all six reported timestep sizes
+agreed. The final owned and stored ghost fields matched bit-for-bit across a regrid. The phase
+regression compares every flux register to its seed or the whole-block flux
+after each halo arrival, including a uniform state with tied CFL speeds.
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
