@@ -95,24 +95,37 @@ particle. These have not been validated on this branch yet.
 
 ## Accuracy
 
-The tests in `test_problems/particles` compare a checkpoint with a direct sum over all leaf cells and particles
+The static gravity tests in `test_problems/particles` compare a checkpoint with a direct sum over all leaf cells and particles
 (`particle_gravity_check`). With `theta=0.35` next to a uniform gas sphere, particle accelerations agree with the
 direct sum to 0.2 percent (0.8 percent for `MONAGHAN_MULTI`), particle potentials to 3e-5, and the sum of all
 gravitational forces vanishes to rounding error. The gas acceleration differs by 0.3 percent (rms), which is the
 truncation error of the multipole method at that `theta`; at the default `theta=0.5` it is 1.7 percent without any
 particles.
 
+The two-body orbit test evolves two equal masses in dilute gas for one period on a nonrotating grid, using
+`RUTH`, `MONAGHAN` smoothing and the legacy CPU gravity kernels. Both particles cross the fixed interface between
+levels 1 and 2 in each direction. In the two-locality run the leaves on opposite sides of each crossing belong
+to different HPX localities. Five checkpoints verify the particle IDs, masses, owning leaves, positions and
+velocities. On both one and two localities the largest sampled position error was `9.1e-6` of the orbital radius
+and the largest velocity error was `9.4e-6` of the orbital speed. Both regression limits are `1e-3`.
+
+Run `ctest -R 'particles\.orbit_' --output-on-failure` from the build directory. The two-locality case uses
+HPX's MPI parcelport and an MPI launcher.
+
 ## Supported
 
-* One HPX locality, CPU, legacy gravity kernels.
-* All four softening kernels, with and without self interaction.
-* Restart of runs with particles.
+* On one HPX locality with legacy CPU gravity kernels, all four softening kernels, runs with and without self
+  interaction, and restart of runs with particles.
+* Two-body evolution across a fixed coarse–fine interface on one or two HPX localities in the configuration above.
 
-## Not yet supported or not yet tested
+## Known limitations
 
 * Vc, Kokkos, CUDA, HIP and SYCL gravity kernels with particles.
 * A rotating grid. Binaries built by SCF rotate with the orbit, and a restart restores that rotation from the
   checkpoint, so evolving such a model with core particles gives wrong particle motion.
-* Runs on more than one locality.
-* Particles crossing refinement boundaries during an evolution, and regridding while particles move.
+
+## Awaiting validation
+
+* Particle runs on more than two HPX localities and distributed particle restarts.
+* Refining or coarsening the mesh around moving particles.
 * The stellar models with a core particle listed above.

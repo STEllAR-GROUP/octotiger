@@ -120,3 +120,27 @@ add_test(NAME test_problems.cpu.particles.reject_unsupported_kernels
 set_tests_properties(test_problems.cpu.particles.reject_unsupported_kernels PROPERTIES
   PASS_REGULAR_EXPRESSION "particles are currently supported by the LEGACY gravity host kernels only"
   LABELS "particles")
+
+add_executable(particle_orbit_check particle_orbit_check.cpp)
+target_link_libraries(particle_orbit_check PRIVATE Silo::silo)
+set_property(TARGET particle_orbit_check PROPERTY FOLDER "Tests")
+
+function(test_particle_orbit name localities)
+  set(name test_problems.cpu.particles.${name})
+  if(localities GREATER 1)
+    set(launcher ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${localities} ${MPIEXEC_PREFLAGS})
+    set(postflags ${MPIEXEC_POSTFLAGS} --hpx:localities=${localities})
+  endif()
+  math(EXPR workers "2 * ${localities}")
+  add_test(NAME ${name}
+    COMMAND ${CMAKE_COMMAND} -Dlocalities=${localities} "-Dlauncher=${launcher}"
+      "-Dpostflags=${postflags}" -Doctotiger=$<TARGET_FILE:octotiger>
+      -Dchecker=$<TARGET_FILE:particle_orbit_check> -P ${CMAKE_CURRENT_SOURCE_DIR}/run_orbit.cmake)
+  set_tests_properties(${name} PROPERTIES LABELS "gravity;particles" PROCESSORS ${workers}
+    TIMEOUT 900)
+endfunction()
+
+test_particle_orbit(orbit_one_locality 1)
+if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_MPI AND MPIEXEC_EXECUTABLE)
+  test_particle_orbit(orbit_two_localities 2)
+endif()
