@@ -108,13 +108,24 @@ the star the potential is `−GM/r`.
 ```sh
 mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --polytrope=3 --check-order --multigrid_order=2
 mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --polytrope=3 --check-order --multigrid_order=4
-./build-mg/multigrid_gravity_polytrope_vertices 1024
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --polytrope=3 --nodal --check-order --multigrid_order=4
+./build-mg/multigrid_gravity_polytrope_gradients 2048
 ```
 
+On these uniform grids, `--nodal` solves Poisson with the same operator on
+dual volumes centered on the interior vertices of the box. For N unknowns
+per axis the nodal mesh has N+1 intervals, so the first multipole ghost nodes
+lie on the physical walls. The density is averaged over the dual volumes.
+The measured flux crosses their outer faces, half a spacing inside the walls.
+Reported orders use the actual spacing ratio.
+
 The last command applies second-, fourth-, sixth- and eighth-order centered
-gradients directly to the radial reference sampled at vertices. It reports
+gradients directly to the radial reference at cell centers and vertices
+on identical meshes. It reports
 relative acceleration errors in the volume-weighted L2 norm and their
-orders under refinement, separately from the Poisson solves.
+orders under refinement, separately from the Poisson solves. This diagnostic
+uses long double and a radial Lane–Emden step of 1/8192 to resolve the
+smallest gradient errors. The 3D solves use a radial reference step of 1/1024.
 
 ## Solve on the Octo-Tiger tree
 

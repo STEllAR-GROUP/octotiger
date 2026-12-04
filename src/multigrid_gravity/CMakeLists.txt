@@ -27,12 +27,13 @@ target_link_libraries(octotiger_multigrid_gravity PUBLIC MPI::MPI_CXX)
 
 set(multigrid_examples "${octotiger_root}/test_problems/multigrid_gravity")
 add_executable(multigrid_gravity_sphere "${multigrid_examples}/sphere.cpp")
+target_compile_definitions(multigrid_gravity_sphere PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
 target_link_libraries(multigrid_gravity_sphere PRIVATE octotiger_multigrid_gravity)
 
 if(OCTOTIGER_WITH_TESTS)
-  add_executable(multigrid_gravity_polytrope_vertices "${multigrid_examples}/polytrope_vertices.cpp")
-  target_compile_features(multigrid_gravity_polytrope_vertices PRIVATE cxx_std_17)
-  add_test(NAME multigrid_gravity_polytrope_vertices COMMAND multigrid_gravity_polytrope_vertices 256)
+  add_executable(multigrid_gravity_polytrope_gradients "${multigrid_examples}/polytrope_gradients.cpp")
+  target_compile_features(multigrid_gravity_polytrope_gradients PRIVATE cxx_std_17)
+  add_test(NAME multigrid_gravity_polytrope_gradients COMMAND multigrid_gravity_polytrope_gradients 256)
   add_executable(multigrid_gravity_test "${multigrid_examples}/regression.cpp")
   target_compile_definitions(multigrid_gravity_test PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
   target_link_libraries(multigrid_gravity_test PRIVATE octotiger_multigrid_gravity)
@@ -84,6 +85,10 @@ if(OCTOTIGER_WITH_TESTS)
           "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
           $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --polytrope=3 --check-order --multigrid_order=${order})
         set_tests_properties(multigrid_gravity_polytrope_order${order} PROPERTIES PROCESSORS ${sphere_ranks})
+        add_test(NAME multigrid_gravity_polytrope_nodal_order${order} COMMAND "${MPIEXEC_EXECUTABLE}"
+          "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
+          $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --polytrope=3 --nodal --check-order --multigrid_order=${order})
+        set_tests_properties(multigrid_gravity_polytrope_nodal_order${order} PROPERTIES PROCESSORS ${sphere_ranks})
       endforeach()
     endif()
   endif()
