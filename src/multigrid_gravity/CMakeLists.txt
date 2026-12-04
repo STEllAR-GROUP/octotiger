@@ -30,6 +30,9 @@ add_executable(multigrid_gravity_sphere "${multigrid_examples}/sphere.cpp")
 target_link_libraries(multigrid_gravity_sphere PRIVATE octotiger_multigrid_gravity)
 
 if(OCTOTIGER_WITH_TESTS)
+  add_executable(multigrid_gravity_polytrope_vertices "${multigrid_examples}/polytrope_vertices.cpp")
+  target_compile_features(multigrid_gravity_polytrope_vertices PRIVATE cxx_std_17)
+  add_test(NAME multigrid_gravity_polytrope_vertices COMMAND multigrid_gravity_polytrope_vertices 256)
   add_executable(multigrid_gravity_test "${multigrid_examples}/regression.cpp")
   target_compile_definitions(multigrid_gravity_test PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
   target_link_libraries(multigrid_gravity_test PRIVATE octotiger_multigrid_gravity)
@@ -75,6 +78,12 @@ if(OCTOTIGER_WITH_TESTS)
           "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
           $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --check-order --multigrid_order=4 ${profile_args})
         set_tests_properties(multigrid_gravity_fourth_${profile} PROPERTIES PROCESSORS ${sphere_ranks})
+      endforeach()
+      foreach(order IN ITEMS 2 4)
+        add_test(NAME multigrid_gravity_polytrope_order${order} COMMAND "${MPIEXEC_EXECUTABLE}"
+          "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
+          $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --polytrope=3 --check-order --multigrid_order=${order})
+        set_tests_properties(multigrid_gravity_polytrope_order${order} PROPERTIES PROCESSORS ${sphere_ranks})
       endforeach()
     endif()
   endif()

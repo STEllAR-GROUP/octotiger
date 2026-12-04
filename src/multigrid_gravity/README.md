@@ -96,6 +96,26 @@ fourth order. Each profile uses its own analytic enclosed mass and
 potential. The fourth-order runs use cell-averaged densities evaluated by
 quadrature. The original second-order test retains midpoint density sampling.
 
+For an equilibrium star with a finite surface, use the index-3 Lane–Emden
+polytrope. The test sets the radius to 0.6 at the first zero of the regular
+solution, with `G = ρ_c = 1`. The density `ρ_c θ³` joins to vacuum cubically.
+Both solver orders receive cell-averaged density and use the isolated multipole
+boundary. The independent field reference comes from a radial RK4 integration
+with cubic Hermite interpolation. With `α = R/ξ₁`, the interior potential is
+`−GM/R − 4πGρ_c α²θ` and the radial acceleration is `4πGρ_c αθ′`. Outside
+the star the potential is `−GM/r`.
+
+```sh
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --polytrope=3 --check-order --multigrid_order=2
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --polytrope=3 --check-order --multigrid_order=4
+./build-mg/multigrid_gravity_polytrope_vertices 1024
+```
+
+The last command applies second-, fourth-, sixth- and eighth-order centered
+gradients directly to the radial reference sampled at vertices. It reports
+relative acceleration errors in the volume-weighted L2 norm and their
+orders under refinement, separately from the Poisson solves.
+
 ## Solve on the Octo-Tiger tree
 
 Configure the Octo-Tiger build with `-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
