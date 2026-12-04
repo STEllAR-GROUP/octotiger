@@ -25,6 +25,7 @@
 #include <future>
 #include <mutex>
 #include <map>
+#include <stdexcept>
 #include <vector>
 
 static int version_;
@@ -74,8 +75,8 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db) {
-	const auto func = [&fname, &db]() {
+void load_options_from_silo(std::string fname, DBfile *db, bool read_gravity) {
+	const auto func = [&fname, &db, read_gravity]() {
 		bool leaveopen;
 		if (db == nullptr) {
 			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
@@ -100,7 +101,15 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().code_to_cm = rr(db, "code_to_cm");
 			opts().n_species = ri(db, "n_species");
 			opts().eos = eos_type(ri(db, "eos"));
-			opts().gravity = ri(db, "gravity");
+			if (read_gravity) {
+				opts().gravity = ri(db, "gravity");
+				const auto backend = DBInqVarExists(db, "gravity_backend") ?
+					ri(db, "gravity_backend") : integer(gravity_solver::fmm);
+				if (backend != integer(gravity_solver::fmm) && backend != integer(gravity_solver::multigrid)) {
+					throw std::runtime_error("Unsupported gravity backend in " + fname);
+				}
+				opts().gravity_backend = static_cast<gravity_solver>(backend);
+			}
 			opts().hydro = ri(db, "hydro");
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
@@ -136,7 +145,8 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
-	load_options_from_silo(fname, db_); /**/
+	// The root already resolved checkpoint, config, and command-line gravity options.
+	load_options_from_silo(fname, db_, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;

@@ -288,7 +288,8 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
           solve_gravity(true, false);
           auto stop = std::chrono::high_resolution_clock::now(); 
           auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(stop - start); 
-          std::cout << "--> " << iteration + 1 << ". FMM iteration took: " << duration.count() << " ms" << std::endl; 
+          std::cout << "--> " << iteration + 1 << ". " << (opts().use_multigrid_gravity() ? "Multigrid" : "FMM")
+                    << " iteration took: " << duration.count() << " ms" << std::endl;
           if (duration.count() < min_duration.count())
             min_duration = duration;
           if (duration.count() > max_duration.count())
@@ -325,7 +326,8 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 	if (opts().radiation) {
 		if (opts().eos == WD && opts().problem == STAR) {
 			printf("Initialized radiation and cgs\n");
-			set_cgs();
+			// Restart fields are already expressed in the saved unit system.
+			if (opts().restart_filename.empty()) set_cgs();
 			erad_init();
 		}
 	}
@@ -563,7 +565,7 @@ future<real> node_client::step(integer steps) const {
 	return hpx::async<typename node_server::step_action>(get_unmanaged_gid(), steps);
 }
 
-void node_server::refined_step() {
+void node_server::refined_step(const gravity_stage* multigrid) {
 
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::refined_step");
@@ -585,8 +587,13 @@ void node_server::refined_step() {
 
 		{
 			timings::scope ts(timings_, timings::time_fmm);
-			compute_fmm(DRHODT, false);
-			compute_fmm(RHO, true);
+			if (multigrid) {
+				if (multigrid->wait_for_readers) multigrid->wait_for_readers();
+				if (rk + 1 < NRK) multigrid->solve();
+			} else {
+				compute_fmm(DRHODT, false);
+				compute_fmm(RHO, true);
+			}
 		}
 		rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
 
@@ -594,6 +601,7 @@ void node_server::refined_step() {
 
 	dt_ = GET(dt_fut);
 	update();
+	if (multigrid) multigrid->solve();
 	if (opts().radiation) {
 		compute_radiation(dt_.dt, grid_ptr->get_omega());
 		all_hydro_bounds();
@@ -601,7 +609,7 @@ void node_server::refined_step() {
 
 }
 
-future<void> node_server::nonrefined_step() {
+future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::nonrefined_step");
 //	hpx::util::itt::task t(hpx::get_thread_itt_domain(), sh);
@@ -624,7 +632,7 @@ future<void> node_server::nonrefined_step() {
 
 		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost),
 		hpx::annotated_function(
-				[rk, cfl0, this, dt_fut](future<void> f) {
+				[rk, cfl0, this, dt_fut, multigrid](future<void> f) {
 					GET(f);
           size_t current_hydro_promise = hcycle % (NRK + 1);
 					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
@@ -648,26 +656,34 @@ future<void> node_server::nonrefined_step() {
 					hpx::annotated_function([&]() {
 					grid_ptr->compute_sources(current_time, rotational_time);
 					grid_ptr->compute_dudt();
-					compute_fmm(DRHODT, false);
+					if (!multigrid) compute_fmm(DRHODT, false);
 					if (rk == 0) {
 						dt_ = GET(dt_fut);
 
 					}
-          if (!opts().gravity && opts().optimize_local_communication) {
-            all_neighbors_got_hydro[(hcycle-1)%number_hydro_exchange_promises].get();
-          }
+					if (multigrid && multigrid->wait_for_readers) {
+						multigrid->wait_for_readers();
+					} else if (!opts().gravity && opts().optimize_local_communication) {
+						all_neighbors_got_hydro[(hcycle - 1) % number_hydro_exchange_promises].get();
+					}
 					grid_ptr->next_u(rk, current_time, dt_.dt);
-					compute_fmm(RHO, true);
+					if (multigrid) {
+						if (rk + 1 < NRK) multigrid->solve();
+					} else {
+						compute_fmm(RHO, true);
+					}
 					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
 
-	return fut.then(hpx::launch::sync, hpx::annotated_function( [this](future<void> &&f) {
+	return fut.then(hpx::launch::sync, hpx::annotated_function( [this, multigrid](future<void> &&f) {
 
 		GET(f);
 
 		update();
+		// The final density includes post-processing and the sum of all species.
+		if (multigrid) multigrid->solve();
 		if (opts().radiation) {
 			compute_radiation(dt_.dt, grid_ptr->get_omega());
 			all_hydro_bounds();
@@ -687,7 +703,7 @@ void node_server::update() {
 	}
 }
 
-future<real> node_server::local_step(integer steps) {
+future<real> node_server::local_step(integer steps, const gravity_stage* multigrid) {
 	future<real> fut = hpx::make_ready_future(0.0);
 	for (integer i = 0; i != steps; ++i) {
 
@@ -712,16 +728,16 @@ future<real> node_server::local_step(integer steps) {
 			}
 		}
 
-		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, i, steps](future<void> fut) -> real {
+		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, multigrid](future<void> fut) -> real {
       try {
         GET(fut);
         auto time_start = std::chrono::high_resolution_clock::now();
         auto next_dt = timestep_driver_descend();
 
         if (is_refined) {
-          refined_step();
+          refined_step(multigrid);
         } else {
-          GET(nonrefined_step());
+          GET(nonrefined_step(multigrid));
         }
 
         if (my_location.level() == 0) {
@@ -737,6 +753,9 @@ future<real> node_server::local_step(integer steps) {
         ++step_num;
         GET(next_dt);
         return dt_.dt;
+      } catch (const gravity_stage::cancelled&) {
+          // All nodes were released by the driver, which owns the solver error.
+          throw;
       } catch (hpx::exception const& e) {
           std::cerr << "ERROR: Caught HPX exception during local_step!\n";
           std::cerr << "{what}: " << hpx::get_error_what(e) << "\n";
@@ -766,6 +785,15 @@ future<real> node_server::local_step(integer steps) {
 }
 
 future<real> node_server::step(integer steps) {
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (opts().use_multigrid_gravity()) {
+		return hpx::async(hpx::launch::async, [this, steps] {
+			if (steps <= 0) return real(0);
+			run_multigrid(steps);
+			return dt_.dt;
+		});
+	}
+#endif
 	grid_ptr->set_coordinates();
 
 	std::array<future<void>, NCHILD> child_futs;

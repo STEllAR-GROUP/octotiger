@@ -88,7 +88,7 @@ void initialize(options _opts, std::vector<hpx::id_type> const& localities) {
               Please increase either OCTOTIGER_THETA_MINIMUM or OCTOTIGER_WITH_GRIDDIM (see cmake file))");
 
 #ifndef OCTOTIGER_DISABLE_ILIST
-      if (!opts().multigrid_gravity_only) compute_ilist();
+      if (opts().use_fmm_gravity()) compute_ilist();
       static_assert(INX <= 20, R"(
           ERROR: OCTOTIGER_WITH_GRIDDIM too large to compute the interaction list.
           Consider OCTOTIGER_DISALBE_ILIST=ON (for non-gravity scenarios only) or reduce the OCTOTIGER_WITH_GRIDDIM!)");
@@ -100,7 +100,7 @@ void initialize(options _opts, std::vector<hpx::id_type> const& localities) {
 #warning "Interaction list disabled. Distributed runs with gravity not possible using this build!"
 #endif
 
-      if (!opts().multigrid_gravity_only) {
+      if (opts().use_fmm_gravity()) {
           compute_factor();
           std::cerr << "Finished computing factors" << std::endl;
       }

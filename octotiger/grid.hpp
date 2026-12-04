@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/container/vector.hpp>
+
 #include <hpx/serialization/serialize.hpp>
 #include <hpx/serialization/traits/is_bitwise_serializable.hpp>
 
@@ -171,7 +173,7 @@ private:
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	std::vector<expansion> L;
 	std::vector<space_vector> L_c;
-	std::vector<real> dphi_dt;
+	boost::container::vector<real> dphi_dt;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -281,10 +283,14 @@ public:
 		return {cell[phi_i], cell[gx_i], cell[gy_i], cell[gz_i]};
 	}
 	void set_gravity_cell(integer i, integer j, integer k, real phi,
-			const std::array<double, 3>& acceleration) {
+			const std::array<double, 3>& acceleration, bool update_rho_phi = false) {
 		auto& cell = G[gindex(i, j, k)];
 		cell[phi_i] = phi;
 		for (int dim = 0; dim < NDIM; ++dim) cell[gx_i + dim] = acceleration[dim];
+		if (update_rho_phi) {
+			const auto cell_index = hindex(i + H_BW, j + H_BW, k + H_BW);
+			U[pot_i][cell_index] = U[rho_i][cell_index] * phi;
+		}
 	}
 	//std::vector<real> const& get_outflows() const {
 //		return U_out;
@@ -378,6 +384,7 @@ public:
 #ifdef FIND_AXIS_V2
 	std::array<std::pair<real, space_vector>,2> find_core_max() const;
 #else
+	static space_vector principal_axis(real second_moments[NDIM][NDIM]);
 	std::pair<space_vector, space_vector> find_axis() const;
 #endif
 	space_vector get_cell_center(integer i, integer j, integer k);

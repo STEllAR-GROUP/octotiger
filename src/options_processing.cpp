@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/program_options.hpp>
 #include <hpx/config.hpp>
 #include <hpx/version.hpp>
@@ -132,7 +133,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
 	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
-	("gravity", po::value<bool>(&(opts().gravity))->default_value(true), "gravity on/off")    //
+	("gravity", po::value<std::string>()->default_value("fmm"), "gravity solver (fmm, multigrid, or off; on selects fmm)")    //
 	("multigrid_gravity_only", po::value<bool>(&multigrid_gravity_only)->default_value(false)->implicit_value(true),
 		"Solve gravity once from the node grid density with multigrid, then exit")
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
@@ -212,6 +213,22 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
+	const auto &selection = vm["gravity"].as<std::string>();
+	gravity_backend = gravity_solver::fmm;
+	gravity = true;
+	if (boost::iequals(selection, "multigrid")) {
+		gravity_backend = gravity_solver::multigrid;
+	} else if (!boost::iequals(selection, "fmm")) {
+		// Delegate the legacy boolean spellings to their original parser.
+		boost::any enabled;
+		try {
+			po::validate(enabled, {selection}, static_cast<bool*>(nullptr), 0);
+		} catch (const po::invalid_bool_value&) {
+			throw std::invalid_argument("Invalid --gravity value '" + selection +
+				"'. Choose fmm, multigrid, or a boolean.");
+		}
+		gravity = boost::any_cast<bool>(enabled);
+	}
 	if (opts().silo_num_groups == -1) {
 		opts().silo_num_groups = hpx::find_all_localities().size();
 
@@ -231,18 +248,18 @@ bool options::process_options(int argc, char *argv[]) {
 		} else {
 			fclose(fp);
 		}
-		load_options_from_silo(opts().restart_filename);
+		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted());
 	}
 	n_fields = n_species + spc_i;
 #ifndef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
-	if (multigrid_gravity_only) {
-		throw std::invalid_argument("multigrid_gravity_only requires OCTOTIGER_WITH_MULTIGRID_GRAVITY=ON");
+	if (multigrid_gravity_only || use_multigrid_gravity()) {
+		throw std::invalid_argument("Multigrid gravity requires OCTOTIGER_WITH_MULTIGRID_GRAVITY=ON");
 	}
 #endif
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
 	}
-	if (!multigrid_gravity_only && opts().theta < octotiger::fmm::THETA_FLOOR) {
+	if (use_fmm_gravity() && opts().theta < octotiger::fmm::THETA_FLOOR) {
 		std::cerr << "theta " << theta << " is too small since Octo-Tiger was compiled for a minimum of " << octotiger::fmm::THETA_FLOOR << std::endl;
 		std::cerr << "Either increase theta or recompile with a new theta minimum using the cmake parameter OCTOTIGER_THETA_MINIMUM";
 		abort();
@@ -320,6 +337,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(entropy_driving_time);
 		SHOW(future_wait_time);
 		SHOW(grad_rho_refine);
+		std::cout << "gravity = " << (gravity ? (gravity_backend == gravity_solver::multigrid ? "multigrid" : "fmm") : "off") << '\n';
 		SHOW(hard_dt);
 		SHOW(hydro);
 		SHOW(inflow_bc);
@@ -386,7 +404,7 @@ bool options::process_options(int argc, char *argv[]) {
 	}
     // Check parameters if we hit any implementation limitation as in
     // unsupported kernel configurations
-    if (opts().gravity && !multigrid_gravity_only) {
+    if (use_fmm_gravity()) {
 #ifdef OCTOTIGER_DISABLE_ILIST
         std::cerr << "ERROR! Gravity is turned on but Octo-Tiger was compiled without interaction list" << std::endl
 	          << "Either run a scenario without gravity, or remove OCTOTIGER_DISABLE_ILIST from cmake and recompile!" << std::endl;

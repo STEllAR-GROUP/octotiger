@@ -21,6 +21,8 @@
 #include <stdexcept>
 #include <vector>
 
+void check_coupled_step(const node_client& root, const std::vector<hpx::id_type>& localities);
+
 namespace {
 
 constexpr int width = 2 * INX;
@@ -46,7 +48,7 @@ void configure_fixture() {
     opts().code_to_cm = 5.;
     opts().code_to_s = 0.25;
     opts().radiation = false;
-    opts().optimize_local_communication = false;
+    opts().optimize_local_communication = true;
     opts().cfl = 0.5;
     opts().xscale = half_width;
     opts().min_level = opts().max_level = 1;
@@ -238,6 +240,7 @@ int hpx_main() {
                 !(force_error < 2.e-10 * grav_constant * particle_mass / (spacing*spacing))) {
             throw std::runtime_error("Native node gravity field failed the discrete point-source check");
         }
+        check_coupled_step(root, localities);
         node_registry::clear();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

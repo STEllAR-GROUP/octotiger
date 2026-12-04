@@ -224,12 +224,6 @@ void node_server::regrid_scatter(integer a_, integer total) {
 	clear_family();
   if (opts().optimize_local_communication) {
     // Renew promises
-    ready_for_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_hydro_exchange.emplace_back();
-    ready_for_amr_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_amr_hydro_exchange.emplace_back();
     if (!opts().gravity) {
       ready_for_hydro_update.clear();
       for (int i = 0; i < number_hydro_exchange_promises; i++)
@@ -315,6 +309,13 @@ void node_server::solve_gravity(bool ene, bool aonly) {
 	if (!opts().gravity) {
 		return;
 	}
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (opts().use_multigrid_gravity()) {
+		if (!solve_multigrid_gravity().converged)
+			throw std::runtime_error("Multigrid gravity did not converge");
+		return;
+	}
+#endif
 	std::array<future<void>, NCHILD> child_futs;
 	if (is_refined) {
 		integer index = 0;

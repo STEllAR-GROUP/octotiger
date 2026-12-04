@@ -24,14 +24,14 @@ struct solve_state {
     double inverse_width;
     std::array<double, 4> source_moments{};
     bool invalid_input = false;
+    bool converged_potential = false;
 };
 
 class gravity_block final : public detail::Poisson {
 public:
     explicit gravity_block(solve_state& state) : state_(state) {}
 
-    solve_result run(const solve_options& o, const cell_visitor& visit,
-        const std::vector<mesh_block>* local) {
+    void prepare(const solve_options& o, const std::vector<mesh_block>* local) {
         h0 = 2 * o.half_width / OCTOTIGER_GRIDDIM;
         init();
         if (local) {
@@ -50,8 +50,15 @@ public:
             find_local_nodes();
         }
         prepare_blocks();
+    }
+
+    solve_result run(const solve_options& o, const cell_visitor& visit) {
+        const bool warm_start = state_.converged_potential;
+        state_.converged_potential = false;
+        state_.source_moments = {};
         for (int n = 0; n < get_local_node_cnt(); ++n) {
             auto& block = static_cast<gravity_block&>(*get_local_node(n));
+            if (!warm_start) block.clear_potential();
             if (state_.mesh) {
                 block.initialize([&](int i, int j, int k, const cell&) {
                     return state_.mesh->density(n, i - 1, j - 1, k - 1);
@@ -74,7 +81,10 @@ public:
             });
         }
         auto& moments = state_.source_moments;
-        if (state_.invalid_input) moments[0] = std::numeric_limits<double>::infinity();
+        if (state_.invalid_input) {
+            moments[0] = std::numeric_limits<double>::infinity();
+            state_.invalid_input = false;
+        }
         if (detail::MPI_size() > 1) {
             MPI_Allreduce(MPI_IN_PLACE, moments.data(), state_.input.boundary_potential ? 1 : 4,
                 MPI_DOUBLE, MPI_SUM, detail::mpi_comm());
@@ -84,6 +94,11 @@ public:
             throw std::domain_error("Invalid multigrid density, boundary potential or refinement callback");
         }
         if (!state_.input.boundary_potential) {
+            if (warm_start && source_norm == 0.0) {
+                for (int n = 0; n < get_local_node_cnt(); ++n) {
+                    static_cast<gravity_block&>(*get_local_node(n)).clear_potential();
+                }
+            }
             compute_physical_boundaries(moments);
         }
         exchange_potential();
@@ -99,6 +114,7 @@ public:
             result.converged = result.residual <= threshold;
         } while (!result.converged && result.cycles < o.max_cycles);
 
+        state_.converged_potential = result.converged;
         if (state_.mesh && state_.mesh->store && result.converged) {
             for (int n = 0; n < get_local_node_cnt(); ++n) {
                 const auto& block = static_cast<const gravity_block&>(*get_local_node(n));
@@ -142,7 +158,6 @@ private:
 
     template<class Density>
     void initialize(Density&& density) {
-        clear_potential(); // Zero initial guess, including coarse/fine halos.
         std::array<double, 4> block_sum{};
         for_each_uncovered_cell([&](int i, int j, int k) {
             const cell c = geometry(i, j, k);
@@ -181,35 +196,72 @@ private:
     solve_state& state_;
 };
 
-solve_result solve_impl(MPI_Comm comm, const solve_options& options, const problem& input,
-    const cell_visitor& visit, const std::vector<mesh_block>* local, const mesh_fields* fields) {
+struct mpi_types {
+    ~mpi_types() { detail::MultiGrid::release_mpi_types(); }
+};
+
+solve_state make_state(const solve_options& options, const problem& input,
+    const mesh_fields* fields, bool supplied_mesh) {
     if (!(options.half_width > 0) || !std::isfinite(2 * options.half_width) ||
         !(options.gravitational_constant > 0) || !std::isfinite(four_pi * options.gravitational_constant) ||
-        (!local && options.max_level < 0) ||
+        (!supplied_mesh && options.max_level < 0) ||
         options.max_cycles < 1 || !(options.absolute_tolerance >= 0) ||
         !(options.relative_tolerance >= 0) || !std::isfinite(options.absolute_tolerance) ||
         !std::isfinite(options.relative_tolerance)) {
         throw std::invalid_argument("Invalid multigrid gravity solve options");
     }
-    detail::Communicator context(comm);
-    struct type_guard {
-        ~type_guard() { detail::MultiGrid::release_mpi_types(); }
-    } types;
-    solve_state state{input, fields, four_pi * options.gravitational_constant, 0.5 / options.half_width};
-    gravity_block root(state);
-    return root.run(options, visit, local);
+    return {input, fields, four_pi * options.gravitational_constant, 0.5 / options.half_width};
 }
+
+struct hierarchy {
+    solve_state state;
+    detail::Communicator context;
+    mpi_types types;
+    gravity_block root;
+
+    hierarchy(MPI_Comm comm, const solve_options& options, const problem& input,
+        const mesh_fields* fields, const std::vector<mesh_block>* local)
+      : state(make_state(options, input, fields, local != nullptr)), context(comm), root(state) {
+        root.prepare(options, local);
+    }
+};
 
 } // namespace
 
+struct mesh_solver::implementation {
+    solve_options options;
+    mesh_fields fields;
+    hierarchy tree;
+
+    implementation(MPI_Comm comm, const solve_options& o,
+        const std::vector<mesh_block>& local, const mesh_fields& callbacks)
+      : options(o), fields(callbacks), tree(comm, options, isolated, &fields, &local) {}
+
+private:
+    inline static const problem isolated{};
+};
+
+mesh_solver::mesh_solver(MPI_Comm comm, const solve_options& options,
+    const std::vector<mesh_block>& local, const mesh_fields& fields)
+  : impl_(std::make_unique<implementation>(comm, options, local, fields)) {}
+
+mesh_solver::~mesh_solver() = default;
+
+solve_result mesh_solver::solve() {
+    return impl_->tree.root.run(impl_->options, {});
+}
+
 solve_result solve(MPI_Comm comm, const solve_options& options, const problem& input,
     const cell_visitor& visit) {
-    return solve_impl(comm, options, input, visit, nullptr, nullptr);
+    hierarchy tree(comm, options, input, nullptr, nullptr);
+    return tree.root.run(options, visit);
 }
 
 solve_result solve_mesh(MPI_Comm comm, const solve_options& options,
     const std::vector<mesh_block>& local, const mesh_fields& fields) {
-    return solve_impl(comm, options, {}, {}, &local, &fields);
+    const problem isolated;
+    hierarchy tree(comm, options, isolated, &fields, &local);
+    return tree.root.run(options, {});
 }
 
 } // namespace octotiger::multigrid

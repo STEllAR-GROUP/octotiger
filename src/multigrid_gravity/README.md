@@ -32,6 +32,26 @@ eight cells per block edge, level 2 gives a uniform 32³ grid.
 ## Solve on the Octo-Tiger tree
 
 Configure the Octo-Tiger build with `-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
+Select `--gravity=multigrid` to evolve self-gravitating gas, for example
+
+```sh
+./build/octotiger --config_file=test_problems/sod/sod.ini --gravity=multigrid --disable_analytic=on
+```
+
+Fresh runs default to `--gravity=fmm`. Existing `gravity=on` and `gravity=off`
+settings select FMM and disable self-gravity, respectively. Restarts restore
+the saved gravity selection unless the command line or configuration specifies one.
+
+Multigrid solves from the leaf density before the first Runge–Kutta stage
+and refreshes the potential as each stage updates that density. Within a batch
+of steps it reuses the MPI hierarchy and the preceding potential as an initial
+guess. With the stored Newtonian potential φ satisfying ∇²φ = 4πGρ, the
+acceleration is **g** = −∇φ. The momentum source is ρ**g** and the gas-energy
+source is **m** · **g**, where **m** = ρ**v** is the cell momentum density.
+These sources also equal ρ∇Ψ and ρ**v** · ∇Ψ for the binding potential Ψ = −φ.
+The saved `phi` is φ and `pot` is ρφ. Gas energy receives gravitational work
+once per stage.
+
 To solve once with the density initialized by the solid-sphere problem, run
 
 ```sh

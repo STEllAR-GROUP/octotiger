@@ -490,6 +490,7 @@ void output_stage4(std::string fname, int cycle) {
 		fi(db, "n_species", integer(opts().n_species));
 		fi(db, "eos", integer(opts().eos));
 		fi(db, "gravity", integer(opts().gravity));
+		fi(db, "gravity_backend", integer(opts().gravity_backend));
 		fi(db, "hydro", integer(opts().hydro));
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);

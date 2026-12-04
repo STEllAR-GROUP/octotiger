@@ -25,12 +25,14 @@
 
 constexpr double gravitational_constant_cgs = 6.67259e-8;
 
-real grid_gravity_constant() {
-	if (opts().gravity) return physcon().G;
-	// Hydro-only snapshots have independent mass, length and time units.
+static real gravity_constant_in_grid_units() {
 	const real time_per_length = opts().code_to_s / opts().code_to_cm;
 	return gravitational_constant_cgs * (opts().code_to_g / opts().code_to_cm)
 		* time_per_length * time_per_length;
+}
+
+real grid_gravity_constant() {
+	return opts().gravity ? physcon().G : gravity_constant_in_grid_units();
 }
 
 physcon_t& physcon() {
@@ -67,6 +69,15 @@ real find_ei_rad_gas(real p, real rho, real mu, real gamma, real &T) {
 }
 
 void these_units(real &m, real &l, real &t, real &k) {
+	if (!opts().restart_filename.empty()) {
+		// The stored fields and times share the checkpoint's unit system even
+		// when the restart selects a different gravity solver or enables gravity.
+		m = opts().code_to_g;
+		l = opts().code_to_cm;
+		t = opts().code_to_s;
+		k = 1.0;
+		return;
+	}
 	const real Acgs = 6.00228e+22;
 	const real Bcgs = 2 * 9.81011e+5;
 	const real Gcgs = gravitational_constant_cgs;
@@ -127,6 +138,7 @@ void these_units(real &m, real &l, real &t, real &k) {
 void normalize_constants() {
 	real m, l, t, k;
 	these_units(m, l, t, k);
+	if (!opts().restart_filename.empty()) physcon().G = gravity_constant_in_grid_units();
 	m = 1.0 / m;
 	l = 1.0 / l;
 	t = 1.0 / t;
@@ -142,15 +154,7 @@ void normalize_constants() {
 		printf("A = %e | B = %e | G = %e | kb = %e | c = %e | mh = %e | sigma = %e | h = %e\n", physcon().A, physcon().B, physcon().G, physcon().kb,
 				physcon().c, physcon().mh, physcon().sigma, physcon().h);
 	}
-	if (opts().problem == MARSHAK) {
-		opts().code_to_g = 1.0;
-		opts().code_to_s = 1.0;
-		opts().code_to_cm = 1.0;
-	} else {
-		opts().code_to_g = 1.0 / m;
-		opts().code_to_s = 1.0 / t;
-		opts().code_to_cm = 1.0 / l;
-	}
+
 }
 
 void set_units(real m, real l, real t, real k) {

@@ -173,15 +173,20 @@ bool supplied_mesh_ownership(MPI_Comm comm) {
     for (int n = 0; n < 9; ++n)
         if (rank == (n < 3 ? ranks - 1 : 0)) local.push_back({n, n == 0});
     int width = 0;
+    double density = 1.;
     bool ok = true;
     std::vector<int> reads(local.size()), writes(local.size());
     mg::mesh_fields fields;
     fields.density = [&](std::size_t n, int i, int j, int k) {
         if (n < reads.size()) ++reads[n]; else ok = false;
         width = std::max({width, i+1, j+1, k+1});
-        return 1.0;
+        return density;
     };
     fields.store = [&](std::size_t n, int i, int j, int k, double phi, const auto& g) {
+        if (density == 0.) {
+            ok = ok && phi == 0. && g == std::array<double, 3>{};
+            return;
+        }
         if (n < writes.size()) {
             ++writes[n];
             // For a uniform cube each acceleration points toward the symmetry planes.
@@ -193,10 +198,18 @@ bool supplied_mesh_ownership(MPI_Comm comm) {
             phi < 0 && std::isfinite(g[0]) && std::isfinite(g[1]) && std::isfinite(g[2]);
     };
     mg::solve_options options;
-    const auto completed = mg::solve_mesh(comm, options, local, fields);
-    for (std::size_t n = 0; n < local.size(); ++n) {
-        int expected = local[n].refined ? 0 : width * width * width;
-        ok = ok && (local[n].refined || width > 0) && reads[n] == expected && writes[n] == expected;
+    {
+        mg::mesh_solver solver(comm, options, local, fields);
+        const auto completed = solver.solve();
+        ok = ok && completed.converged;
+        for (std::size_t n = 0; n < local.size(); ++n) {
+            int expected = local[n].refined ? 0 : width * width * width;
+            ok = ok && (local[n].refined || width > 0) && reads[n] == expected && writes[n] == expected;
+        }
+        const auto warm = solver.solve();
+        density = 0.;
+        const auto empty = solver.solve();
+        ok = ok && warm.converged && warm.cycles == 1 && empty.converged && empty.residual == 0.;
     }
 
     // A root owned entirely by the last rank also exercises an empty rank in
@@ -215,7 +228,7 @@ bool supplied_mesh_ownership(MPI_Comm comm) {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    return ok && completed.converged && !limited.converged && limited.cycles == 1 && rejected;
+    return ok && !limited.converged && limited.cycles == 1 && rejected;
 }
 
 bool vacuum_and_cycle_limit(MPI_Comm comm) {

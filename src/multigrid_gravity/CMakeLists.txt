@@ -35,7 +35,7 @@ if(OCTOTIGER_WITH_TESTS)
   add_test(NAME multigrid_gravity_isolated_sphere COMMAND multigrid_gravity_sphere 2)
   if(TARGET octolib)
     add_hpx_executable(multigrid_gravity_node_test DEPENDENCIES octolib
-      SOURCES "${multigrid_examples}/node_grid.cpp")
+      SOURCES "${multigrid_examples}/node_grid.cpp" "${multigrid_examples}/coupled_step.cpp")
     separate_arguments(multigrid_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
     target_compile_options(multigrid_gravity_node_test PRIVATE ${multigrid_arch_options})
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

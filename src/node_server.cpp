@@ -198,43 +198,14 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
   const bool use_local_amr_optimization = opts().optimize_local_communication;
 
   if (use_local_optimization)
-    ready_for_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
-	std::vector<hpx::shared_future<void>> neighbors_ready; 
-  bool local_amr_handling = false;
-	for (auto const &dir : geo::direction::full_set()) {
-		if (!neighbors[dir].empty() && neighbors[dir].is_local() && use_local_optimization) {
-      /* std::vector<hpx::promise<void>> *neighbor_promises = neighbors[dir].hydro_ready_vec; */
-      hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
-      auto direct_access = pf.get();
-      neighbors_ready.emplace_back((
-          direct_access->ready_for_hydro_exchange)[hcycle % number_hydro_exchange_promises]
-                                       .get_shared_future());
-      } else if (neighbors[dir].empty() && parent.is_local() && use_local_amr_optimization) {
-          local_amr_handling = true;
-      }
-  }
-  if (local_amr_handling && my_location.level() != 0) {
-    /* std::vector<hpx::promise<void>> *parent_promise = parent.amr_hydro_ready_vec; */
-    /* neighbors_ready.emplace_back((*parent_promise)[hcycle%number_hydro_exchange_promises].get_shared_future()); */
-    hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(parent.get_gid());
-    auto direct_access = pf.get();
-    neighbors_ready.emplace_back(
-        (direct_access->ready_for_amr_hydro_exchange)[hcycle % number_hydro_exchange_promises]
-            .get_shared_future());
-  }
-  if (!(neighbors_ready.empty())) {
-    auto get_neighbors = hpx::when_all(neighbors_ready);
-    get_neighbors.get();
-  }
-
+    ready_for_hydro_exchange->signal(hcycle);
+  std::shared_ptr<node_server> direct_parent;
   std::vector<hpx::shared_future<void>> neighbors_finished_reading;
 	for (auto const &dir : geo::direction::full_set()) {
     const integer width = H_BW;
     if (neighbors[dir].is_local() && use_local_optimization && !neighbors[dir].empty()) {
-      /* auto fut = sibling_hydro_channels[dir].get_future(hcycle); */
-      /* fut.get(); */
-      hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
-      auto direct_access = pf.get();
+      auto direct_access = hpx::get_ptr<node_server>(neighbors[dir].get_gid()).get();
+      direct_access->ready_for_hydro_exchange->wait(hcycle);
       const auto &uneighbor = direct_access->grid_ptr->U;
 
       std::array<integer, NDIM> lb_orig, ub_orig;
@@ -266,19 +237,17 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
       }
 
       if (!opts().gravity && !is_refined) {
-        /* auto neighbor_promises_p = neighbors[dir].ready_for_hydro_update; */
-        hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
-        auto direct_access = pf.get();
         neighbors_finished_reading.emplace_back(
             (direct_access->ready_for_hydro_update)[hcycle % number_hydro_exchange_promises]
                 .get_shared_future());
       }
       //neighbors_finished_reading
     } else if (use_local_amr_optimization && neighbors[dir].empty() && parent.is_local() && my_location.level() != 0) { 
-      // Get neighbor data and the required boundaries for copying the ghostlayer
-      hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(parent.get_gid());
-      auto direct_access = pf.get();
-      const auto &uneighbor = direct_access->grid_ptr->U;
+      if (!direct_parent) {
+        direct_parent = hpx::get_ptr<node_server>(parent.get_gid()).get();
+        direct_parent->ready_for_amr_hydro_exchange->wait(hcycle);
+      }
+      const auto &uneighbor = direct_parent->grid_ptr->U;
       std::array<integer, NDIM> lb_orig, ub_orig;
       std::array<integer, NDIM> lb_target, ub_target;
       get_boundary_size(lb_target, ub_target, dir, OUTER, INX / 2, H_BW);
@@ -429,7 +398,7 @@ void node_server::send_hydro_amr_boundaries(bool energy_only) {
       // set promise 
       const bool use_local_optimization = opts().optimize_local_communication;
       if (use_local_optimization)
-        ready_for_amr_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
+        ready_for_amr_hydro_exchange->signal(hcycle);
       // TODO only set if at least one of the children is local?
       constexpr auto full_set = geo::octant::full_set();
       for (auto &ci : full_set) {
@@ -536,12 +505,10 @@ void node_server::initialize(real t, real rt) {
   number_hydro_exchange_promises = 0;
   if (opts().optimize_local_communication) {
     number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + static_cast<int>(opts().radiation)) + 1;
-    ready_for_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_hydro_exchange.emplace_back();
-    ready_for_amr_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_amr_hydro_exchange.emplace_back();
+    // Cycle zero must wait for the very first publisher. Migrated nodes
+    // resume with their original hcycle, which can advance by any amount.
+    ready_for_hydro_exchange.emplace(0, -1);
+    ready_for_amr_hydro_exchange.emplace(0, -1);
     if (!opts().gravity) {
       ready_for_hydro_update.clear();
       for (int i = 0; i < number_hydro_exchange_promises; i++)

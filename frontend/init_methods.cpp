@@ -230,9 +230,11 @@ void init_executors(void) {
     std::cout << "Using Kokkos serial executors for hydro kernels..." << std::endl;
 #endif
     // initialize stencils in kokkos host memory
-    octotiger::fmm::monopole_interactions::get_host_masks<host_buffer<int>>();
-    octotiger::fmm::monopole_interactions::get_host_constants<host_buffer<double>>();
-    octotiger::fmm::multipole_interactions::get_host_masks<host_buffer<int>>(true);
+    if (opts().use_fmm_gravity()) {
+        octotiger::fmm::monopole_interactions::get_host_masks<host_buffer<int>>();
+        octotiger::fmm::monopole_interactions::get_host_constants<host_buffer<double>>();
+        octotiger::fmm::multipole_interactions::get_host_masks<host_buffer<int>>(true);
+    }
 
     get_flux_host_masks<host_buffer<bool>>();
 #endif
@@ -318,12 +320,14 @@ void init_executors(void) {
 #endif
 #if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP) || defined(KOKKOS_ENABLE_SYCL)
     kokkos_device_executor mover{};
-    octotiger::fmm::monopole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
-        kokkos_device_executor>(mover);
-    octotiger::fmm::monopole_interactions::get_device_constants<device_buffer<double>,
-        host_buffer<double>, kokkos_device_executor>(mover);
-    octotiger::fmm::multipole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
-        kokkos_device_executor>(mover, true);
+    if (opts().use_fmm_gravity()) {
+        octotiger::fmm::monopole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
+            kokkos_device_executor>(mover);
+        octotiger::fmm::monopole_interactions::get_device_constants<device_buffer<double>,
+            host_buffer<double>, kokkos_device_executor>(mover);
+        octotiger::fmm::multipole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
+            kokkos_device_executor>(mover, true);
+    }
     get_flux_device_masks<device_buffer<bool>, host_buffer<bool>,
         kokkos_device_executor>(mover);
     Kokkos::fence();
@@ -354,7 +358,7 @@ void init_executors(void) {
           opts().executors_per_gpu, gpu_id, false);
     }
 #endif
-    octotiger::fmm::init_fmm_constants();
+    if (opts().use_fmm_gravity()) octotiger::fmm::init_fmm_constants();
 
 #endif
 
@@ -380,7 +384,7 @@ void init_executors(void) {
     }
     std::cout << "HIP with callback futures created!" << std::endl;
 #endif
-    octotiger::fmm::init_fmm_constants();
+    if (opts().use_fmm_gravity()) octotiger::fmm::init_fmm_constants();
 #endif
     std::cout << "Stencils initialized!" << std::endl;
 }

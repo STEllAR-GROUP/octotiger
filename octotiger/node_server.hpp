@@ -24,12 +24,15 @@
 #include <hpx/include/components.hpp>
 #include <hpx/include/serialization.hpp>
 #include <hpx/mutex.hpp>
+#include <hpx/synchronization/sliding_semaphore.hpp>
 
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <vector>
 
 
@@ -74,9 +77,9 @@ private:
 	real dx;
 
   size_t number_hydro_exchange_promises;
-  std::vector<hpx::promise<void>> ready_for_hydro_exchange;
-  std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
-  std::vector<hpx::promise<void>> boundaries_exchanged;
+  // Each local reader waits for its neighbor's published hydro cycle.
+  std::optional<hpx::sliding_semaphore> ready_for_hydro_exchange;
+  std::optional<hpx::sliding_semaphore> ready_for_amr_hydro_exchange;
 
   std::vector<hpx::promise<void>> ready_for_hydro_update;
   std::vector<hpx::future<void>> all_neighbors_got_hydro;
@@ -143,13 +146,22 @@ private:
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
 
-	hpx::future<void> nonrefined_step();
-	void refined_step();
+	// A multigrid stage waits for every local RK update and the distributed solve.
+	struct gravity_stage {
+		struct cancelled : std::exception {};
+		std::function<void()> wait_for_readers;
+		std::function<void()> solve;
+	};
+	hpx::future<void> nonrefined_step(const gravity_stage* multigrid);
+	void refined_step(const gravity_stage* multigrid);
 
 	diagnostics_t root_diagnostics(const diagnostics_t& diags);
 	diagnostics_t child_diagnostics(const diagnostics_t& diags);
 	diagnostics_t local_diagnostics(const diagnostics_t& diags);
-	hpx::future<real> local_step(integer steps);
+	hpx::future<real> local_step(integer steps, const gravity_stage* multigrid = nullptr);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	octotiger::multigrid::solve_result run_multigrid(integer steps);
+#endif
 
 public:
 	integer get_step_num() const {
@@ -235,6 +247,7 @@ public:
 #ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
 	// Call on the root of a formed tree between regrids or hydro steps.
 	octotiger::multigrid::solve_result solve_multigrid_gravity();
+	static octotiger::multigrid::solve_result local_multigrid(unsigned localities, integer steps);
 	HPX_DEFINE_COMPONENT_ACTION(node_server, solve_multigrid_gravity, solve_multigrid_gravity_action);
 #endif
 

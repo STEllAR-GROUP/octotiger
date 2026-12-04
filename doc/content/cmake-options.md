@@ -8,7 +8,7 @@
 * `OCTOTIGER_WITH_GRIDDIM`: Grid size. The default value is `8`.
 * `OCTOTIGER_THETA_MINIMUM`: Minimal allowed theta value - important for optimizations. The default value is `0.34`.
 * `OCTOTIGER_WITH_GRAV_PAR`: Enable parallelism in gravitational solver. The default value is `OFF`.
-* `OCTOTIGER_WITH_MULTIGRID_GRAVITY` enables the node-server Poisson solve, MPI library and sphere example. The default is `OFF`. [Multigrid gravity](../../src/multigrid_gravity/README.md)
+* `OCTOTIGER_WITH_MULTIGRID_GRAVITY` enables `--gravity=multigrid` for hydro evolution, the one-shot node-server solve and the standalone MPI solver. The build option defaults to `OFF`. The runtime gravity solver defaults to `fmm`. [Multigrid gravity](../../src/multigrid_gravity/README.md)
 * `OCTOTIGER_WITH_RADIATION`: Enable radiation transport solver. The default value is `OFF`.
 
 ## Enable test targets

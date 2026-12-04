@@ -28,6 +28,8 @@ COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVIN
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
 
+enum class gravity_solver : unsigned char { fmm, multigrid };
+
 class options {
 public:
 	bool inflow_bc;
@@ -40,7 +42,8 @@ public:
 	bool disable_output;
 	bool disable_analytic;
 	bool core_refine;
-	bool gravity;
+	bool gravity = true;
+	gravity_solver gravity_backend = gravity_solver::fmm;
 	bool multigrid_gravity_only = false;
 	bool hydro;
 	bool radiation;
@@ -228,6 +231,7 @@ public:
 		arc & config_file;
 		arc & hydro;
 		arc & gravity;
+		arc & gravity_backend;
 		arc & multigrid_gravity_only;
 		arc & bench;
 		arc & radiation;
@@ -290,6 +294,14 @@ public:
 		arc & code_to_s;
 		arc & code_to_cm;
 		arc & silo_ghost_zones;
+	}
+
+	bool use_multigrid_gravity() const {
+		return gravity && gravity_backend == gravity_solver::multigrid && !multigrid_gravity_only;
+	}
+
+	bool use_fmm_gravity() const {
+		return gravity && gravity_backend == gravity_solver::fmm && !multigrid_gravity_only;
 	}
 
 	OCTOTIGER_EXPORT bool process_options(int argc, char *argv[]);

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 #include "octotiger/defs.hpp"
@@ -17,6 +18,7 @@
 #include "octotiger/lane_emden.hpp"
 #include "octotiger/node_client.hpp"
 #include "octotiger/node_server.hpp"
+#include "octotiger/node_registry.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/profiler.hpp"
@@ -454,6 +456,59 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 	return 0.0;
 }
 
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+// Accumulate the same raw density moments as grid::find_axis, directly
+// from the leaf cell centers after SCF's density-recentering step.
+static taylor<3> local_scf_moments() {
+	taylor<3> sum;
+	sum = 0.0;
+	for (auto it = node_registry::begin(); it != node_registry::end(); ++it) {
+		auto node = it->second.get_ptr().get();
+		if (node->refined()) continue;
+		auto& block = node->get_hydro_grid();
+		const auto& x = block.get_X();
+		const auto& density = block.get_field(rho_i);
+		const real dx = block.get_dx();
+		const real volume = dx * dx * dx;
+		for (int i = H_BW; i < H_BW + INX; ++i) {
+			for (int j = H_BW; j < H_BW + INX; ++j) {
+				for (int k = H_BW; k < H_BW + INX; ++k) {
+					const auto cell = hindex(i, j, k);
+					const real mass = density[cell] * volume;
+					sum() += mass;
+					for (int d = 0; d < NDIM; ++d) {
+						const real first = mass * x[d][cell];
+						sum(d) += first;
+						for (int e = 0; e <= d; ++e) sum(d, e) += first * x[e][cell];
+					}
+				}
+			}
+		}
+	}
+	return sum;
+}
+
+HPX_PLAIN_ACTION(local_scf_moments, local_scf_moments_action);
+
+static std::pair<space_vector, space_vector> multigrid_scf_axis() {
+	std::vector<hpx::future<taylor<3>>> peers;
+	const auto here = hpx::find_here();
+	for (const auto& loc : options::all_localities)
+		if (loc != here) peers.push_back(hpx::async<local_scf_moments_action>(loc));
+	auto sum = local_scf_moments();
+	for (auto& peer : peers) sum += peer.get();
+
+	space_vector center;
+	real second[NDIM][NDIM];
+	if (!(sum() > 0.0)) throw std::runtime_error("SCF requires positive total mass");
+	for (int d = 0; d < NDIM; ++d) {
+		center[d] = sum(d) / sum();
+		for (int e = 0; e < NDIM; ++e) second[d][e] = sum(d, e);
+	}
+	return {grid::principal_axis(second), center};
+}
+#endif
+
 void node_server::run_scf(std::string const &data_dir) {
 	solve_gravity(false, false);
 	real omega = initial_params().omega;
@@ -494,7 +549,11 @@ void node_server::run_scf(std::string const &data_dir) {
 		}
 		real spin_ratio = (j1 + j2) * INVERSE(jorb);
 		solve_gravity(false, false);
-		auto axis = grid_ptr->find_axis();
+		auto axis =
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+			opts().use_multigrid_gravity() ? multigrid_scf_axis() :
+#endif
+			grid_ptr->find_axis();
 		auto loc = line_of_centers(axis);
 
 		real l1_x, c1_x, c2_x; //, l2_x, l3_x;

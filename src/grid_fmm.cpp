@@ -216,11 +216,28 @@ void find_eigenvectors(real q[3][3], real e[3][3], real lambda[3]) {
 
 }
 
+space_vector grid::principal_axis(real quad_moment[NDIM][NDIM]) {
+	real eigen[NDIM][NDIM];
+	real lambda[NDIM];
+	find_eigenvectors(quad_moment, eigen, lambda);
+	integer index;
+	if (lambda[0] > lambda[1] && lambda[0] > lambda[2]) {
+		index = 0;
+	} else if (lambda[1] > lambda[2]) {
+		index = 1;
+	} else {
+		index = 2;
+	}
+	space_vector rc;
+	for (integer j = 0; j != NDIM; ++j) {
+		rc[j] = eigen[index][j];
+	}
+	return rc;
+}
+
 std::pair<space_vector, space_vector> grid::find_axis() const {
 
 	real quad_moment[NDIM][NDIM];
-	real eigen[NDIM][NDIM];
-	real lambda[NDIM];
 	space_vector this_com;
 	real mtot = 0.0;
 	for (integer i = 0; i != NDIM; ++i) {
@@ -258,22 +275,7 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 		this_com[j] /= mtot;
 	}
 
-	find_eigenvectors(quad_moment, eigen, lambda);
-	integer index;
-	if (lambda[0] > lambda[1] && lambda[0] > lambda[2]) {
-		index = 0;
-	} else if (lambda[1] > lambda[2]) {
-		index = 1;
-	} else {
-		index = 2;
-	}
-	space_vector rc;
-	for (integer j = 0; j != NDIM; ++j) {
-		rc[j] = eigen[index][j];
-	}
-	std::pair<space_vector, space_vector> pair { rc, this_com };
-
-	return pair;
+	return {principal_axis(quad_moment), this_com};
 }
 
 void grid::solve_gravity(gsolve_type type) {

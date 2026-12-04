@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <unordered_map>
 
@@ -92,7 +93,7 @@ void grid::static_init() {
 	str_to_index_hydro[std::string("lx")] = lx_i;
 	str_to_index_hydro[std::string("ly")] = ly_i;
 	str_to_index_hydro[std::string("lz")] = lz_i;
-	if (opts().multigrid_gravity_only) {
+	if (opts().multigrid_gravity_only || opts().use_multigrid_gravity()) {
 		str_to_index_gravity["phi"] = phi_i;
 	}
 	str_to_index_gravity[std::string("gx")] = gx_i;
@@ -1295,9 +1296,9 @@ void grid::change_units(real m, real l, real t, real k) {
 	}
 	for (integer i = 0; i != INX * INX * INX; ++i) {
 		G[i][phi_i] *= l2 * t2inv;
-		G[i][gx_i] *= l2 * tinv;
-		G[i][gy_i] *= l2 * tinv;
-		G[i][gz_i] *= l2 * tinv;
+		G[i][gx_i] *= l * t2inv;
+		G[i][gy_i] *= l * t2inv;
+		G[i][gz_i] *= l * t2inv;
 	}
 	if (opts().radiation) {
 		rad_grid_ptr->change_units(m, l, t, k);
@@ -1743,7 +1744,7 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 	rc.push_back(std::make_pair(std::string("etot_dual"), std::string("ei + ek")));
 	rc.push_back(std::make_pair(std::string("ek"), std::string("(sx*sx+sy*sy+sz*sz)/2.0/rho")));
 	const auto kb = physcon().kb * std::pow(opts().code_to_cm / opts().code_to_s, 2) * opts().code_to_g;
-	if (!opts().multigrid_gravity_only) {
+	if (!opts().multigrid_gravity_only && !opts().use_multigrid_gravity()) {
 		rc.push_back(std::make_pair(std::string("phi"), std::string("pot/rho")));
 	}
 	rc.push_back(
@@ -1871,7 +1872,6 @@ void grid::allocate() {
 	}
 	U_out0 = std::vector<real>(opts().n_fields, ZERO);
 	U_out = std::vector<real>(opts().n_fields, ZERO);
-	dphi_dt = std::vector<real>(INX * INX * INX);
 	G.resize(G_N3);
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		X[dim].resize(H_N3);
@@ -1887,23 +1887,26 @@ void grid::allocate() {
 			F[dim][field].resize(F_N3);
 		}
 	}
-	if (!opts().multigrid_gravity_only) {
+	if (opts().use_fmm_gravity()) {
+		dphi_dt.resize(G_N3, boost::container::default_init);
+#ifndef NDEBUG
+		std::fill(dphi_dt.begin(), dphi_dt.end(), std::numeric_limits<real>::signaling_NaN());
+#endif
 		L.resize(G_N3);
 		L_c.resize(G_N3);
 		com_ptr.resize(2);
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+		L_mtx.reset(new hpx::spinlock);
+#endif
 	}
 
 	set_coordinates();
-
-#ifdef OCTOTIGER_HAVE_GRAV_PAR
-	L_mtx.reset(new hpx::spinlock);
-#endif
 
 }
 
 grid::grid() :
 		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
-				opts().n_fields), F(NDIM), X(NDIM), G(NGF), dphi_dt(H_N3), is_root(false), is_leaf(true), U_out(
+				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(
 				opts().n_fields, ZERO), U_out0(opts().n_fields, ZERO) {
 //	allocate();
 }
@@ -1911,7 +1914,7 @@ grid::grid() :
 grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xmin) :
 		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(opts().n_fields, ZERO), U_out0(
-				opts().n_fields, ZERO), dphi_dt(H_N3) {
+				opts().n_fields, ZERO) {
 
 	dx = _dx;
 	xmin = _xmin;
@@ -2213,6 +2216,7 @@ void grid::compute_sources(real t, real rotational_time) {
 	PROFILE();
   hpx::annotated_function([&]() {
 	auto &src = dUdt;
+	const bool direct_gravity = opts().use_multigrid_gravity();
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
@@ -2229,10 +2233,14 @@ void grid::compute_sources(real t, real rotational_time) {
 					src[sx_i][iii0] += rho * G[iiig][gx_i];
 					src[sy_i][iii0] += rho * G[iiig][gy_i];
 					src[sz_i][iii0] += rho * G[iiig][gz_i];
-				}
-				if (opts().gravity) {
-					src[egas_i][iii0] -= omega * X[YDIM][iii] * rho * G[iiig][gx_i];
-					src[egas_i][iii0] += omega * X[XDIM][iii] * rho * G[iiig][gy_i];
+					if (direct_gravity) {
+						// U stores inertial momentum in the rotating coordinate axes.
+						src[egas_i][iii0] += U[sx_i][iii] * G[iiig][gx_i]
+							+ U[sy_i][iii] * G[iiig][gy_i] + U[sz_i][iii] * G[iiig][gz_i];
+					} else {
+						src[egas_i][iii0] -= omega * X[YDIM][iii] * rho * G[iiig][gx_i];
+						src[egas_i][iii0] += omega * X[XDIM][iii] * rho * G[iiig][gy_i];
+					}
 				}
 				if (opts().driving_rate != 0.0) {
 					const real period_len = 2.0 * M_PI / grid::omega;
@@ -2311,9 +2319,12 @@ void grid::compute_sources(real t, real rotational_time) {
 void grid::compute_dudt() {
 	PROFILE();
   hpx::annotated_function([&]() {
+	const bool direct_gravity = opts().use_multigrid_gravity();
+	const bool conservative_gravity = opts().use_fmm_gravity();
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 			for (integer field = 0; field != opts().n_fields; ++field) {
+				if (direct_gravity && field == pot_i) continue;
 #pragma GCC ivdep
 				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
@@ -2323,20 +2334,13 @@ void grid::compute_dudt() {
 					dUdt[field][iii0] -= (F[ZDIM][field][iiif + F_DNZ] - F[ZDIM][field][iiif]) / dx;
 				}
 			}
-			if (opts().gravity) {
-
+			if (conservative_gravity) {
 #pragma GCC ivdep
 				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
+					const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
 					dUdt[egas_i][iii0] += dUdt[pot_i][iii0];
 					dUdt[pot_i][iii0] = ZERO;
-				}
-			}
-#pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
-				if (opts().gravity) {
 					dUdt[egas_i][iii0] -= (dUdt[rho_i][iii0] * G[iiig][phi_i]) * HALF;
 				}
 			}
@@ -2348,7 +2352,7 @@ void grid::compute_dudt() {
 
 void grid::egas_to_etot() {
 	PROFILE();
-	if (opts().gravity) {
+	if (opts().use_fmm_gravity()) {
 
 		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2364,7 +2368,7 @@ void grid::egas_to_etot() {
 
 void grid::etot_to_egas() {
 	PROFILE();
-	if (opts().gravity) {
+	if (opts().use_fmm_gravity()) {
 
 		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2384,15 +2388,15 @@ void grid::next_u(integer rk, real t, real dt) {
 	if (!opts().hydro) {
 		return;
 	}
-//	return;
-
-	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
+	if (opts().use_fmm_gravity()) {
+		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
+			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				const integer iii = hindex(i, j, k);
-				dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
+					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
+					const integer iii = hindex(i, j, k);
+					dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				}
 			}
 		}
 	}

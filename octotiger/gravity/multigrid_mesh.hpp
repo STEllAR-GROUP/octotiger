@@ -6,6 +6,7 @@
 #include "octotiger/gravity/multigrid.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace octotiger::multigrid {
@@ -27,6 +28,26 @@ struct mesh_fields {
 // zero-based interior cell coordinates. Density must be finite and nonnegative.
 // On convergence store receives the potential and the cell-centered acceleration
 // for each local leaf cell. An empty store callback discards the output.
+class mesh_solver {
+public:
+    // Construction, each solve, and destruction are collective. Keep one active
+    // hierarchy per process. The solver copies the callbacks and options, then
+    // reads fresh densities on every solve. The supplied preorder may be released
+    // after construction. Rebuild the solver after refinement or redistribution.
+    mesh_solver(MPI_Comm comm, const solve_options& options,
+        const std::vector<mesh_block>& preorder_local, const mesh_fields& fields);
+    ~mesh_solver();
+    mesh_solver(const mesh_solver&) = delete;
+    mesh_solver& operator=(const mesh_solver&) = delete;
+
+    solve_result solve();
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+
+// Convenience wrapper that builds, solves, and releases the supplied mesh.
 solve_result solve_mesh(MPI_Comm comm, const solve_options& options,
     const std::vector<mesh_block>& preorder_local, const mesh_fields& fields);
 
