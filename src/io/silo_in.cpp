@@ -76,8 +76,9 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree) {
-	const auto func = [&fname, existing_db, read_gravity, read_boundary_degree]() {
+void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
+	bool read_multigrid_order) {
+	const auto func = [&fname, existing_db, read_gravity, read_boundary_degree, read_multigrid_order]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
 			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
 		auto *db = existing_db ? existing_db : opened_db.get();
@@ -118,6 +119,15 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 				opts().boundary_multipole_degree = degree;
 			}
 			opts().hydro = ri(db, "hydro");
+			if (read_multigrid_order) {
+				constexpr char key[] = "multigrid_order";
+				int order = 2;
+				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != DB_INT ||
+					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &order) != 0 ||
+					(order != 2 && order != 4)))
+					throw std::runtime_error("Invalid multigrid_order in " + fname);
+				opts().multigrid_order = order;
+			}
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
@@ -149,7 +159,7 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
 	// The root already resolved checkpoint, config, and command-line gravity options.
-	load_options_from_silo(fname, db_, false, false);
+	load_options_from_silo(fname, db_, false, false, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;

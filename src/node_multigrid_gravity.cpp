@@ -67,6 +67,7 @@ octotiger::multigrid::solve_result node_server::local_multigrid(unsigned localit
         parameters.half_width = grid::get_scaling_factor();
         parameters.gravitational_constant = grid_gravity_constant();
         parameters.boundary_multipole_degree = opts().boundary_multipole_degree;
+        parameters.spatial_order = opts().multigrid_order;
         // Density and G can span very different code units between checkpoints.
         parameters.absolute_tolerance = 0.0;
         mesh_fields fields;

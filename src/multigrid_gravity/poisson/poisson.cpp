@@ -21,9 +21,18 @@ void Poisson::for_each_source(Visit const& visit) {
         const double weight = dx * dx * dx * inverse_four_pi;
         block.for_each_uncovered_cell([&](int i, int j, int k) {
             const double source = block.get_source(i, j, k);
-            if (source != 0.0) {
-                visit(source * weight, block.xc(i), block.yc(j), block.zc(k));
-            }
+            if (source == 0. && !fourth_order)
+                return;
+            const std::array<double, 3> pos{block.xc(i), block.yc(j), block.zc(k)};
+            if (source != 0.0)
+                visit(source * weight, pos[0], pos[1], pos[2]);
+            if (fourth_order)
+                block.moment_surface(i, j, k, [&](int axis, int sign, double face) {
+                    auto next = pos;
+                    next[axis] += sign * dx;
+                    visit(weight * face, next[0], next[1], next[2]);
+                    visit(-weight * face, pos[0], pos[1], pos[2]);
+                });
         });
     }
 }
@@ -56,7 +65,7 @@ void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_cente
             }
         }
     }
-    set_physical_boundaries([&](double x, double y, double z) {
+    set_physical_boundaries<true>([&](double x, double y, double z) {
         double higher = 0;
         const double inverse_r = sfmm::spherical_singular_harmonic<double, Degree>(
             x * inverse_width - cx, y * inverse_width - cy, z * inverse_width - cz,

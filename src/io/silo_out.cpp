@@ -492,6 +492,7 @@ void output_stage4(std::string fname, int cycle) {
 		fi(db, "gravity", integer(opts().gravity));
 		fi(db, "gravity_backend", integer(opts().gravity_backend));
 		DBWrite(db, "boundary_multipole_degree", &opts().boundary_multipole_degree, &one, 1, DB_INT);
+		DBWrite(db, "multigrid_order", &opts().multigrid_order, &one, 1, DB_INT);
 		fi(db, "hydro", integer(opts().hydro));
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);

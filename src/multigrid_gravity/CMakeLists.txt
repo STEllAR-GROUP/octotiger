@@ -16,6 +16,7 @@ add_library(octotiger_multigrid_gravity
   comm.cpp
   oct_node/oct_node.cpp
   multigrid/multigrid.cpp
+  multigrid/fourth_order.cpp
   multigrid/multigrid_static.cpp
   poisson/poisson.cpp
   solve.cpp)
@@ -30,6 +31,7 @@ target_link_libraries(multigrid_gravity_sphere PRIVATE octotiger_multigrid_gravi
 
 if(OCTOTIGER_WITH_TESTS)
   add_executable(multigrid_gravity_test "${multigrid_examples}/regression.cpp")
+  target_compile_definitions(multigrid_gravity_test PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
   target_link_libraries(multigrid_gravity_test PRIVATE octotiger_multigrid_gravity)
   add_test(NAME multigrid_gravity_regression COMMAND multigrid_gravity_test)
   add_test(NAME multigrid_gravity_isolated_sphere COMMAND multigrid_gravity_sphere 2)
@@ -64,6 +66,16 @@ if(OCTOTIGER_WITH_TESTS)
         "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
         $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --check-order)
       set_tests_properties(multigrid_gravity_sphere_order PROPERTIES PROCESSORS ${sphere_ranks})
+      foreach(profile IN ITEMS original smooth)
+        set(profile_args)
+        if(profile STREQUAL "smooth")
+          set(profile_args --smooth)
+        endif()
+        add_test(NAME multigrid_gravity_fourth_${profile} COMMAND "${MPIEXEC_EXECUTABLE}"
+          "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
+          $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --check-order --multigrid_order=4 ${profile_args})
+        set_tests_properties(multigrid_gravity_fourth_${profile} PROPERTIES PROCESSORS ${sphere_ranks})
+      endforeach()
     endif()
   endif()
 endif()

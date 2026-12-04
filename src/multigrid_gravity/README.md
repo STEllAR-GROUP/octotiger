@@ -1,10 +1,11 @@
 # Multigrid gravity
 
 This MPI solver computes the cell-centered potential satisfying
-∇²φ = 4πGρ. The discrete Laplacian uses the six face neighbors and the center,
+∇²φ = 4πGρ. The default second-order Laplacian uses the six face neighbors and the center,
 with coefficients `(1, 1, 1, 1, 1, 1, -6) / dx²`. The solver computes
 acceleration as the negative potential gradient at each face and returns its
-cell-centered average.
+cell-centered average. Select `--multigrid_order=4` for fourth-order point
+potential and acceleration with a conservative face-integrated Poisson operator.
 
 The MPI octree V-cycle uses two red–black sweeps on descent and four on
 ascent. After presmoothing, the coarse grid receives four times the octet
@@ -15,6 +16,32 @@ before postsmoothing. The correction and potential use the same quadratic
 coarse–fine ghost interpolation and area-averaged normal flux.
 [Original source at the imported revision](https://github.com/dmarce1/AstroHydro_AMR_MPI/tree/447b14372420db73de652e1c8f8d564c0885f3e0/src/multigrid)
 · [Gravity residual-correction algorithm](https://github.com/STEllAR-GROUP/octotiger/commit/3a0e7a06441e75136d6a783f7bda5450d05f0943)
+
+### Fourth-order discretization
+
+The source is the mass in each cell divided by its volume. The unknown is the
+potential at the cell center. A four-point normal derivative gives the field
+at each face center. A transverse second-derivative correction integrates
+that field over the square face to fourth order. The Poisson operator takes
+the divergence of these fluxes, using the sum of the four fine-face integrals
+at a coarse–fine interface. Hydro receives the fourth-order centered negative
+gradient at each cell center.
+
+Two ghost layers supply the normal stencil. At isolated boundaries, a
+three-point Gauss rule in each coordinate averages the exterior multipole
+potential over each required ghost cell. For a harmonic potential, cubic
+symmetry relates the leading fourth-order averaging error to the mean at
+the eight outer quadrature nodes. Reusing those nodes recovers the ghost
+center value with sixth-order accuracy. The interior stencil and the
+boundary data therefore represent the same point quantity. An explicit
+boundary callback supplies point values directly.
+
+The second-order V-cycle computes a correction from the fourth-order
+residual. Iteration stops on the volume integral of the absolute residual
+of the selected operator. At refinement interfaces the solver interpolates
+point values using up to six samples per coordinate from the donor block.
+The default eight-cell blocks support the full stencil. Builds with two or
+four cells per block edge use lower-degree interpolation at those interfaces.
 
 ## Build and run
 
@@ -29,7 +56,8 @@ mpiexec -n 2 ./build-mg/multigrid_gravity_sphere 2
 
 The example solves for a smooth, compact sphere in vacuum and reports
 volume-weighted relative L2 errors against its analytic potential and
-acceleration. The argument sets the maximum refinement level. With the default
+acceleration, and an area-weighted relative L2 error for the outward normal
+acceleration on the boundary. The argument sets the maximum refinement level. With the default
 eight cells per block edge, level 2 gives a uniform 32³ grid.
 
 The sphere uses `G = 1`, `R = 0.6` and density `(1 − r²/R²)²` for `r < R`,
@@ -46,10 +74,27 @@ M    = 32πR³/105
 
 The test samples both analytic fields at the physical cell centers. The
 solver independently computes the default isolated multipole boundary from
-the gridded density. Run `mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --check-order`
-to compare levels 3 and 4 (64³ and 128³ at the default block size). The check
-requires both solves to converge and both measured L2 orders to lie within
-0.2 of two.
+the gridded density. Each boundary-face integral is compared with `−GM`
+times the exact solid angle subtended by that face. The test separately checks
+the sum of the numerical fluxes against the deposited mass by Gauss's law.
+
+Compare levels 3 and 4 (64³ and 128³ at the default block size) with
+
+```sh
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --check-order
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --check-order --multigrid_order=4
+mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --check-order --multigrid_order=4 --smooth
+```
+
+The original density and its first derivative join continuously to vacuum.
+Its second derivative jumps at the sphere surface. Fourth-order acceleration
+then shows roughly order 3.5 in the volume-weighted L2 norm. The separate
+`--smooth` control raises the exponent from 2 to 4 at the same radius and
+central density. Its first three derivatives join continuously, and its
+potential, acceleration and boundary flux all converge at approximately
+fourth order. Each profile uses its own analytic enclosed mass and
+potential. The fourth-order runs use cell-averaged densities evaluated by
+quadrature. The original second-order test retains midpoint density sampling.
 
 ## Solve on the Octo-Tiger tree
 
@@ -63,6 +108,11 @@ Select `--gravity=multigrid` to evolve self-gravitating gas, for example
 Fresh runs default to `--gravity=fmm`. Existing `gravity=on` and `gravity=off`
 settings select FMM and disable self-gravity, respectively. Restarts restore
 the saved gravity selection unless the command line or configuration specifies one.
+
+`--multigrid_order=2|4` applies to both coupled and one-shot solves. It
+defaults to 2. A restart restores the saved order unless the command line
+or configuration supplies it. Older checkpoints use order 2. The C++
+equivalent is `solve_options::spatial_order`.
 
 `--boundary_multipole_degree` selects the highest spherical harmonic degree
 for both coupled and one-shot multigrid gravity. It accepts integers from 0
@@ -121,9 +171,9 @@ The isolated boundary uses an exterior multipole expansion about the center of
 mass. In C++, set `solve_options::boundary_multipole_degree`. The scalar regular
 and singular solid-harmonic kernels are adapted from
 [spherical_fmm at the imported revision](https://github.com/dmarce1/spherical_fmm/blob/ecaf0e041ff3c3b1be8e4147b632034753b16d2e/src/test.cpp#L134-L204).
-For convergence at every face, choose a box whose boundary ghost-cell centers
-are all farther from the center of mass than the most distant source cell
-center. Alternatively, supply
+For convergence of the expansion, the boundary evaluation points must lie
+farther from the center of mass than the most distant source. A fixed
+multipole degree can limit accuracy for nonspherical sources. Alternatively, supply
 `problem::boundary_potential` to prescribe the potential at the ghost-cell
 centers. The result reports the V-cycle count, the volume integral of the
 absolute Poisson residual, and whether the requested tolerance was reached.

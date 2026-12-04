@@ -4,6 +4,7 @@
 #include "../array3d.h"
 #include "../oct_node/oct_node.h"
 #include "../virtual_process.h"
+#include "fourth_order.hpp"
 
 #include <memory>
 #include <mpi.h>
@@ -12,6 +13,7 @@
 namespace octotiger::multigrid::detail {
 
 class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
+    friend class FourthOrderHalo;
     using Grid = Array3d<Real, PNX, PNX, PNX>;
     struct AmrFace {
         int face;
@@ -39,6 +41,7 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     static constexpr int N = PNX - 2;
     // Only the owner holds grid cells, outstanding messages or AMR face maps.
     struct Workspace {
+        std::unique_ptr<FourthField> wide;
         Grid phi{true}, dphi{true};
         InteriorField<N,N,N> S{true};
         InteriorField<N,N+1,N> correction_rhs{true};
@@ -106,6 +109,12 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     virtual MultiGrid* new_octnode() const override = 0;
 
 protected:
+    static bool fourth_order;
+    FourthField* wide() const { return local->wide.get(); }
+    static void fourth_residual(FourthOrderHalo&);
+    Real face_force(int axis, int i, int j, int k) const {
+        return axis == 0 ? get_fx(i,j,k) : axis == 1 ? get_fy(i,j,k) : get_fz(i,j,k);
+    }
     // Coarse cells covered by a child are represented on the finer level.
     template<class F>
     void for_each_uncovered_cell(F&& visit) const {
@@ -124,7 +133,7 @@ protected:
     void clear_potential() { local->phi = 0.0; }
     void allocate_arrays();
     static void prepare_blocks();
-    static Real vcycle();
+    static Real vcycle(FourthOrderHalo* halo = nullptr);
     static void exchange_potential();
     static bool check_for_refine();
     Real get_dx() const { return dx; }

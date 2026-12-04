@@ -16,6 +16,7 @@ struct solve_options {
     double absolute_tolerance = 1.0e-12;
     // Highest spherical harmonic degree of the isolated boundary potential.
     int boundary_multipole_degree = default_boundary_multipole_degree;
+    int spatial_order = 2;
 };
 
 } // namespace octotiger::multigrid

@@ -138,6 +138,8 @@ bool options::process_options(int argc, char *argv[]) {
 		"Solve gravity once from the node grid density with multigrid, then exit")
 	("boundary_multipole_degree", po::value<int>(&boundary_multipole_degree)->default_value(octotiger::multigrid::default_boundary_multipole_degree),
 		"Maximum spherical harmonic degree for the isolated multigrid gravity boundary (0 to 15)")
+	("multigrid_order", po::value<int>(&multigrid_order)->default_value(2),
+		"Spatial order of the multigrid gravity operator (2 or 4)")
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
 	("datadir", po::value<std::string>(&(opts().data_dir))->default_value("./"), "directory for output") //
 	("output", po::value<std::string>(&(opts().output_filename))->default_value(""), "filename for output") //
@@ -215,6 +217,8 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
+	if (multigrid_order != 2 && multigrid_order != 4)
+		throw std::invalid_argument("--multigrid_order must be 2 or 4");
 	if (boundary_multipole_degree < 0 || boundary_multipole_degree > octotiger::multigrid::max_boundary_multipole_degree) {
 		throw std::invalid_argument("--boundary_multipole_degree must be between 0 and 15");
 	}
@@ -254,7 +258,7 @@ bool options::process_options(int argc, char *argv[]) {
 			fclose(fp);
 		}
 		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted(),
-			vm["boundary_multipole_degree"].defaulted());
+			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted());
 	}
 	n_fields = n_species + spc_i;
 #ifndef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
@@ -344,8 +348,10 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(future_wait_time);
 		SHOW(grad_rho_refine);
 		std::cout << "gravity = " << (gravity ? (gravity_backend == gravity_solver::multigrid ? "multigrid" : "fmm") : "off") << '\n';
-		if (multigrid_gravity_only || use_multigrid_gravity())
+		if (multigrid_gravity_only || use_multigrid_gravity()) {
+			std::cout << "multigrid_order = " << multigrid_order << '\n';
 			std::cout << "boundary_multipole_degree = " << boundary_multipole_degree << '\n';
+		}
 		SHOW(hard_dt);
 		SHOW(hydro);
 		SHOW(inflow_bc);

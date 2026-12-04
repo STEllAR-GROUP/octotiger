@@ -26,14 +26,18 @@ struct problem {
     // coordinates. An empty callback requests uniform refinement to max_level.
     std::function<bool(int level, std::array<int, 3> block)> refine;
 
-    // Optional Dirichlet potential sampled at physical ghost-cell centers.
+    // Optional Dirichlet point values at physical ghost-cell centers. The
+    // fourth-order stencil samples two layers.
     // An empty callback uses isolated gravity with boundary_multipole_degree.
     std::function<double(double x, double y, double z)> boundary_potential;
+    // Physical face center and width, face 2*axis+side, and integral of
+    // outward gravitational acceleration over this uncovered face.
+    std::function<void(const cell&, int, double)> boundary_flux;
 };
 
 // Receives each uncovered cell once, on its owning rank, after the final cycle.
-// The acceleration is the cell-centered average of the two face accelerations
-// in each direction, including the flux match at refinement boundaries.
+// Order two averages adjacent face accelerations. Order four uses the
+// fourth-order centered negative gradient of the point potential.
 using cell_visitor = std::function<void(const cell&, double potential,
     const std::array<double, 3>& acceleration)>;
 

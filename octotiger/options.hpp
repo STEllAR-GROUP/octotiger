@@ -47,6 +47,7 @@ public:
 	gravity_solver gravity_backend = gravity_solver::fmm;
 	bool multigrid_gravity_only = false;
 	int boundary_multipole_degree = octotiger::multigrid::default_boundary_multipole_degree;
+	int multigrid_order = 2;
 	bool hydro;
 	bool radiation;
 	real grad_rho_refine;
@@ -236,6 +237,7 @@ public:
 		arc & gravity_backend;
 		arc & multigrid_gravity_only;
 		arc & boundary_multipole_degree;
+		arc & multigrid_order;
 		arc & bench;
 		arc & radiation;
 		arc & multipole_host_kernel_type;

@@ -92,6 +92,67 @@ bool adaptive_interface(MPI_Comm comm) {
 }
 
 using point = std::array<double, 3>;
+
+bool fourth_order_interface(MPI_Comm comm) {
+    mg::solve_options options;
+    options.spatial_order = 4;
+    options.max_level = 2;
+    options.absolute_tolerance = 1.e-11;
+    options.relative_tolerance = 1.e-13;
+    // With fewer than six samples per block the interface reconstruction
+    // has lower degree. A trilinear potential is exact even on two-cell blocks.
+    constexpr bool quartic = OCTOTIGER_GRIDDIM >= 6;
+    mg::problem p;
+    p.refine = [](int level, std::array<int, 3> block) {
+        return level == 1 || block == std::array<int, 3>{1, 2, 1};
+    };
+    p.boundary_potential = [](double x, double y, double z) {
+        return x * y * z +
+               (quartic ? x * x + 2 * y * y + 3 * z * z + x * x * y * y + z * z * z * z / 4 : 0.);
+    };
+    p.density = [](const mg::cell& c) {
+        // Exact cell average of the Laplacian of the prescribed point field.
+        return quartic
+                   ? (12 + 2 * (c.x * c.x + c.y * c.y) + 3 * c.z * c.z + 7 * c.dx * c.dx / 12) / four_pi
+                   : 0.;
+    };
+    const auto gravity = [](double x, double y, double z) -> point {
+        return {-y * z - (quartic ? 2 * x * (1 + y * y) : 0.),
+                -x * z - (quartic ? 2 * y * (2 + x * x) : 0.),
+                -x * y - (quartic ? 6 * z + z * z * z : 0.)};
+    };
+    double error = 0., area = 0.;
+    p.boundary_flux = [&](const mg::cell& c, int face, double integrated) {
+        const int d = face / 2;
+        const double q = c.dx / std::sqrt(12.);
+        double average = 0.;
+        for (int s : {-1, 1})
+            for (int t : {-1, 1}) {
+                point x{c.x, c.y, c.z};
+                x[(d + 1) % 3] += s * q;
+                x[(d + 2) % 3] += t * q;
+                average += gravity(x[0], x[1], x[2])[d] * 0.25;
+            }
+        const double diff = integrated / (c.dx * c.dx) - ((face & 1) ? average : -average);
+        error = std::max(error, std::abs(diff));
+        area += c.dx * c.dx;
+    };
+    const auto result = mg::solve(comm, options, p, [&](const mg::cell& c, double phi, const point& g) {
+        error = std::max(error, std::abs(phi - p.boundary_potential(c.x, c.y, c.z)));
+        const auto exact = gravity(c.x, c.y, c.z);
+        for (int d = 0; d < 3; ++d)
+            error = std::max(error, std::abs(g[d] - exact[d]));
+    });
+    MPI_Allreduce(MPI_IN_PLACE, &area, 1, MPI_DOUBLE, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, &error, 1, MPI_DOUBLE, MPI_MAX, comm);
+    int rank;
+    MPI_Comm_rank(comm, &rank);
+    if (rank == 0)
+        std::cout << "Fourth-order adaptive potential, acceleration and face flux max error " << error
+                  << '\n';
+    return result.converged && error < 2.e-8 && std::abs(area - 24) < 1.e-12;
+}
+
 // Unequal masses off the coordinate planes excite odd degrees and both
 // azimuthal phases, including the sectoral terms at |m| = 15. The first
 // source lies on an x face to exercise the half-open cell convention.
@@ -267,7 +328,7 @@ bool isolated_multipole_degrees(MPI_Comm comm) {
     return ok && samples == 16 * 24 && direct_error[1] < 2.e-6 && direct_error[1] < 1.e-4*direct_error[0];
 }
 
-bool supplied_mesh_ownership(MPI_Comm comm) {
+bool supplied_mesh_ownership(MPI_Comm comm, int order) {
     int rank, ranks;
     MPI_Comm_rank(comm, &rank);
     MPI_Comm_size(comm, &ranks);
@@ -302,6 +363,7 @@ bool supplied_mesh_ownership(MPI_Comm comm) {
             phi < 0 && std::isfinite(g[0]) && std::isfinite(g[1]) && std::isfinite(g[2]);
     };
     mg::solve_options options;
+    options.spatial_order = order;
     {
         mg::mesh_solver solver(comm, options, local, fields);
         const auto completed = solver.solve();
@@ -362,10 +424,12 @@ int main(int argc, char** argv) {
     try {
         const bool stencil = uniform_stencil(MPI_COMM_WORLD);
         const bool amr = adaptive_interface(MPI_COMM_WORLD);
+        const bool fourth_amr = fourth_order_interface(MPI_COMM_WORLD);
         const bool vacuum = vacuum_and_cycle_limit(MPI_COMM_WORLD);
         const bool multipoles = isolated_multipole_degrees(MPI_COMM_WORLD);
-        const bool mesh = supplied_mesh_ownership(MPI_COMM_WORLD);
-        ok = stencil && amr && vacuum && multipoles && mesh;
+        const bool mesh = supplied_mesh_ownership(MPI_COMM_WORLD, 2);
+        const bool fourth_mesh = supplied_mesh_ownership(MPI_COMM_WORLD, 4);
+        ok = stencil && amr && fourth_amr && vacuum && multipoles && mesh && fourth_mesh;
     } catch (const std::exception& e) {
         std::cerr << "Rank " << rank << " multigrid regression: " << e.what() << '\n';
         ok = 0;

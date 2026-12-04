@@ -25,6 +25,7 @@ struct solve_state {
     std::array<double, 4> source_moments{};
     bool invalid_input = false;
     bool converged_potential = false;
+    std::unique_ptr<detail::FourthOrderHalo> fourth_halo{};
 };
 
 class gravity_block final : public detail::Poisson {
@@ -50,6 +51,9 @@ public:
             find_local_nodes();
         }
         prepare_blocks();
+        fourth_order = o.spatial_order == 4;
+        if (fourth_order)
+            state_.fourth_halo = std::make_unique<detail::FourthOrderHalo>();
     }
 
     solve_result run(const solve_options& o, const cell_visitor& visit) {
@@ -101,12 +105,15 @@ public:
             }
             compute_physical_boundaries(moments, o.boundary_multipole_degree);
         }
-        exchange_potential();
+        if (fourth_order)
+            fourth_residual(*state_.fourth_halo);
+        else
+            exchange_potential();
 
         const double threshold = std::max(o.absolute_tolerance, o.relative_tolerance * source_norm);
         solve_result result{0, 0.0, false};
         do {
-            result.residual = vcycle();
+            result.residual = vcycle(state_.fourth_halo.get());
             ++result.cycles;
             if (!std::isfinite(result.residual)) {
                 throw std::runtime_error("Nonfinite multigrid Poisson residual");
@@ -115,6 +122,12 @@ public:
         } while (!result.converged && result.cycles < o.max_cycles);
 
         state_.converged_potential = result.converged;
+        if (fourth_order)
+            detail::FourthOrderHalo::restore_interiors();
+        if (state_.input.boundary_flux) {
+            for (int n = 0; n < get_local_node_cnt(); ++n)
+                static_cast<gravity_block&>(*get_local_node(n)).visit_boundary_flux();
+        }
         if (state_.mesh && state_.mesh->store && result.converged) {
             for (int n = 0; n < get_local_node_cnt(); ++n) {
                 const auto& block = static_cast<const gravity_block&>(*get_local_node(n));
@@ -134,6 +147,32 @@ public:
     }
 
 private:
+    void visit_boundary_flux() const {
+        constexpr int n = OCTOTIGER_GRIDDIM;
+        const double h = get_dx();
+        for (int face = 0; face < 6; ++face) {
+            if (!is_phys_bound(face)) continue;
+            const int axis = face / 2, side = face & 1;
+            const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+            const double sign = side ? 1.0 : -1.0;
+            int c[3];
+            c[axis] = side ? n : 1;
+            for (c[b] = 1; c[b] <= n; ++c[b]) {
+                for (c[a] = 1; c[a] <= n; ++c[a]) {
+                    const int octant = (c[0] > n/2) + 2*(c[1] > n/2) + 4*(c[2] > n/2);
+                    if (get_child(octant)) continue;
+                    cell center = geometry(c[0], c[1], c[2]);
+                    if (axis == 0) center.x += sign * h / 2;
+                    if (axis == 1) center.y += sign * h / 2;
+                    if (axis == 2) center.z += sign * h / 2;
+                    const double g = face_force(axis, c[0] + (face == 1), c[1] + (face == 3),
+                        c[2] + (face == 5));
+                    state_.input.boundary_flux(center, face, sign * h * h * g);
+                }
+            }
+        }
+    }
+
     gravity_block* new_octnode() const override { return new gravity_block(state_); }
 
     void set_refine_flags() override {
@@ -177,6 +216,14 @@ private:
             }
         });
         const double h = get_dx();
+        if (fourth_order && !state_.input.boundary_potential) {
+            const double scale = h * state_.inverse_width;
+            for_each_uncovered_cell([&](int i, int j, int k) {
+                moment_surface(i, j, k, [&](int axis, int sign, double face) {
+                    block_sum[axis + 1] += scale * sign * face;
+                });
+            });
+        }
         const double volume = h * h * h;
         for (std::size_t m = 0; m < block_sum.size(); ++m) {
             state_.source_moments[m] += block_sum[m] * volume;
@@ -186,6 +233,10 @@ private:
     template<class Visit>
     void visit_cells(Visit&& visit) const {
         for_each_uncovered_cell([&](int i, int j, int k) {
+            if (fourth_order) {
+                visit(i, j, k, get_phi(i, j, k), wide()->acceleration(i, j, k, get_dx()));
+                return;
+            }
             visit(i, j, k, get_phi(i, j, k), {{
                 0.5 * (get_fx(i, j, k) + get_fx(i + 1, j, k)),
                 0.5 * (get_fy(i, j, k) + get_fy(i, j + 1, k)),
@@ -202,6 +253,8 @@ struct mpi_types {
 
 solve_state make_state(const solve_options& options, const problem& input,
     const mesh_fields* fields, bool supplied_mesh) {
+    if (options.spatial_order != 2 && options.spatial_order != 4)
+        throw std::invalid_argument("multigrid_order must be 2 or 4");
     if (options.boundary_multipole_degree < 0 || options.boundary_multipole_degree > max_boundary_multipole_degree)
         throw std::invalid_argument("boundary_multipole_degree must be between 0 and 15");
     if (!(options.half_width > 0) || !std::isfinite(2 * options.half_width) ||

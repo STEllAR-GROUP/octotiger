@@ -302,7 +302,10 @@ void MultiGrid::wait_octets() {
 }
 
 void MultiGrid::phi_children_send(int) {
-    send_octets(TAG_CHILD, [&](int i, int j, int k) { return local->phi.oct_avg(i,j,k); });
+    send_octets(TAG_CHILD, [&](int i, int j, int k) {
+        return fourth_order ? FourthOrderHalo::interpolate(*this, i + 0.5, j + 0.5, k + 0.5)
+                            : local->phi.oct_avg(i, j, k);
+    });
 }
 
 void MultiGrid::vdown_init_send(int) {
@@ -492,7 +495,10 @@ void MultiGrid::residual_error_compute(int) {
     for_each_uncovered_cell([&](int i, int j, int k) {
         const Real divergence = ((fx(i, j, k) - fx(i+1, j, k))
             + (fy(i, j, k) - fy(i, j+1, k)) + (fz(i, j, k) - fz(i, j, k+1))) * inv_dx;
-        sum += std::abs(divergence - local->S(i, j, k));
+        const Real residual = divergence - local->S(i, j, k);
+        sum += std::abs(residual);
+        if (fourth_order)
+            wide()->point(i, j, k) = residual;
     });
     local->residual_sum = sum * dx * dx * dx;
     inc_instruction_pointer();
@@ -527,7 +533,9 @@ void MultiGrid::vdown_init_compute(int) {
     const Real dx2 = dx * dx;
     for_each_uncovered_cell([&](int i, int j, int k) {
         local->correction_rhs(i, j, k) =
-            (local->phi.divergence(i, j, k) - dx2 * local->S(i, j, k)) * (1.0 / 6.0);
+            (fourth_order ? dx2 * wide()->point(i, j, k)
+                          : local->phi.divergence(i, j, k) - dx2 * local->S(i, j, k)) *
+            (1.0 / 6.0);
     });
     inc_instruction_pointer();
 }
@@ -549,7 +557,7 @@ void MultiGrid::vdown_init_adjust_send(int) {
         const Real* phi = &local->phi(first[0], first[1], first[2]);
         const Real* e = &local->dphi(first[0], first[1], first[2]);
         auto jump = [&](int n) {
-            return (phi[n+normal] - phi[n]) + (e[n+normal] - e[n]);
+            return (fourth_order ? 0.0 : phi[n + normal] - phi[n]) + (e[n + normal] - e[n]);
         };
         // Send the physical and presmoothed correction fluxes in one packet.
         // Four fine gradients, area averaged and measured in coarse-cell widths.
@@ -611,7 +619,7 @@ void MultiGrid::vdown_init_adjust_recv_wait(int) {
         for (c[b] = f.lo[b]/2; c[b] <= f.hi[b]/2; ++c[b]) {
             for (c[a] = f.lo[a]/2; c[a] <= f.hi[a]/2; ++c[a]) {
                 const Real* phi = &local->phi(c[0], c[1], c[2]);
-                const Real coarse_jump = phi[sign * stride[axis]] - phi[0];
+                const Real coarse_jump = fourth_order ? 0.0 : phi[sign * stride[axis]] - phi[0];
                 local->correction_rhs(c[0], c[1], c[2]) += (sign * *fine_jump++ - coarse_jump) / 6.0;
             }
         }
