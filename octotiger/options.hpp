@@ -41,6 +41,7 @@ public:
 	bool disable_analytic;
 	bool core_refine;
 	bool gravity;
+	bool multigrid_gravity_only = false;
 	bool hydro;
 	bool radiation;
 	real grad_rho_refine;
@@ -227,6 +228,7 @@ public:
 		arc & config_file;
 		arc & hydro;
 		arc & gravity;
+		arc & multigrid_gravity_only;
 		arc & bench;
 		arc & radiation;
 		arc & multipole_host_kernel_type;

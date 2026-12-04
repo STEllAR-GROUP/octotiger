@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "octotiger/gravity/multigrid_result.hpp"
+
 #include <mpi.h>
 
 #include <array>
@@ -36,13 +38,6 @@ struct solve_options {
     int max_cycles = 1000;
     double relative_tolerance = 1.0e-10;
     double absolute_tolerance = 1.0e-12;
-};
-
-struct solve_result {
-    int cycles;
-    // Integral of |Laplacian(phi) - 4*pi*G*rho| over the composite mesh.
-    double residual;
-    bool converged;
 };
 
 // Receives each uncovered cell once, on its owning rank, after the final cycle.

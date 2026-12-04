@@ -1,6 +1,6 @@
 # Multigrid gravity
 
-This standalone MPI solver computes the cell-centered potential satisfying
+This MPI solver computes the cell-centered potential satisfying
 ∇²φ = 4πGρ. The discrete Laplacian uses the six face neighbors and the center,
 with coefficients `(1, 1, 1, 1, 1, 1, -6) / dx²`. The solver computes
 acceleration as the negative potential gradient at each face and returns its
@@ -29,9 +29,33 @@ volume-weighted relative L2 errors against its analytic potential and
 acceleration. The argument sets the maximum refinement level. With the default
 eight cells per block edge, level 2 gives a uniform 32³ grid.
 
-An Octo-Tiger build also exposes the `octotiger_multigrid_gravity` library and
-`multigrid_gravity_sphere` executable when configured with
-`-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
+## Solve on the Octo-Tiger tree
+
+Configure the Octo-Tiger build with `-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
+To solve once with the density initialized by the solid-sphere problem, run
+
+```sh
+./build/octotiger --config_file=test_problems/sphere/sphere.ini --multigrid_gravity_only --output=gravity
+```
+
+The same flag works with `--restart_filename` to use a saved density. The
+program forms the tree, runs one isolated gravity solve and writes `gravity.silo`
+with native `phi`, `gx`, `gy` and `gz` fields at the grid's simulation time.
+The default output is `multigrid_gravity.silo`. Use `--disable_output=on`
+to skip the file.
+
+From C++, call `root_client.solve_multigrid_gravity().get()` on a formed,
+quiescent tree. Each locality reads its leaf interiors directly from
+`grid::U[rho_i]`. After convergence it stores the potential and acceleration
+in those leaves' gravity fields. The solve returns the cycle count, residual
+and convergence flag. It does not advance hydro.
+
+The MPI launch must provide one rank per HPX locality and `MPI_THREAD_MULTIPLE`.
+The normal executable initializes MPI before HPX in a multigrid-enabled build.
+Embedded callers should likewise scope `node_mpi_environment` around HPX.
+Each rank retains its block ownership and exchanges refinement bits to
+reconstruct the tree topology. Density and gravity fields remain on their
+owning rank.
 
 ## Supply a density
 

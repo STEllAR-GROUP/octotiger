@@ -33,6 +33,24 @@ if(OCTOTIGER_WITH_TESTS)
   target_link_libraries(multigrid_gravity_test PRIVATE octotiger_multigrid_gravity)
   add_test(NAME multigrid_gravity_regression COMMAND multigrid_gravity_test)
   add_test(NAME multigrid_gravity_isolated_sphere COMMAND multigrid_gravity_sphere 2)
+  if(TARGET octolib)
+    add_hpx_executable(multigrid_gravity_node_test DEPENDENCIES octolib
+      SOURCES "${multigrid_examples}/node_grid.cpp")
+    separate_arguments(multigrid_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+    target_compile_options(multigrid_gravity_node_test PRIVATE ${multigrid_arch_options})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      target_link_libraries(multigrid_gravity_node_test PRIVATE
+        "-Wl,--push-state,--no-as-needed" hydrolib "-Wl,--pop-state")
+    endif()
+    add_test(NAME multigrid_gravity_node COMMAND multigrid_gravity_node_test --hpx:threads=2)
+    set_tests_properties(multigrid_gravity_node PROPERTIES PROCESSORS 2 TIMEOUT 120)
+    if(HPX_WITH_PARCELPORT_MPI AND MPIEXEC_EXECUTABLE AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2)
+      add_test(NAME multigrid_gravity_node_mpi COMMAND "${MPIEXEC_EXECUTABLE}"
+        "${MPIEXEC_NUMPROC_FLAG}" 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:multigrid_gravity_node_test>
+        ${MPIEXEC_POSTFLAGS} --hpx:localities=2 --hpx:threads=2 --hpx:bind=none --hpx:ini=hpx.parcel.mpi.enable!=1)
+      set_tests_properties(multigrid_gravity_node_mpi PROPERTIES PROCESSORS 4 TIMEOUT 120)
+    endif()
+  endif()
   if(MPIEXEC_EXECUTABLE AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2)
     add_test(NAME multigrid_gravity_mpi COMMAND "${MPIEXEC_EXECUTABLE}"
       "${MPIEXEC_NUMPROC_FLAG}" 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:multigrid_gravity_test> ${MPIEXEC_POSTFLAGS})

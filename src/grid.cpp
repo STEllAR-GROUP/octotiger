@@ -92,6 +92,9 @@ void grid::static_init() {
 	str_to_index_hydro[std::string("lx")] = lx_i;
 	str_to_index_hydro[std::string("ly")] = ly_i;
 	str_to_index_hydro[std::string("lz")] = lz_i;
+	if (opts().multigrid_gravity_only) {
+		str_to_index_gravity["phi"] = phi_i;
+	}
 	str_to_index_gravity[std::string("gx")] = gx_i;
 	str_to_index_gravity[std::string("gy")] = gy_i;
 	str_to_index_gravity[std::string("gz")] = gz_i;
@@ -108,7 +111,7 @@ void grid::static_init() {
 
 std::vector<std::string> grid::get_field_names() {
 	std::vector<std::string> rc = get_hydro_field_names();
-	if (opts().gravity) {
+	if (opts().gravity || opts().multigrid_gravity_only) {
 		for (auto i : str_to_index_gravity) {
 			rc.push_back(i.first);
 		}
@@ -305,7 +308,7 @@ std::vector<silo_var_t> grid::var_data() const {
 	}
 //	}
 
-	if (opts().gravity) {
+	if (opts().gravity || opts().multigrid_gravity_only) {
 		for (auto l : str_to_index_gravity) {
 			unit = convert_gravity_units(l.second);
 			const int f = l.second;
@@ -1740,7 +1743,9 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 	rc.push_back(std::make_pair(std::string("etot_dual"), std::string("ei + ek")));
 	rc.push_back(std::make_pair(std::string("ek"), std::string("(sx*sx+sy*sy+sz*sz)/2.0/rho")));
 	const auto kb = physcon().kb * std::pow(opts().code_to_cm / opts().code_to_s, 2) * opts().code_to_g;
-	rc.push_back(std::make_pair(std::string("phi"), std::string("pot/rho")));
+	if (!opts().multigrid_gravity_only) {
+		rc.push_back(std::make_pair(std::string("phi"), std::string("pot/rho")));
+	}
 	rc.push_back(
 			std::make_pair(std::string("B_p"),
 					hpx::util::format("{:e} * T^4",
@@ -1882,10 +1887,11 @@ void grid::allocate() {
 			F[dim][field].resize(F_N3);
 		}
 	}
-	L.resize(G_N3);
-	L_c.resize(G_N3);
-	integer nlevel = 0;
-	com_ptr.resize(2);
+	if (!opts().multigrid_gravity_only) {
+		L.resize(G_N3);
+		L_c.resize(G_N3);
+		com_ptr.resize(2);
+	}
 
 	set_coordinates();
 

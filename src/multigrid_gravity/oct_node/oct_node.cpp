@@ -1,4 +1,5 @@
 #include "oct_node.h"
+#include "octotiger/gravity/multigrid_mesh.hpp"
 #include "../tag.h"
 #include <algorithm>
 #include <cstdint>
@@ -207,5 +208,117 @@ bool OctNode::check_for_refine() {
     }
     for (int level = max_level; level > 0; --level) root->enforce_nesting(level);
     return root->apply_flags();
+}
+// A partition may reside on any communicator rank. Only its extent and one
+// refinement bit per block are needed to replay the exact global preorder.
+void OctNode::import_mesh(std::vector<mesh_block> const& local) {
+    assert(this == root);
+    constexpr int limit = std::numeric_limits<int>::max();
+    const int nproc = MPI_size();
+    const int rank = MPI_rank();
+    std::array<int, 2> extent{0, 0};
+    if (!local.empty()) {
+        const auto first = local.front().position;
+        const auto size = local.size();
+        if (first < 0 || first >= limit || size > std::size_t(limit - first)) {
+            extent[1] = -1;
+        } else {
+            extent = {static_cast<int>(first), static_cast<int>(size)};
+            for (int i = 0; i < extent[1]; ++i) {
+                if (local[i].position != first + i) {
+                    extent[1] = -1;
+                    break;
+                }
+            }
+        }
+    }
+    // Encode local input errors before the first collective so no rank can
+    // exit while its peers wait for the packed refinement flags.
+    using Extent = std::array<int, 2>;
+    std::unique_ptr<Extent[]> extents(new Extent[nproc]);
+    for (int r = 0; r < nproc; ++r) poison_numeric(extents[r].data(), 2);
+    if (nproc == 1) extents[0] = extent;
+    else MPI_Allgather(extent.data(), 2, MPI_INT, extents.get(), 2, MPI_INT, mpi_comm());
+
+    std::vector<int> owners;
+    owners.reserve(nproc);
+    std::unique_ptr<int[]> bytes(allocate_numeric<int>(2 * std::size_t(nproc)));
+    int* offsets = bytes.get() + nproc;
+    for (int r = 0; r < nproc; ++r) {
+        const int size = extents[r][1];
+        if (size < 0) throw std::invalid_argument("Multigrid local mesh positions must be contiguous and ordered");
+        if (std::int64_t(size) * tags_per_node - 1 > mpi_tag_upper_bound())
+            throw std::length_error("Supplied multigrid partition exceeds MPI_TAG_UB");
+        bytes[r] = size ? 1 + (size - 1) / 8 : 0;
+        if (size != 0) owners.push_back(r);
+        else offsets[r] = 0;
+    }
+    std::sort(owners.begin(), owners.end(), [&](int a, int b) { return extents[a][0] < extents[b][0]; });
+    int total = 0, packed_size = 0;
+    for (int r : owners) {
+        auto [first, size] = extents[r];
+        if (first != total) throw std::invalid_argument("Multigrid mesh partitions overlap or leave a gap");
+        total += size;
+        offsets[r] = packed_size;
+        packed_size += bytes[r];
+    }
+    if (total == 0) throw std::invalid_argument("Multigrid mesh has no root");
+    std::unique_ptr<unsigned char[]> flags(allocate_numeric<unsigned char>(packed_size));
+    for (int b = 0; b < bytes[rank]; ++b) {
+        const int start = 8 * b;
+        unsigned char packed = 0;
+        const int bits = std::min(8, extent[1] - start);
+        for (int bit = 0; bit < bits; ++bit)
+            packed |= static_cast<unsigned char>(local[start + bit].refined << bit);
+        flags[offsets[rank] + b] = packed;
+    }
+    if (nproc > 1) MPI_Allgatherv(MPI_IN_PLACE, 0, MPI_UNSIGNED_CHAR, flags.get(),
+        bytes.get(), offsets, MPI_UNSIGNED_CHAR, mpi_comm());
+
+    local_nodes.reserve(local.size());
+    int position = 0;
+    std::size_t partition = 0;
+    auto build = [&](auto&& self, OctNode& node) -> void {
+        if (position == total)
+            throw std::invalid_argument("Multigrid mesh ends inside a refined block");
+        int r = owners[partition];
+        if (position == extents[r][0] + extents[r][1]) r = owners[++partition];
+        node.owner = r;
+        node.id = position++ - extents[r][0];
+        if (r == rank) local_nodes.push_back(&node);
+        if ((flags[offsets[r] + node.id / 8] >> (node.id % 8)) & 1) {
+            if (node.level == max_level) set_max_level_allowed(node.level + 1);
+            for (int c = 0; c < OCT_NCHILD; ++c) {
+                node.create_child(c);
+                self(self, *node.children[c]);
+            }
+        }
+    };
+    build(build, *this);
+    if (position != total)
+        throw std::invalid_argument("Multigrid mesh has entries after the root subtree");
+    check_mesh_balance();
+}
+
+void OctNode::check_mesh_balance() const {
+    if (!children[0]) return;
+    // A block that has children requires a same-level neighborhood for the
+    // coarse/fine potential interpolation, including edges and corners.
+    const int width = 1 << level;
+    for (int z = -1; z <= 1; ++z) {
+        if (location[2] + z < 0 || location[2] + z >= width) continue;
+        for (int y = -1; y <= 1; ++y) {
+            if (location[1] + y < 0 || location[1] + y >= width) continue;
+            for (int x = -1; x <= 1; ++x) {
+                if (location[0] + x < 0 || location[0] + x >= width) continue;
+                auto* neighbor = this;
+                if (x) neighbor = neighbor->siblings[x > 0];
+                if (y && neighbor) neighbor = neighbor->siblings[2 + (y > 0)];
+                if (z && neighbor) neighbor = neighbor->siblings[4 + (z > 0)];
+                if (!neighbor) throw std::invalid_argument("Multigrid mesh violates 2:1 proper nesting");
+            }
+        }
+    }
+    for (auto const& child : children) child->check_mesh_balance();
 }
 }

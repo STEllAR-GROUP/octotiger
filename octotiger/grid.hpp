@@ -270,8 +270,21 @@ public:
 	bool get_leaf() const {
 		return is_leaf;
 	}
+	real get_density(integer i, integer j, integer k) const {
+		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)];
+	}
 	real get_source(integer i, integer j, integer k) const {
-		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)] * dx * dx * dx;
+		return get_density(i, j, k) * dx * dx * dx;
+	}
+	std::array<real, 4> get_gravity_cell(integer i, integer j, integer k) const {
+		const auto& cell = G[gindex(i, j, k)];
+		return {cell[phi_i], cell[gx_i], cell[gy_i], cell[gz_i]};
+	}
+	void set_gravity_cell(integer i, integer j, integer k, real phi,
+			const std::array<double, 3>& acceleration) {
+		auto& cell = G[gindex(i, j, k)];
+		cell[phi_i] = phi;
+		for (int dim = 0; dim < NDIM; ++dim) cell[gx_i + dim] = acceleration[dim];
 	}
 	//std::vector<real> const& get_outflows() const {
 //		return U_out;

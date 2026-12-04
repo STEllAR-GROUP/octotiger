@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dominic Marcello
 // Distributed under the Boost Software License, Version 1.0.
 
-#include "octotiger/gravity/multigrid.hpp"
+#include "octotiger/gravity/multigrid_mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -163,6 +163,61 @@ bool isolated_binary(MPI_Comm comm) {
     return first.converged && second.converged && check[0] < 2.e-9 && check[1] == 8;
 }
 
+bool supplied_mesh_ownership(MPI_Comm comm) {
+    int rank, ranks;
+    MPI_Comm_rank(comm, &rank);
+    MPI_Comm_size(comm, &ranks);
+    // Deliberately put the root and two leaves on the last rank. Intermediate
+    // ranks are empty, and rank zero owns the final six leaves.
+    std::vector<mg::mesh_block> local;
+    for (int n = 0; n < 9; ++n)
+        if (rank == (n < 3 ? ranks - 1 : 0)) local.push_back({n, n == 0});
+    int width = 0;
+    bool ok = true;
+    std::vector<int> reads(local.size()), writes(local.size());
+    mg::mesh_fields fields;
+    fields.density = [&](std::size_t n, int i, int j, int k) {
+        if (n < reads.size()) ++reads[n]; else ok = false;
+        width = std::max({width, i+1, j+1, k+1});
+        return 1.0;
+    };
+    fields.store = [&](std::size_t n, int i, int j, int k, double phi, const auto& g) {
+        if (n < writes.size()) {
+            ++writes[n];
+            // For a uniform cube each acceleration points toward the symmetry planes.
+            const int octant = static_cast<int>(local[n].position) - 1;
+            for (int d = 0; d < 3; ++d)
+                ok = ok && (((octant >> d) & 1) ? g[d] < 0 : g[d] > 0);
+        } else ok = false;
+        ok = ok && std::min({i,j,k}) >= 0 && std::max({i,j,k}) < width &&
+            phi < 0 && std::isfinite(g[0]) && std::isfinite(g[1]) && std::isfinite(g[2]);
+    };
+    mg::solve_options options;
+    const auto completed = mg::solve_mesh(comm, options, local, fields);
+    for (std::size_t n = 0; n < local.size(); ++n) {
+        int expected = local[n].refined ? 0 : width * width * width;
+        ok = ok && (local[n].refined || width > 0) && reads[n] == expected && writes[n] == expected;
+    }
+
+    // A root owned entirely by the last rank also exercises an empty rank in
+    // the regular two-rank CTest. A truncated solve must leave all outputs untouched.
+    local.clear();
+    if (rank == ranks - 1) local.push_back({0, false});
+    options.max_cycles = 1;
+    options.absolute_tolerance = options.relative_tolerance = 0;
+    fields.density = [](std::size_t, int, int, int) { return 1.0; };
+    fields.store = [&](std::size_t, int, int, int, double, const auto&) { ok = false; };
+    const auto limited = mg::solve_mesh(comm, options, local, fields);
+    if (!local.empty()) local.front().position = 1; // The only owner omitted position zero.
+    bool rejected = false;
+    try {
+        mg::solve_mesh(comm, options, local, fields);
+    } catch (const std::invalid_argument&) {
+        rejected = true;
+    }
+    return ok && completed.converged && !limited.converged && limited.cycles == 1 && rejected;
+}
+
 bool vacuum_and_cycle_limit(MPI_Comm comm) {
     mg::solve_options o;
     o.max_cycles = 1;
@@ -192,7 +247,8 @@ int main(int argc, char** argv) {
         const bool amr = adaptive_interface(MPI_COMM_WORLD);
         const bool vacuum = vacuum_and_cycle_limit(MPI_COMM_WORLD);
         const bool binary = isolated_binary(MPI_COMM_WORLD);
-        ok = stencil && amr && vacuum && binary;
+        const bool mesh = supplied_mesh_ownership(MPI_COMM_WORLD);
+        ok = stencil && amr && vacuum && binary && mesh;
     } catch (const std::exception& e) {
         std::cerr << "Rank " << rank << " multigrid regression: " << e.what() << '\n';
         ok = 0;

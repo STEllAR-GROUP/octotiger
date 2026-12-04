@@ -54,6 +54,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -87,7 +88,7 @@ void initialize(options _opts, std::vector<hpx::id_type> const& localities) {
               Please increase either OCTOTIGER_THETA_MINIMUM or OCTOTIGER_WITH_GRIDDIM (see cmake file))");
 
 #ifndef OCTOTIGER_DISABLE_ILIST
-      compute_ilist();
+      if (!opts().multigrid_gravity_only) compute_ilist();
       static_assert(INX <= 20, R"(
           ERROR: OCTOTIGER_WITH_GRIDDIM too large to compute the interaction list.
           Consider OCTOTIGER_DISALBE_ILIST=ON (for non-gravity scenarios only) or reduce the OCTOTIGER_WITH_GRIDDIM!)");
@@ -99,8 +100,10 @@ void initialize(options _opts, std::vector<hpx::id_type> const& localities) {
 #warning "Interaction list disabled. Distributed runs with gravity not possible using this build!"
 #endif
 
-      compute_factor();
-      std::cerr << "Finished computing factors" << std::endl;
+      if (!opts().multigrid_gravity_only) {
+          compute_factor();
+          std::cerr << "Finished computing factors" << std::endl;
+      }
 
 
       grid::static_init();
@@ -207,24 +210,40 @@ void start_octotiger(int argc, char* argv[]) {
                 std::cerr << "Finished extra regridding step..." << std::endl;
             }
 
-            if (opts().gravity && opts().stop_step != 0) {
-                std::cerr << "solving gravity------------" << std::endl;
-                root->solve_gravity(false, false);
-                std::cerr << "...done" << std::endl;
-            }
-            if (opts().problem != AMR_TEST) {
-                std::cerr << "Start execution the solver..." << std::endl;
-                hpx::async(&node_server::execute_solver, root,
-                    opts().problem == DWD && opts().restart_filename.empty(), ngrids)
-                    .get();
-                std::cerr << "Finished solver exeuction - Scenario done!" << std::endl;
-            } else {
-                std::cerr << "Start AMR test..." << std::endl;
-                root->enforce_bc();
-                auto e = root->amr_error();
-                std::cerr << "Finished AMR test" << std::endl;
-                printf("AMR Error: %e %e %e\n", e.first, e.second, e.first / e.second);
-                output_all(root.get(), "X", 0, true);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+            if (opts().multigrid_gravity_only) {
+                const auto result = root_client.solve_multigrid_gravity().get();
+                std::cout << "Multigrid gravity completed " << result.cycles
+                          << " cycles with residual " << result.residual << '\n';
+                if (!result.converged) {
+                    throw std::runtime_error("Node multigrid gravity reached its cycle limit");
+                }
+                if (!opts().disable_output) {
+                    const auto& name = opts().output_filename;
+                    output_all(root.get(), name.empty() ? "multigrid_gravity" : name, root->get_step_num(), true);
+                }
+            } else
+#endif
+            {
+                if (opts().gravity && opts().stop_step != 0) {
+                    std::cerr << "solving gravity------------" << std::endl;
+                    root->solve_gravity(false, false);
+                    std::cerr << "...done" << std::endl;
+                }
+                if (opts().problem != AMR_TEST) {
+                    std::cerr << "Start execution the solver..." << std::endl;
+                    hpx::async(&node_server::execute_solver, root,
+                        opts().problem == DWD && opts().restart_filename.empty(), ngrids)
+                        .get();
+                    std::cerr << "Finished solver exeuction - Scenario done!" << std::endl;
+                } else {
+                    std::cerr << "Start AMR test..." << std::endl;
+                    root->enforce_bc();
+                    auto e = root->amr_error();
+                    std::cerr << "Finished AMR test" << std::endl;
+                    printf("AMR Error: %e %e %e\n", e.first, e.second, e.first / e.second);
+                    output_all(root.get(), "X", 0, true);
+                }
             }
             std::cerr << "Start timings report..." << std::endl;
             root->report_timing();

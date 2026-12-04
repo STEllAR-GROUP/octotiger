@@ -5,6 +5,8 @@
 #include <memory>
 #include <vector>
 
+namespace octotiger::multigrid { struct mesh_block; }
+
 namespace octotiger::multigrid::detail {
 // Tree topology is replicated. Numeric fields exist only on each block's owner.
 // Roots and descendants share a traversal-ordered list of this rank's blocks.
@@ -28,6 +30,7 @@ class OctNode {
     void gather_flags(std::vector<unsigned char>* flags);
     void restore_flags(unsigned char const*& flags);
     void enforce_nesting(int target);
+    void check_mesh_balance() const;
 protected:
     virtual OctNode* new_octnode() const = 0;
     virtual void set_refine_flags() = 0;
@@ -67,6 +70,7 @@ public:
     static void set_max_level_allowed(int limit);
     static int get_max_level_allowed() { return max_allowed; }
     void compute_distribution();
+    void import_mesh(std::vector<mesh_block> const& local);
     void refine_uniformly();
     void find_local_nodes();
 };

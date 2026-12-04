@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iosfwd>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -132,6 +133,8 @@ bool options::process_options(int argc, char *argv[]) {
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
 	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
 	("gravity", po::value<bool>(&(opts().gravity))->default_value(true), "gravity on/off")    //
+	("multigrid_gravity_only", po::value<bool>(&multigrid_gravity_only)->default_value(false)->implicit_value(true),
+		"Solve gravity once from the node grid density with multigrid, then exit")
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
 	("datadir", po::value<std::string>(&(opts().data_dir))->default_value("./"), "directory for output") //
 	("output", po::value<std::string>(&(opts().output_filename))->default_value(""), "filename for output") //
@@ -231,10 +234,15 @@ bool options::process_options(int argc, char *argv[]) {
 		load_options_from_silo(opts().restart_filename);
 	}
 	n_fields = n_species + spc_i;
+#ifndef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (multigrid_gravity_only) {
+		throw std::invalid_argument("multigrid_gravity_only requires OCTOTIGER_WITH_MULTIGRID_GRAVITY=ON");
+	}
+#endif
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
 	}
-	if (opts().theta < octotiger::fmm::THETA_FLOOR) {
+	if (!multigrid_gravity_only && opts().theta < octotiger::fmm::THETA_FLOOR) {
 		std::cerr << "theta " << theta << " is too small since Octo-Tiger was compiled for a minimum of " << octotiger::fmm::THETA_FLOOR << std::endl;
 		std::cerr << "Either increase theta or recompile with a new theta minimum using the cmake parameter OCTOTIGER_THETA_MINIMUM";
 		abort();
@@ -378,7 +386,7 @@ bool options::process_options(int argc, char *argv[]) {
 	}
     // Check parameters if we hit any implementation limitation as in
     // unsupported kernel configurations
-    if (opts().gravity) {
+    if (opts().gravity && !multigrid_gravity_only) {
 #ifdef OCTOTIGER_DISABLE_ILIST
         std::cerr << "ERROR! Gravity is turned on but Octo-Tiger was compiled without interaction list" << std::endl
 	          << "Either run a scenario without gravity, or remove OCTOTIGER_DISABLE_ILIST from cmake and recompile!" << std::endl;

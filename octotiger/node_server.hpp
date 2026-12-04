@@ -57,7 +57,7 @@ private:
 		std::vector<real> data;
 		geo::direction direction;
 	};
-	integer position;
+	integer position = 0;
 	std::atomic<integer> refinement_flag;
 	node_location my_location;
 	integer step_num;
@@ -232,6 +232,11 @@ public:
 
 	void solve_gravity(bool ene, bool skip_solve);/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, solve_gravity, solve_gravity_action);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	// Call on the root of a formed tree between regrids or hydro steps.
+	octotiger::multigrid::solve_result solve_multigrid_gravity();
+	HPX_DEFINE_COMPONENT_ACTION(node_server, solve_multigrid_gravity, solve_multigrid_gravity_action);
+#endif
 
 	void execute_solver(bool scf, node_count_type);
 
@@ -374,6 +379,9 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::send_gravity_multipoles_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_gravity_expansions_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::step_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::solve_gravity_action);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+HPX_REGISTER_ACTION_DECLARATION(node_server::solve_multigrid_gravity_action);
+#endif
 HPX_REGISTER_ACTION_DECLARATION(node_server::copy_to_locality_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::get_child_client_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::form_tree_action);

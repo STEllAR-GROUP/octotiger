@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dominic Marcello
 // Distributed under the Boost Software License, Version 1.0.
 
-#include "octotiger/gravity/multigrid.hpp"
+#include "octotiger/gravity/multigrid_mesh.hpp"
 #include "comm.h"
 #include "poisson/poisson.h"
 
@@ -19,6 +19,7 @@ constexpr double four_pi = 12.56637061435917295385;
 // child blocks. Density and solution fields reside only on the owning rank.
 struct solve_state {
     const problem& input;
+    const mesh_fields* mesh;
     double source_scale;
     double inverse_width;
     std::array<double, 4> source_moments{};
@@ -29,21 +30,35 @@ class gravity_block final : public detail::Poisson {
 public:
     explicit gravity_block(solve_state& state) : state_(state) {}
 
-    solve_result run(const solve_options& o, const cell_visitor& visit) {
+    solve_result run(const solve_options& o, const cell_visitor& visit,
+        const std::vector<mesh_block>* local) {
         h0 = 2 * o.half_width / OCTOTIGER_GRIDDIM;
-        set_max_level_allowed(o.max_level);
         init();
-        if (state_.input.refine) {
-            for (int level = 0; level < o.max_level; ++level) {
-                // Each pass introduces at most one level and enforces proper nesting.
-                if (!check_for_refine()) break;
-            }
+        if (local) {
+            import_mesh(*local);
         } else {
-            refine_uniformly();
+            set_max_level_allowed(o.max_level);
+            if (state_.input.refine) {
+                for (int level = 0; level < o.max_level; ++level) {
+                    // Each pass introduces at most one level and enforces proper nesting.
+                    if (!check_for_refine()) break;
+                }
+            } else {
+                refine_uniformly();
+            }
+            compute_distribution();
+            find_local_nodes();
         }
         prepare_blocks();
         for (int n = 0; n < get_local_node_cnt(); ++n) {
-            static_cast<gravity_block*>(get_local_node(n))->initialize();
+            auto& block = static_cast<gravity_block&>(*get_local_node(n));
+            if (state_.mesh) {
+                block.initialize([&](int i, int j, int k, const cell&) {
+                    return state_.mesh->density(n, i - 1, j - 1, k - 1);
+                });
+            } else {
+                block.initialize([&](int, int, int, const cell& c) { return state_.input.density(c); });
+            }
         }
 
         if (state_.input.boundary_potential) {
@@ -84,9 +99,19 @@ public:
             result.converged = result.residual <= threshold;
         } while (!result.converged && result.cycles < o.max_cycles);
 
-        if (visit) {
+        if (state_.mesh && state_.mesh->store && result.converged) {
             for (int n = 0; n < get_local_node_cnt(); ++n) {
-                static_cast<const gravity_block*>(get_local_node(n))->visit_cells(visit);
+                const auto& block = static_cast<const gravity_block&>(*get_local_node(n));
+                block.visit_cells([&](int i, int j, int k, double phi, const std::array<double, 3>& g) {
+                    state_.mesh->store(n, i - 1, j - 1, k - 1, phi, g);
+                });
+            }
+        } else if (visit) {
+            for (int n = 0; n < get_local_node_cnt(); ++n) {
+                const auto& block = static_cast<const gravity_block&>(*get_local_node(n));
+                block.visit_cells([&](int i, int j, int k, double phi, const std::array<double, 3>& g) {
+                    visit(block.geometry(i,j,k), phi, g);
+                });
             }
         }
         return result;
@@ -115,14 +140,15 @@ private:
         return {xc(i), yc(j), zc(k), get_dx()};
     }
 
-    void initialize() {
+    template<class Density>
+    void initialize(Density&& density) {
         clear_potential(); // Zero initial guess, including coarse/fine halos.
         std::array<double, 4> block_sum{};
         for_each_uncovered_cell([&](int i, int j, int k) {
             const cell c = geometry(i, j, k);
             double source = 0.0;
             try {
-                source = state_.source_scale * state_.input.density(c);
+                source = state_.source_scale * density(i, j, k, c);
             } catch (...) {
                 state_.invalid_input = true;
             }
@@ -142,9 +168,10 @@ private:
         }
     }
 
-    void visit_cells(const cell_visitor& visit) const {
+    template<class Visit>
+    void visit_cells(Visit&& visit) const {
         for_each_uncovered_cell([&](int i, int j, int k) {
-            visit(geometry(i, j, k), get_phi(i, j, k), {{
+            visit(i, j, k, get_phi(i, j, k), {{
                 0.5 * (get_fx(i, j, k) + get_fx(i + 1, j, k)),
                 0.5 * (get_fy(i, j, k) + get_fy(i, j + 1, k)),
                 0.5 * (get_fz(i, j, k) + get_fz(i, j, k + 1))}});
@@ -154,13 +181,11 @@ private:
     solve_state& state_;
 };
 
-} // namespace
-
-solve_result solve(MPI_Comm comm, const solve_options& options, const problem& input,
-    const cell_visitor& visit) {
+solve_result solve_impl(MPI_Comm comm, const solve_options& options, const problem& input,
+    const cell_visitor& visit, const std::vector<mesh_block>* local, const mesh_fields* fields) {
     if (!(options.half_width > 0) || !std::isfinite(2 * options.half_width) ||
         !(options.gravitational_constant > 0) || !std::isfinite(four_pi * options.gravitational_constant) ||
-        options.max_level < 0 ||
+        (!local && options.max_level < 0) ||
         options.max_cycles < 1 || !(options.absolute_tolerance >= 0) ||
         !(options.relative_tolerance >= 0) || !std::isfinite(options.absolute_tolerance) ||
         !std::isfinite(options.relative_tolerance)) {
@@ -170,9 +195,21 @@ solve_result solve(MPI_Comm comm, const solve_options& options, const problem& i
     struct type_guard {
         ~type_guard() { detail::MultiGrid::release_mpi_types(); }
     } types;
-    solve_state state{input, four_pi * options.gravitational_constant, 0.5 / options.half_width};
+    solve_state state{input, fields, four_pi * options.gravitational_constant, 0.5 / options.half_width};
     gravity_block root(state);
-    return root.run(options, visit);
+    return root.run(options, visit, local);
+}
+
+} // namespace
+
+solve_result solve(MPI_Comm comm, const solve_options& options, const problem& input,
+    const cell_visitor& visit) {
+    return solve_impl(comm, options, input, visit, nullptr, nullptr);
+}
+
+solve_result solve_mesh(MPI_Comm comm, const solve_options& options,
+    const std::vector<mesh_block>& local, const mesh_fields& fields) {
+    return solve_impl(comm, options, {}, {}, &local, &fields);
 }
 
 } // namespace octotiger::multigrid

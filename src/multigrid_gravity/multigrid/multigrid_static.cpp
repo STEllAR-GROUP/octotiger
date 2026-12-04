@@ -62,8 +62,6 @@ bool MultiGrid::check_for_refine() {
 }
 
 void MultiGrid::prepare_blocks() {
-    get_root()->compute_distribution();
-    get_root()->find_local_nodes();
     for (int i = 0; i < get_local_node_cnt(); ++i) {
         auto* block = static_cast<MultiGrid*>(get_local_node(i));
         block->allocate_arrays();
