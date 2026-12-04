@@ -48,7 +48,8 @@ From C++, call `root_client.solve_multigrid_gravity().get()` on a formed,
 quiescent tree. Each locality reads its leaf interiors directly from
 `grid::U[rho_i]`. After convergence it stores the potential and acceleration
 in those leaves' gravity fields. The solve returns the cycle count, residual
-and convergence flag. It does not advance hydro.
+and convergence flag. For inputs configured with gravity disabled, it converts
+Newton's constant to the grid's mass, length and time units. It does not advance hydro.
 
 The MPI launch must provide one rank per HPX locality and `MPI_THREAD_MULTIPLE`.
 The normal executable initializes MPI before HPX in a multigrid-enabled build.

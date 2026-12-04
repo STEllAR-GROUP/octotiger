@@ -41,7 +41,10 @@ void configure_fixture() {
     options::all_localities = hpx::find_all_localities();
     opts().problem = NONE;
     opts().hydro = false;
-    opts().gravity = true;
+    opts().gravity = false;
+    opts().code_to_g = 2.e9;
+    opts().code_to_cm = 5.;
+    opts().code_to_s = 0.25;
     opts().radiation = false;
     opts().optimize_local_communication = false;
     opts().cfl = 0.5;
@@ -96,6 +99,11 @@ void check_or_seed_hydro(bool seed) {
             }
         }
     });
+}
+
+void prepare_gravity_enabled_leaves() {
+    opts().gravity = true;
+    check_or_seed_hydro(true);
 }
 
 template<class F>
@@ -158,7 +166,7 @@ std::array<double, 3> inspect_solution() {
 } // namespace
 
 HPX_PLAIN_ACTION(configure_fixture, configure_node_grid_fixture_action);
-HPX_PLAIN_ACTION(check_or_seed_hydro, seed_node_grid_fixture_action);
+HPX_PLAIN_ACTION(prepare_gravity_enabled_leaves, seed_node_grid_fixture_action);
 HPX_PLAIN_ACTION(inspect_solution, inspect_node_grid_fixture_action);
 
 int hpx_main() {
@@ -180,10 +188,20 @@ int hpx_main() {
         // Only the console owns a block before refinement.
         check_or_seed_hydro(true);
         const auto root_only = root.solve_multigrid_gravity().get();
-        const double central_phi =
-            server->get_hydro_grid().get_gravity_cell(INX/2, INX/2, INX/2)[phi_i];
-        if (!root_only.converged || !std::isfinite(central_phi) || central_phi >= 0.) {
-            throw std::runtime_error("Root-only multigrid solve failed");
+        const auto& block = server->get_hydro_grid();
+        const auto corner = block.get_gravity_cell(0, 0, 0);
+        const double h = block.get_dx();
+        // At a low face, the centered force gives phi_minus = phi_plus + 2*h*g.
+        const double forward_sum = block.get_gravity_cell(1,0,0)[phi_i] +
+            block.get_gravity_cell(0,1,0)[phi_i] + block.get_gravity_cell(0,0,1)[phi_i];
+        const double laplacian = 2 * (forward_sum - 3*corner[phi_i] +
+            h*(corner[gx_i] + corner[gy_i] + corner[gz_i])) / (h*h);
+        // In these grid units, one unit of G is 5^3 / (2.e9 * 0.25^2) = 1.e-6 cgs.
+        constexpr double snapshot_G = 0.0667259;
+        const double expected = four_pi * snapshot_G * block.get_density(0, 0, 0);
+        if (!root_only.converged || !std::isfinite(corner[phi_i]) || corner[phi_i] >= 0. ||
+                !(std::abs(laplacian - expected) < 1.e-7 * expected)) {
+            throw std::runtime_error("Root-only gravity in hydro snapshot units failed");
         }
         check_or_seed_hydro(false);
 
@@ -194,7 +212,7 @@ int hpx_main() {
         server->regrid_scatter(0, count.total);
         server->form_tree(root.get_unmanaged_gid());
         for (const auto& locality : localities) {
-            hpx::async<seed_node_grid_fixture_action>(locality, true).get();
+            hpx::async<seed_node_grid_fixture_action>(locality).get();
         }
 
         const auto result = root.solve_multigrid_gravity().get();

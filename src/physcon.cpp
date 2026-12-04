@@ -23,6 +23,16 @@
 
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
+constexpr double gravitational_constant_cgs = 6.67259e-8;
+
+real grid_gravity_constant() {
+	if (opts().gravity) return physcon().G;
+	// Hydro-only snapshots have independent mass, length and time units.
+	const real time_per_length = opts().code_to_s / opts().code_to_cm;
+	return gravitational_constant_cgs * (opts().code_to_g / opts().code_to_cm)
+		* time_per_length * time_per_length;
+}
+
 physcon_t& physcon() {
 	static physcon_t physcon_ = { 1, 1, 1, 1, 1.0, 1.0, 1.0, 1.0 };
 	return physcon_;
@@ -59,7 +69,7 @@ real find_ei_rad_gas(real p, real rho, real mu, real gamma, real &T) {
 void these_units(real &m, real &l, real &t, real &k) {
 	const real Acgs = 6.00228e+22;
 	const real Bcgs = 2 * 9.81011e+5;
-	const real Gcgs = 6.67259e-8;
+	const real Gcgs = gravitational_constant_cgs;
 	const real kbcgs = 1.380658e-16;
 	real m1, l1, t1, k1;
 	real kb = kbcgs;
@@ -205,7 +215,7 @@ void node_server::set_cgs(bool change) {
 	}
 	physcon().A = 6.00228e+22;
 	physcon().B = 2 * 9.81011e+5;
-	physcon().G = 6.67259e-8;
+	physcon().G = gravitational_constant_cgs;
 	physcon().kb = 1.380658e-16;
 	physcon().c = 2.99792458e+10;
 	physcon().mh = 1.6733e-24;

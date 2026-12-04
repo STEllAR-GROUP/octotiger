@@ -50,6 +50,9 @@ HPX_IS_BITWISE_SERIALIZABLE(physcon_t);
 
 physcon_t& physcon();
 
+// Newton's constant in the units of the active grid, including hydro-only inputs.
+real grid_gravity_constant();
+
 void mean_ion_weight(const specie_state_t<> species, real& mmw, real& X, real& Z);
 void set_AB(real, real);
 

@@ -53,7 +53,9 @@ solve_result solve_local_grid(unsigned locality_count) {
         }
         solve_options parameters;
         parameters.half_width = grid::get_scaling_factor();
-        parameters.gravitational_constant = physcon().G;
+        parameters.gravitational_constant = grid_gravity_constant();
+        // Density and G can span very different code units between checkpoints.
+        parameters.absolute_tolerance = 0.0;
         mesh_fields fields;
         fields.density = [&](std::size_t n, int i, int j, int k) {
             return nodes[n]->get_hydro_grid().get_density(i, j, k);
