@@ -1,0 +1,119 @@
+// Adapted from dmarce1/AstroHydro_AMR_MPI, revision 447b14372420.
+#include "multigrid.h"
+
+#include <iterator>
+
+namespace octotiger::multigrid::detail {
+
+MPI_Datatype MultiGrid::MPI_send_bnd1_t[6], MultiGrid::MPI_recv_bnd1_t[6];
+MPI_Datatype MultiGrid::MPI_send_bnd2_t[6], MultiGrid::MPI_recv_bnd2_t[6];
+MPI_Datatype MultiGrid::MPI_comm_child_t[8];
+bool MultiGrid::types_initialized = false;
+Real MultiGrid::h0 = 2.0 / (PNX - 2);
+
+const MultiGrid::ifunc_t MultiGrid::halo_stages[] = {
+    &MultiGrid::phi_real_boundary_begin_loop, &MultiGrid::phi_real_boundary_communicate,
+    &MultiGrid::phi_real_boundary_wait, &MultiGrid::phi_real_boundary_end_loop,
+    &MultiGrid::phi_amr_boundary_communicate, &MultiGrid::phi_amr_boundary_wait
+};
+
+const MultiGrid::ifunc_t MultiGrid::cycle_stages[] = {
+    // Descend from fine blocks, correct interface fluxes, then smooth and restrict.
+    &MultiGrid::vdown_init_recv, &MultiGrid::vdown_init_recv_wait, &MultiGrid::vdown_init_compute,
+    &MultiGrid::vdown_init_adjust_recv, &MultiGrid::vdown_init_adjust_recv_wait,
+    &MultiGrid::vdown_init_store_dphi, &MultiGrid::relax_begin_down_loop,
+    &MultiGrid::relax_communicate, &MultiGrid::relax_wait, &MultiGrid::relax_compute,
+    &MultiGrid::relax_end_down_loop, &MultiGrid::vdown_init_send, &MultiGrid::vdown_init_send_wait,
+    &MultiGrid::vdown_init_adjust_send, &MultiGrid::vdown_init_adjust_send_wait,
+    // Replace the fine octet mean with the smoothed coarse correction and post-smooth.
+    &MultiGrid::vup_init_recv, &MultiGrid::vup_init_recv_wait, &MultiGrid::relax_begin_up_loop,
+    &MultiGrid::relax_communicate, &MultiGrid::relax_wait, &MultiGrid::relax_compute,
+    &MultiGrid::relax_end_up_loop, &MultiGrid::vup_init_send, &MultiGrid::vup_init_send_wait,
+    &MultiGrid::dphi_amr_boundary_communicate, &MultiGrid::dphi_amr_boundary_wait,
+    &MultiGrid::retire_dphi, &MultiGrid::phi_children_recv, &MultiGrid::phi_children_recv_wait,
+    &MultiGrid::phi_children_send, &MultiGrid::phi_children_send_wait,
+    &MultiGrid::phi_real_boundary_begin_loop, &MultiGrid::phi_real_boundary_communicate,
+    &MultiGrid::phi_real_boundary_wait, &MultiGrid::phi_real_boundary_end_loop,
+    &MultiGrid::phi_amr_boundary_communicate, &MultiGrid::phi_amr_boundary_wait,
+    &MultiGrid::forces_compute, &MultiGrid::forces_adjust_send, &MultiGrid::forces_adjust_send_wait,
+    &MultiGrid::forces_adjust_recv, &MultiGrid::forces_adjust_recv_wait, &MultiGrid::residual_error_compute
+};
+
+Real MultiGrid::vcycle() {
+    MPI_datatypes_init();
+    run_program(get_local_node_ptr(), get_local_node_cnt(), cycle_stages, std::size(cycle_stages));
+    Real sum = 0;
+    for (int i = 0; i < get_local_node_cnt(); ++i) {
+        sum += static_cast<MultiGrid*>(get_local_node(i))->local->residual_sum;
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &sum, 1, MPI_DOUBLE, MPI_SUM, mpi_comm());
+    return sum;
+}
+
+void MultiGrid::exchange_potential() {
+    MPI_datatypes_init();
+    run_program(get_local_node_ptr(), get_local_node_cnt(), halo_stages, std::size(halo_stages));
+}
+
+bool MultiGrid::check_for_refine() {
+    if (!OctNode::check_for_refine()) return false;
+    get_root()->compute_distribution();
+    return true;
+}
+
+void MultiGrid::prepare_blocks() {
+    get_root()->compute_distribution();
+    get_root()->find_local_nodes();
+    for (int i = 0; i < get_local_node_cnt(); ++i) {
+        auto* block = static_cast<MultiGrid*>(get_local_node(i));
+        block->allocate_arrays();
+        block->phi_calc_amr_bounds();
+    }
+}
+
+void MultiGrid::MPI_datatypes_init() {
+    if (types_initialized) return;
+    // Face interiors serve the seven-point stencil. Coarse blocks forward edges
+    // and corners in x, y, z order for quadratic fine-ghost interpolation.
+    for (int face = 0; face < 6; ++face) {
+        const int axis = face / 2;
+        const int inner = (face & 1) ? PNX - 2 : 1;
+        const int ghost = (face & 1) ? PNX - 1 : 0;
+        int lo[3] = {1, 1, 1}, hi[3] = {PNX - 2, PNX - 2, PNX - 2};
+        auto face_type = [&](MPI_Datatype& type, int position) {
+            lo[axis] = hi[axis] = position;
+            Grid::mpi_datatype(&type, lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], MPI_DOUBLE);
+        };
+        face_type(MPI_send_bnd1_t[face], inner);
+        face_type(MPI_recv_bnd1_t[face], ghost);
+        for (int d = 0; d < axis; ++d) {
+            lo[d] = 0;
+            hi[d] = PNX - 1;
+        }
+        face_type(MPI_send_bnd2_t[face], inner);
+        face_type(MPI_recv_bnd2_t[face], ghost);
+    }
+    constexpr int half = (PNX - 2) / 2;
+    for (int ci = 0; ci < 8; ++ci) {
+        const int x = 1 + (ci & 1) * half;
+        const int y = 1 + ((ci >> 1) & 1) * half;
+        const int z = 1 + ((ci >> 2) & 1) * half;
+        Grid::mpi_datatype(MPI_comm_child_t + ci, x, x + half - 1,
+            y, y + half - 1, z, z + half - 1, MPI_DOUBLE);
+    }
+    types_initialized = true;
+}
+
+void MultiGrid::release_mpi_types() {
+    if (!types_initialized) return;
+    for (int face = 0; face < 6; ++face) {
+        MPI_Type_free(MPI_send_bnd1_t + face);
+        MPI_Type_free(MPI_recv_bnd1_t + face);
+        MPI_Type_free(MPI_send_bnd2_t + face);
+        MPI_Type_free(MPI_recv_bnd2_t + face);
+    }
+    for (auto& octant : MPI_comm_child_t) MPI_Type_free(&octant);
+    types_initialized = false;
+}
+
+} // namespace octotiger::multigrid::detail

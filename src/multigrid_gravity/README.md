@@ -1,0 +1,49 @@
+# Multigrid gravity
+
+This standalone MPI solver computes the cell-centered potential satisfying
+∇²φ = 4πGρ. The discrete Laplacian uses the six face neighbors and the center,
+with coefficients `(1, 1, 1, 1, 1, 1, -6) / dx²`. The solver computes
+acceleration as the negative potential gradient at each face and returns its
+cell-centered average.
+
+The V-cycle comes from Dominic Marcello's MPI octree solver. It uses two
+red–black sweeps on descent and four on ascent. Restriction averages eight
+fine corrections. Prolongation replaces their mean with the coarse correction
+and preserves the fine-scale differences. At a refinement boundary, the coarse
+normal acceleration matches the area average of the four fine faces.
+[Original source at the imported revision](https://github.com/dmarce1/AstroHydro_AMR_MPI/tree/447b14372420db73de652e1c8f8d564c0885f3e0/src/multigrid)
+
+## Build and run
+
+From the repository root, with CMake, a C++17 compiler and MPI installed, run
+
+```sh
+cmake -S src/multigrid_gravity -B build-mg -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mg
+mpiexec -n 2 ./build-mg/multigrid_gravity_sphere 2
+(cd build-mg && ctest --output-on-failure)
+```
+
+The example solves for a smooth, compact sphere in vacuum and reports
+volume-weighted relative L2 errors against its analytic potential and
+acceleration. The argument sets the maximum refinement level. With the default
+eight cells per block edge, level 2 gives a uniform 32³ grid.
+
+An Octo-Tiger build also exposes the `octotiger_multigrid_gravity` library and
+`multigrid_gravity_sphere` executable when configured with
+`-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
+
+## Supply a density
+
+Call `octotiger::multigrid::solve` collectively on an MPI communicator. Supply
+the cell-averaged density and a visitor to receive potential and acceleration
+on the rank that owns each uncovered cell. Set `problem::refine` to choose
+child blocks by level and octree coordinates. The solver enforces 2:1 nesting.
+[Public interface](../../octotiger/gravity/multigrid.hpp) · [Sphere example](../../test_problems/multigrid_gravity/sphere.cpp)
+
+The default isolated boundary uses a degree-eight exterior multipole expansion
+about the center of mass. Choose a box enclosing the source with enough room
+for this exterior expansion at its faces. Alternatively, supply
+`problem::boundary_potential` to prescribe the potential at the ghost-cell
+centers. The result reports the V-cycle count, the volume integral of the
+absolute Poisson residual, and whether the requested tolerance was reached.
