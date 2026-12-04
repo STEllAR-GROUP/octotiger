@@ -6,12 +6,15 @@ with coefficients `(1, 1, 1, 1, 1, 1, -6) / dx²`. The solver computes
 acceleration as the negative potential gradient at each face and returns its
 cell-centered average.
 
-The V-cycle comes from Dominic Marcello's MPI octree solver. It uses two
-red–black sweeps on descent and four on ascent. Restriction averages eight
-fine corrections. Prolongation replaces their mean with the coarse correction
-and preserves the fine-scale differences. At a refinement boundary, the coarse
-normal acceleration matches the area average of the four fine faces.
+The MPI octree V-cycle uses two red–black sweeps on descent and four on
+ascent. After presmoothing, the coarse grid receives four times the octet
+average of the remaining normalized residual. The factor of four accounts
+for the change in squared cell width. Each coarse correction starts at zero.
+On ascent, the child adds the trilinearly interpolated parent correction
+before postsmoothing. The correction and potential use the same quadratic
+coarse–fine ghost interpolation and area-averaged normal flux.
 [Original source at the imported revision](https://github.com/dmarce1/AstroHydro_AMR_MPI/tree/447b14372420db73de652e1c8f8d564c0885f3e0/src/multigrid)
+· [Gravity residual-correction algorithm](https://github.com/STEllAR-GROUP/octotiger/commit/3a0e7a06441e75136d6a783f7bda5450d05f0943)
 
 ## Build and run
 
@@ -28,6 +31,25 @@ The example solves for a smooth, compact sphere in vacuum and reports
 volume-weighted relative L2 errors against its analytic potential and
 acceleration. The argument sets the maximum refinement level. With the default
 eight cells per block edge, level 2 gives a uniform 32³ grid.
+
+The sphere uses `G = 1`, `R = 0.6` and density `(1 − r²/R²)²` for `r < R`,
+with vacuum outside. Spherical symmetry gives the radial acceleration
+`−G M(<r)/r²`, where the enclosed mass is the integral of `4πr²ρ` from
+the center. Integrating the acceleration and matching the exterior potential
+`−GM/r` at the surface gives the interior reference. With `s = (r/R)²`,
+
+```text
+Φ(r) = −4πG R² (1/6 − s/6 + s²/10 − s³/42)
+g(r) = −4πG (1/3 − 2s/5 + s²/7) r_vector
+M    = 32πR³/105
+```
+
+The test samples both analytic fields at the physical cell centers. The
+solver independently computes the default isolated multipole boundary from
+the gridded density. Run `mpiexec -n 8 ./build-mg/multigrid_gravity_sphere --check-order`
+to compare levels 3 and 4 (64³ and 128³ at the default block size). The check
+requires both solves to converge and both measured L2 orders to lie within
+0.2 of two.
 
 ## Solve on the Octo-Tiger tree
 

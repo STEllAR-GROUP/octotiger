@@ -18,9 +18,15 @@ double density(const mg::cell& c) {
     return s < 1 ? (1-s)*(1-s) : 0;
 }
 
-void run(int level, int rank, int& status) {
+struct sphere_errors {
+    double phi, g;
+    bool passed;
+};
+
+sphere_errors run(int level, int rank, int max_cycles) {
     mg::solve_options options;
     options.max_level = level;
+    options.max_cycles = max_cycles;
     mg::problem sphere;
     sphere.density = density;
     // Accumulate volume-weighted errors locally on the output cells.
@@ -59,7 +65,22 @@ void run(int level, int rank, int& status) {
                   << phi_error << ", acceleration " << g_error << '\n';
     }
     const double spacing = dx/radius;
-    status = result.converged && phi_error <= spacing*spacing && g_error <= 3*spacing*spacing ? 0 : 1;
+    return {phi_error, g_error,
+        result.converged && phi_error <= spacing*spacing && g_error <= 3*spacing*spacing};
+}
+
+bool check_order(int rank) {
+    // With 8 cells per block the fourth refinement is the 128^3 hierarchy
+    // on which restricting smoothed corrections used to diverge.
+    auto coarse = run(3, rank, 120);
+    if (!coarse.passed) return false;
+    auto fine = run(4, rank, 120);
+    if (!fine.passed) return false;
+    const double phi_order = std::log2(coarse.phi / fine.phi);
+    const double g_order = std::log2(coarse.g / fine.g);
+    if (rank == 0) std::cout << "Observed order: potential " << phi_order
+                             << ", acceleration " << g_order << '\n';
+    return std::abs(phi_order - 2) < 0.2 && std::abs(g_order - 2) < 0.2;
 }
 } // namespace
 
@@ -67,18 +88,21 @@ int main(int argc, char** argv) {
     MPI_Init(&argc, &argv);
     int rank, status = 0, level = 1;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    if (argc == 2) {
+    const bool refinement_study = argc == 2 && std::string_view(argv[1]) == "--check-order";
+    if (argc == 2 && !refinement_study) {
         const std::string_view arg(argv[1]);
         const auto parsed = std::from_chars(arg.data(), arg.data()+arg.size(), level);
         if (parsed.ec != std::errc{} || parsed.ptr != arg.data()+arg.size() || level < 0) status = 2;
-    } else if (argc != 1) {
+    } else if (argc > 2) {
         status = 2;
     }
     if (status) {
-        if (rank == 0) std::cerr << "Usage: multigrid_gravity_sphere [refinement-level]\n";
+        if (rank == 0) std::cerr << "Usage: multigrid_gravity_sphere [refinement-level | --check-order]\n";
     } else {
         try {
-            run(level, rank, status);
+            const bool passed = refinement_study ? check_order(rank)
+                : run(level, rank, mg::solve_options{}.max_cycles).passed;
+            status = passed ? 0 : 1;
         } catch (const std::exception& e) {
             if (rank == 0) std::cerr << e.what() << '\n';
             status = 1;

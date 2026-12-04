@@ -23,7 +23,7 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     static bool types_initialized;
     static MPI_Datatype MPI_send_bnd1_t[6], MPI_recv_bnd1_t[6];
     static MPI_Datatype MPI_send_bnd2_t[6], MPI_recv_bnd2_t[6];
-    static MPI_Datatype MPI_comm_child_t[8];
+    static MPI_Datatype MPI_comm_child_t[8], MPI_rhs_child_t[8], MPI_prolong_child_t[8];
     static void MPI_datatypes_init();
     Real dx;
     // Sources and the smoothing RHS occupy interiors. Face accelerations
@@ -41,11 +41,11 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     struct Workspace {
         Grid phi{true}, dphi{true};
         InteriorField<N,N,N> S{true};
-        InteriorField<N,N+1,N> dphi1{true};
+        InteriorField<N,N+1,N> correction_rhs{true};
         InteriorField<N,N,N+1> fz{true};
         // All correction sends have finished when the force phase begins.
         Grid& x_faces() { return dphi; }
-        InteriorField<N,N+1,N>& y_faces() { return dphi1; }
+        InteriorField<N,N+1,N>& y_faces() { return correction_rhs; }
         Real residual_sum;
         int cx, ax;
         std::vector<AmrFace> amr;
@@ -63,7 +63,6 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     void vdown_init_adjust_send_wait(int);
     void vdown_init_adjust_recv(int);
     void vdown_init_adjust_recv_wait(int);
-    void vdown_init_store_dphi(int);
     void vdown_init_send(int);
     void vdown_init_send_wait(int);
     void retire_dphi(int);
@@ -75,7 +74,6 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     void vup_init_recv(int);
     void relax_communicate(int);
     void relax_wait(int);
-    void unpack_correction_face(int face);
     void relax_begin_down_loop(int);
     void relax_end_down_loop(int);
     void relax_begin_up_loop(int);
@@ -85,6 +83,7 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     void vup_init_send(int);
     void dphi_amr_boundary_communicate(int);
     void dphi_amr_boundary_wait(int);
+    void correction_parent_halo(int);
     void phi_real_boundary_communicate(int);
     void phi_real_boundary_begin_loop(int);
     void phi_real_boundary_end_loop(int);
@@ -97,8 +96,11 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     void forces_adjust_recv(int);
     void forces_adjust_recv_wait(int);
     void residual_error_compute(int);
-    void send_octet_averages(Grid const&, int message);
-    void wait_octet_averages();
+    template<class Octet>
+    void send_octets(int message, Octet const& value);
+    void exchange_axis(Grid& field, bool correction);
+    void send_amr_faces(Grid const& field, int message);
+    void wait_octets();
     void wait_amr_faces();
     void create_child(const ChildIndex&) override;
     virtual MultiGrid* new_octnode() const override = 0;
@@ -127,9 +129,8 @@ protected:
     static bool check_for_refine();
     Real get_dx() const { return dx; }
     Real get_fx(int i, int j, int k) const { return local->dphi(i, j, k); }
-    Real get_fy(int i, int j, int k) const { return local->dphi1(i, j, k); }
+    Real get_fy(int i, int j, int k) const { return local->correction_rhs(i, j, k); }
     Real get_fz(int i, int j, int k) const { return local->fz(i, j, k); }
-    bool poisson_zone_is_refined(int i, int j, int k) const;
 
 public:
     static Real h0;

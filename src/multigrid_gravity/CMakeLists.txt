@@ -55,5 +55,15 @@ if(OCTOTIGER_WITH_TESTS)
     add_test(NAME multigrid_gravity_mpi COMMAND "${MPIEXEC_EXECUTABLE}"
       "${MPIEXEC_NUMPROC_FLAG}" 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:multigrid_gravity_test> ${MPIEXEC_POSTFLAGS})
     set_tests_properties(multigrid_gravity_mpi PROPERTIES PROCESSORS 2 TIMEOUT 120)
+    if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+      set(sphere_ranks 8)
+      if(MPIEXEC_MAX_NUMPROCS LESS sphere_ranks)
+        set(sphere_ranks ${MPIEXEC_MAX_NUMPROCS})
+      endif()
+      add_test(NAME multigrid_gravity_sphere_order COMMAND "${MPIEXEC_EXECUTABLE}"
+        "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
+        $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --check-order)
+      set_tests_properties(multigrid_gravity_sphere_order PROPERTIES PROCESSORS ${sphere_ranks})
+    endif()
   endif()
 endif()

@@ -7,7 +7,7 @@ namespace octotiger::multigrid::detail {
 
 MPI_Datatype MultiGrid::MPI_send_bnd1_t[6], MultiGrid::MPI_recv_bnd1_t[6];
 MPI_Datatype MultiGrid::MPI_send_bnd2_t[6], MultiGrid::MPI_recv_bnd2_t[6];
-MPI_Datatype MultiGrid::MPI_comm_child_t[8];
+MPI_Datatype MultiGrid::MPI_comm_child_t[8], MultiGrid::MPI_rhs_child_t[8], MultiGrid::MPI_prolong_child_t[8];
 bool MultiGrid::types_initialized = false;
 Real MultiGrid::h0 = 2.0 / (PNX - 2);
 
@@ -21,14 +21,20 @@ const MultiGrid::ifunc_t MultiGrid::cycle_stages[] = {
     // Descend from fine blocks, correct interface fluxes, then smooth and restrict.
     &MultiGrid::vdown_init_recv, &MultiGrid::vdown_init_recv_wait, &MultiGrid::vdown_init_compute,
     &MultiGrid::vdown_init_adjust_recv, &MultiGrid::vdown_init_adjust_recv_wait,
-    &MultiGrid::vdown_init_store_dphi, &MultiGrid::relax_begin_down_loop,
+    &MultiGrid::relax_begin_down_loop,
     &MultiGrid::relax_communicate, &MultiGrid::relax_wait, &MultiGrid::relax_compute,
-    &MultiGrid::relax_end_down_loop, &MultiGrid::vdown_init_send, &MultiGrid::vdown_init_send_wait,
+    &MultiGrid::relax_end_down_loop,
+    // Restrict the remaining defect with current post-sweep face values.
+    &MultiGrid::relax_communicate, &MultiGrid::relax_wait,
+    &MultiGrid::vdown_init_send, &MultiGrid::vdown_init_send_wait,
     &MultiGrid::vdown_init_adjust_send, &MultiGrid::vdown_init_adjust_send_wait,
-    // Replace the fine octet mean with the smoothed coarse correction and post-smooth.
+    // Add the trilinear parent correction, then post-smooth.
     &MultiGrid::vup_init_recv, &MultiGrid::vup_init_recv_wait, &MultiGrid::relax_begin_up_loop,
     &MultiGrid::relax_communicate, &MultiGrid::relax_wait, &MultiGrid::relax_compute,
-    &MultiGrid::relax_end_up_loop, &MultiGrid::vup_init_send, &MultiGrid::vup_init_send_wait,
+    &MultiGrid::relax_end_up_loop,
+    &MultiGrid::phi_real_boundary_begin_loop, &MultiGrid::correction_parent_halo,
+    &MultiGrid::phi_real_boundary_wait, &MultiGrid::phi_real_boundary_end_loop,
+    &MultiGrid::vup_init_send, &MultiGrid::vup_init_send_wait,
     &MultiGrid::dphi_amr_boundary_communicate, &MultiGrid::dphi_amr_boundary_wait,
     &MultiGrid::retire_dphi, &MultiGrid::phi_children_recv, &MultiGrid::phi_children_recv_wait,
     &MultiGrid::phi_children_send, &MultiGrid::phi_children_send_wait,
@@ -98,6 +104,12 @@ void MultiGrid::MPI_datatypes_init() {
         const int z = 1 + ((ci >> 2) & 1) * half;
         Grid::mpi_datatype(MPI_comm_child_t + ci, x, x + half - 1,
             y, y + half - 1, z, z + half - 1, MPI_DOUBLE);
+        // The RHS reuses the y-face allocation and has no lower ghost cells.
+        InteriorField<N,N+1,N>::mpi_datatype(MPI_rhs_child_t + ci,
+            x-1, x+half-2, y-1, y+half-2, z-1, z+half-2, MPI_DOUBLE);
+        // Each child interpolates locally from its coarse octant plus one halo.
+        Grid::mpi_datatype(MPI_prolong_child_t + ci, x - 1, x + half, y - 1, y + half,
+            z - 1, z + half, MPI_DOUBLE);
     }
     types_initialized = true;
 }
@@ -111,6 +123,8 @@ void MultiGrid::release_mpi_types() {
         MPI_Type_free(MPI_recv_bnd2_t + face);
     }
     for (auto& octant : MPI_comm_child_t) MPI_Type_free(&octant);
+    for (auto& octant : MPI_rhs_child_t) MPI_Type_free(&octant);
+    for (auto& octant : MPI_prolong_child_t) MPI_Type_free(&octant);
     types_initialized = false;
 }
 
