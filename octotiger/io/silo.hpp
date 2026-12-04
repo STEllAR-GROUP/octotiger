@@ -84,7 +84,8 @@ struct  silo_load_t {
 
 void output_all(node_server* root_ptr, std::string fname, int cycle, bool);
 
-void load_options_from_silo(std::string fname, DBfile* = nullptr, bool read_gravity = true);
+void load_options_from_silo(std::string fname, DBfile* = nullptr, bool read_gravity = true,
+	bool read_boundary_degree = true);
 
 OCTOTIGER_EXPORT void load_data_from_silo(std::string fname, std::shared_ptr<node_server>, hpx::id_type);
 

@@ -1,0 +1,21 @@
+// Distributed under the Boost Software License, Version 1.0.
+#pragma once
+
+namespace octotiger::multigrid {
+
+inline constexpr int default_boundary_multipole_degree = 8;
+inline constexpr int max_boundary_multipole_degree = 15;
+
+struct solve_options {
+    // The root covers [-half_width, half_width]^3.
+    double half_width = 1.0;
+    double gravitational_constant = 1.0;
+    int max_level = 0;
+    int max_cycles = 1000;
+    double relative_tolerance = 1.0e-10;
+    double absolute_tolerance = 1.0e-12;
+    // Highest spherical harmonic degree of the isolated boundary potential.
+    int boundary_multipole_degree = default_boundary_multipole_degree;
+};
+
+} // namespace octotiger::multigrid

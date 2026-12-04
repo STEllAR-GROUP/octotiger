@@ -25,6 +25,7 @@
 #include <future>
 #include <mutex>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -75,15 +76,11 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db, bool read_gravity) {
-	const auto func = [&fname, &db, read_gravity]() {
-		bool leaveopen;
-		if (db == nullptr) {
-			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
-			leaveopen = false;
-		} else {
-			leaveopen = true;
-		}
+void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree) {
+	const auto func = [&fname, existing_db, read_gravity, read_boundary_degree]() {
+		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
+			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
+		auto *db = existing_db ? existing_db : opened_db.get();
 		if (db != nullptr) {
 
 			read_silo_var<integer> ri;
@@ -110,6 +107,16 @@ void load_options_from_silo(std::string fname, DBfile *db, bool read_gravity) {
 				}
 				opts().gravity_backend = static_cast<gravity_solver>(backend);
 			}
+			if (read_boundary_degree) {
+				constexpr char key[] = "boundary_multipole_degree";
+				int degree = octotiger::multigrid::default_boundary_multipole_degree;
+				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != DB_INT ||
+					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &degree) != 0 ||
+					degree < 0 || degree > octotiger::multigrid::max_boundary_multipole_degree)) {
+					throw std::runtime_error("Invalid boundary_multipole_degree in " + fname);
+				}
+				opts().boundary_multipole_degree = degree;
+			}
 			opts().hydro = ri(db, "hydro");
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
@@ -125,15 +132,11 @@ void load_options_from_silo(std::string fname, DBfile *db, bool read_gravity) {
 			SILO_TEST(DBReadVar(db, "atomic_mass", opts().atomic_mass.data()));
 			SILO_TEST(DBReadVar(db, "X", opts().X.data()));
 			SILO_TEST(DBReadVar(db, "Z", opts().Z.data()));
-			if (!leaveopen) {
-				DBClose(db);
-			}
 		} else {
-			std::cout << "Could not load " << fname;
-			throw;
+			throw std::runtime_error("Could not load " + fname);
 		}
 	};
-	if (db == nullptr) {
+	if (existing_db == nullptr) {
 		GET(hpx::threads::run_as_os_thread(func));
 	} else {
 		func();
@@ -146,7 +149,7 @@ void load_options_from_silo(std::string fname, DBfile *db, bool read_gravity) {
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
 	// The root already resolved checkpoint, config, and command-line gravity options.
-	load_options_from_silo(fname, db_, false);
+	load_options_from_silo(fname, db_, false, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace mg = octotiger::multigrid;
@@ -90,77 +91,180 @@ bool adaptive_interface(MPI_Comm comm) {
     return result.converged && min_h < max_h && std::abs(volume - 8) < 1.e-10 && error < 2.e-8;
 }
 
-bool isolated_binary(MPI_Comm comm) {
-    mg::solve_options o;
-    o.max_level = 1;
-    o.half_width = 1.25;
-    o.gravitational_constant = G;
-    o.relative_tolerance = 1.e-12;
-    // Deposit each mass in the one cell containing its target point.
-    std::array<std::array<double, 3>, 2> positions{{{0.46, -0.42, 0.30}, {-0.37, 0.22, -0.16}}};
-    constexpr double mass[] = {2., 3.};
+using point = std::array<double, 3>;
+// Unequal masses off the coordinate planes excite odd degrees and both
+// azimuthal phases, including the sectoral terms at |m| = 15. The first
+// source lies on an x face to exercise the half-open cell convention.
+constexpr std::array<point, 3> mass_positions{{{0.625, -0.32, 0.24}, {-0.42, 0.43, -0.26},
+    {0.21, 0.51, 0.14}}};
+constexpr std::array<double, 3> masses = {2., 3., 1.5};
+constexpr double total_mass = masses[0] + masses[1] + masses[2];
+
+double legendre_potential(const point& target, const std::array<point, 3>& positions,
+    const point& center, int degree) {
+    // The addition theorem uses ordinary Legendre polynomials and the angle
+    // between source and target. It is independent of the solver's m recurrence.
+    const double x = target[0]-center[0], y = target[1]-center[1], z = target[2]-center[2];
+    const double r = std::sqrt(x*x + y*y + z*z);
+    if (degree == 0) return -G*total_mass/r;
+    double phi = 0.;
+    for (std::size_t s = 0; s < masses.size(); ++s) {
+        const auto& a = positions[s];
+        const double u = a[0]-center[0], v = a[1]-center[1], w = a[2]-center[2];
+        const double d = std::sqrt(u*u + v*v + w*w);
+        const double mu = (x*u + y*v + z*w) / (r*d);
+        double previous = 0., legendre = 1., weight = -G*masses[s]/r;
+        for (int l = 0; l <= degree; ++l) {
+            phi += weight*legendre;
+            const double next = ((2*l+1)*mu*legendre - l*previous)/(l+1);
+            previous = legendre;
+            legendre = next;
+            weight *= d/r;
+        }
+    }
+    return phi;
+}
+
+bool isolated_multipole_degrees(MPI_Comm comm) {
+    mg::solve_options options;
+    bool ok = options.boundary_multipole_degree == 8;
+    options.max_level = 1;
+    options.half_width = 1.25;
+    options.gravitational_constant = G;
+    options.relative_tolerance = 1.e-12;
+    const int convergence_limit = options.max_cycles;
+    const double half = options.half_width;
+    const auto cell_indices = [half](const point& x, double dx) {
+        std::array<int, 3> index;
+        for (int a = 0; a < 3; ++a) index[a] = static_cast<int>(std::floor((x[a] + half)/dx));
+        return index;
+    };
+    std::array<std::array<int, 3>, masses.size()> mass_cells;
+    double source_dx = 0.;
+    const auto locate_masses = [&](double dx) {
+        if (dx != source_dx) {
+            for (std::size_t s = 0; s < masses.size(); ++s)
+                mass_cells[s] = cell_indices(mass_positions[s], dx);
+            source_dx = dx;
+        }
+    };
     mg::problem p;
     p.density = [&](const mg::cell& c) {
-        for (int s = 0; s < 2; ++s) {
-            const auto& a = positions[s];
-            if (std::max({std::abs(c.x-a[0]), std::abs(c.y-a[1]), std::abs(c.z-a[2])}) < 0.5*c.dx) {
-                return mass[s] / (c.dx*c.dx*c.dx);
-            }
-        }
-        return 0.;
+        locate_masses(c.dx);
+        const auto index = cell_indices({c.x, c.y, c.z}, c.dx);
+        double mass = 0.;
+        for (std::size_t s = 0; s < masses.size(); ++s)
+            if (index == mass_cells[s]) mass += masses[s];
+        return mass == 0. ? 0. : mass / (c.dx*c.dx*c.dx);
     };
-    // Sample potential on both x faces, on either side of y=0 and z=0.
-    double dx = 0;
-    auto solve_samples = [&](std::array<double, 8>& samples) {
-        return mg::solve(comm, o, p, [&](const mg::cell& c, double phi, const auto&) {
+    const auto tangential_probe = [half](int axis, double dx) {
+        return axis == 0 ? half - 0.5*dx : 0.5*dx;
+    };
+    std::array<double, 8> interior{};
+    const auto add_interior = [&](const mg::cell& c, double phi) {
+        if (std::max({std::abs(c.x), std::abs(c.y), std::abs(c.z)}) < c.dx) {
+            const int octant = (c.x > 0) + 2*(c.y > 0) + 4*(c.z > 0);
+            interior[octant] += phi;
+        }
+    };
+    std::array<point, masses.size()> positions;
+    point center{};
+    std::array<double, 2> direct_error{};
+    double dx = 0., max_error = 0.;
+    int samples = 0;
+    for (int degree = 0; degree <= 15; ++degree) {
+        options.boundary_multipole_degree = degree;
+        // The centered acceleration exposes the physical ghost potential after
+        // one cycle. Also converge the final degree for the interior comparison.
+        options.max_cycles = degree == 15 ? convergence_limit : 1;
+        // Four probes per face. Both interior cells of each stencil belong
+        // to the same leaf, including when the tree is distributed.
+        std::array<std::array<double, 8>, 3> ghost{};
+        const auto result = mg::solve(comm, options, p, [&](const mg::cell& c, double phi, const auto& g) {
             dx = c.dx;
-            if (std::abs(c.x) > o.half_width-c.dx && std::abs(c.y) < c.dx && std::abs(c.z) < c.dx) {
-                samples[(c.x > 0) + 2*(c.y > 0) + 4*(c.z > 0)] = phi;
+            if (degree == 15) add_interior(c, phi);
+            const point x = {c.x, c.y, c.z};
+            const int octant = (c.x > 0) + 2*(c.y > 0) + 4*(c.z > 0);
+            for (int a = 0; a < 3; ++a) {
+                const double tangent = tangential_probe(a, dx);
+                if (std::abs(std::abs(x[(a+1)%3])-tangent) >= dx/2 ||
+                    std::abs(std::abs(x[(a+2)%3])-tangent) >= dx/2) continue;
+                if (std::abs(x[a]) > half-dx) {
+                    ghost[a][octant] -= std::copysign(2*dx, x[a])*g[a];
+                } else if (std::abs(x[a]) > half-2*dx) {
+                    ghost[a][octant] += phi;
+                }
             }
         });
-    };
-    std::array<double, 8> isolated{}, prescribed{};
-    const auto first = solve_samples(isolated);
-    MPI_Allreduce(MPI_IN_PLACE, &dx, 1, MPI_DOUBLE, MPI_MAX, comm);
-    std::array<double, 3> center;
-    for (int k = 0; k < 3; ++k) {
-        for (auto& a : positions) {
-            a[k] = (std::floor((a[k]+o.half_width)/dx) + 0.5)*dx - o.half_width;
-        }
-        center[k] = (mass[0]*positions[0][k] + mass[1]*positions[1][k]) / (mass[0]+mass[1]);
-    }
-    // Direct addition theorem for each point mass, using ordinary P_l(mu).
-    p.boundary_potential = [&](double x, double y, double z) {
-        x -= center[0]; y -= center[1]; z -= center[2];
-        const double r = std::sqrt(x*x + y*y + z*z);
-        double phi = 0;
-        for (int s = 0; s < 2; ++s) {
-            const auto& a = positions[s];
-            const double u = a[0]-center[0], v = a[1]-center[1], w = a[2]-center[2];
-            const double d = std::sqrt(u*u + v*v + w*w);
-            const double mu = (x*u + y*v + z*w) / (r*d);
-            double prev = 0, legendre = 1, weight = -G*mass[s]/r;
-            for (int l = 0; l <= 8; ++l) {
-                phi += weight*legendre;
-                const double next = ((2*l+1)*mu*legendre - l*prev)/(l+1);
-                prev = legendre;
-                legendre = next;
-                weight *= d/r;
+        if (degree == 15) ok = ok && result.converged;
+        if (degree == 0) {
+            MPI_Allreduce(MPI_IN_PLACE, &dx, 1, MPI_DOUBLE, MPI_MAX, comm);
+            locate_masses(dx);
+            for (int a = 0; a < 3; ++a) {
+                for (std::size_t s = 0; s < masses.size(); ++s) {
+                    positions[s][a] = (mass_cells[s][a] + 0.5)*dx - half;
+                    center[a] += masses[s]*positions[s][a];
+                }
+                center[a] /= total_mass;
             }
         }
-        return phi;
-    };
-    const auto second = solve_samples(prescribed);
-    std::array<double, 2> check{};
-    for (int i = 0; i < 8; ++i) {
-        check[0] += std::abs(isolated[i] - prescribed[i]);
-        check[1] += prescribed[i] < 0.0;
+        for (int a = 0; a < 3; ++a) {
+            for (int octant = 0; octant < 8; ++octant) {
+                const double value = ghost[a][octant];
+                if (value == 0.) continue; // The probe belongs to another rank.
+                point target;
+                for (int d = 0; d < 3; ++d) {
+                    const int sign = (octant & (1 << d)) ? 1 : -1;
+                    target[d] = sign * (d == a ? half + 0.5*dx : tangential_probe(a, dx));
+                }
+                if (a == 0 && octant == 0 && (degree == 0 || degree == 15)) {
+                    double direct = 0.;
+                    for (std::size_t s = 0; s < masses.size(); ++s) {
+                        const auto& q = positions[s];
+                        direct -= G*masses[s]/std::hypot(target[0]-q[0], target[1]-q[1], target[2]-q[2]);
+                    }
+                    direct_error[degree == 15] = std::abs(value - direct);
+                }
+                const double exact = legendre_potential(target, positions, center, degree);
+                const double error = std::abs(value - exact);
+                max_error = std::isfinite(error) ? std::max(max_error, error)
+                                                 : std::numeric_limits<double>::infinity();
+                if (!(error < 2.e-12) && ok) {
+                    std::cerr << "Isolated degree " << degree << " axis " << a << " octant "
+                              << octant << " ghost potential " << value << ", expected " << exact
+                              << ", difference " << value - exact << '\n';
+                    ok = false;
+                }
+                ++samples;
+            }
+        }
     }
-    MPI_Allreduce(MPI_IN_PLACE, check.data(), 2, MPI_DOUBLE, MPI_SUM, comm);
+    p.boundary_potential = [&](double x, double y, double z) {
+        return legendre_potential({x,y,z}, positions, center, 15);
+    };
+    const auto prescribed = mg::solve(comm, options, p, [&](const mg::cell& c, double phi, const auto&) {
+        add_interior(c, -phi);
+    });
+    ok = ok && prescribed.converged;
+    for (const double difference : interior) ok = ok && std::abs(difference) < 2.e-10;
+
+    for (int invalid : {-1, 16}) {
+        options.boundary_multipole_degree = invalid;
+        try {
+            mg::solve(comm, options, p);
+            ok = false;
+        } catch (const std::invalid_argument&) {}
+    }
+    MPI_Allreduce(MPI_IN_PLACE, direct_error.data(), 2, MPI_DOUBLE, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, &samples, 1, MPI_INT, MPI_SUM, comm);
+    MPI_Allreduce(MPI_IN_PLACE, &max_error, 1, MPI_DOUBLE, MPI_MAX, comm);
     int rank;
     MPI_Comm_rank(comm, &rank);
-    if (rank == 0) std::cout << "Off-center isolated/prescribed sum of potential errors " << check[0] << '\n';
-    return first.converged && second.converged && check[0] < 2.e-9 && check[1] == 8;
+    if (rank == 0) std::cout << "Isolated degrees 0..15, " << samples
+                             << " ghost potentials, maximum error " << max_error << '\n';
+    if (rank == 0) std::cout << "Corner potential direct-sum errors at degrees 0 and 15: "
+                             << direct_error[0] << " and " << direct_error[1] << '\n';
+    return ok && samples == 16 * 24 && direct_error[1] < 2.e-6 && direct_error[1] < 1.e-4*direct_error[0];
 }
 
 bool supplied_mesh_ownership(MPI_Comm comm) {
@@ -259,9 +363,9 @@ int main(int argc, char** argv) {
         const bool stencil = uniform_stencil(MPI_COMM_WORLD);
         const bool amr = adaptive_interface(MPI_COMM_WORLD);
         const bool vacuum = vacuum_and_cycle_limit(MPI_COMM_WORLD);
-        const bool binary = isolated_binary(MPI_COMM_WORLD);
+        const bool multipoles = isolated_multipole_degrees(MPI_COMM_WORLD);
         const bool mesh = supplied_mesh_ownership(MPI_COMM_WORLD);
-        ok = stencil && amr && vacuum && binary && mesh;
+        ok = stencil && amr && vacuum && multipoles && mesh;
     } catch (const std::exception& e) {
         std::cerr << "Rank " << rank << " multigrid regression: " << e.what() << '\n';
         ok = 0;

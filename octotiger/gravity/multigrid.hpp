@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "octotiger/gravity/multigrid_options.hpp"
 #include "octotiger/gravity/multigrid_result.hpp"
 
 #include <mpi.h>
@@ -26,18 +27,8 @@ struct problem {
     std::function<bool(int level, std::array<int, 3> block)> refine;
 
     // Optional Dirichlet potential sampled at physical ghost-cell centers.
-    // The default is isolated gravity using the source multipoles through l=8.
+    // An empty callback uses isolated gravity with boundary_multipole_degree.
     std::function<double(double x, double y, double z)> boundary_potential;
-};
-
-struct solve_options {
-    // The root covers [-half_width, half_width]^3.
-    double half_width = 1.0;
-    double gravitational_constant = 1.0;
-    int max_level = 0;
-    int max_cycles = 1000;
-    double relative_tolerance = 1.0e-10;
-    double absolute_tolerance = 1.0e-12;
 };
 
 // Receives each uncovered cell once, on its owning rank, after the final cycle.

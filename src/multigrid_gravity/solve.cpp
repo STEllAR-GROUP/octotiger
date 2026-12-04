@@ -99,7 +99,7 @@ public:
                     static_cast<gravity_block&>(*get_local_node(n)).clear_potential();
                 }
             }
-            compute_physical_boundaries(moments);
+            compute_physical_boundaries(moments, o.boundary_multipole_degree);
         }
         exchange_potential();
 
@@ -202,6 +202,8 @@ struct mpi_types {
 
 solve_state make_state(const solve_options& options, const problem& input,
     const mesh_fields* fields, bool supplied_mesh) {
+    if (options.boundary_multipole_degree < 0 || options.boundary_multipole_degree > max_boundary_multipole_degree)
+        throw std::invalid_argument("boundary_multipole_degree must be between 0 and 15");
     if (!(options.half_width > 0) || !std::isfinite(2 * options.half_width) ||
         !(options.gravitational_constant > 0) || !std::isfinite(four_pi * options.gravitational_constant) ||
         (!supplied_mesh && options.max_level < 0) ||

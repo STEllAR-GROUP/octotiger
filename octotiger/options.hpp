@@ -8,6 +8,7 @@
 
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/defs.hpp"
+#include "octotiger/gravity/multigrid_options.hpp"
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/options_enum.hpp"
 #include "octotiger/real.hpp"
@@ -45,6 +46,7 @@ public:
 	bool gravity = true;
 	gravity_solver gravity_backend = gravity_solver::fmm;
 	bool multigrid_gravity_only = false;
+	int boundary_multipole_degree = octotiger::multigrid::default_boundary_multipole_degree;
 	bool hydro;
 	bool radiation;
 	real grad_rho_refine;
@@ -233,6 +235,7 @@ public:
 		arc & gravity;
 		arc & gravity_backend;
 		arc & multigrid_gravity_only;
+		arc & boundary_multipole_degree;
 		arc & bench;
 		arc & radiation;
 		arc & multipole_host_kernel_type;

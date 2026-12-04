@@ -42,6 +42,15 @@ Fresh runs default to `--gravity=fmm`. Existing `gravity=on` and `gravity=off`
 settings select FMM and disable self-gravity, respectively. Restarts restore
 the saved gravity selection unless the command line or configuration specifies one.
 
+`--boundary_multipole_degree` selects the highest spherical harmonic degree
+for both coupled and one-shot multigrid gravity. It accepts integers from 0
+through 15 and defaults to 8. For example,
+`--gravity=multigrid --boundary_multipole_degree=12` includes every degree
+through 12. Degree 0 uses the monopole. Degree 1 gives the same potential
+because the dipole about the center of mass vanishes. Restarts use the saved
+degree, or 8 for older checkpoints. An explicit command-line or configuration
+value takes precedence.
+
 Multigrid solves from the leaf density before the first Runge–Kutta stage
 and refreshes the potential as each stage updates that density. Within a batch
 of steps it reuses the MPI hierarchy and the preceding potential as an initial
@@ -86,9 +95,13 @@ on the rank that owns each uncovered cell. Set `problem::refine` to choose
 child blocks by level and octree coordinates. The solver enforces 2:1 nesting.
 [Public interface](../../octotiger/gravity/multigrid.hpp) · [Sphere example](../../test_problems/multigrid_gravity/sphere.cpp)
 
-The default isolated boundary uses a degree-eight exterior multipole expansion
-about the center of mass. Choose a box enclosing the source with enough room
-for this exterior expansion at its faces. Alternatively, supply
+The isolated boundary uses an exterior multipole expansion about the center of
+mass. In C++, set `solve_options::boundary_multipole_degree`. The scalar regular
+and singular solid-harmonic kernels are adapted from
+[spherical_fmm at the imported revision](https://github.com/dmarce1/spherical_fmm/blob/ecaf0e041ff3c3b1be8e4147b632034753b16d2e/src/test.cpp#L134-L204).
+For convergence at every face, choose a box whose boundary ghost-cell centers
+are all farther from the center of mass than the most distant source cell
+center. Alternatively, supply
 `problem::boundary_potential` to prescribe the potential at the ghost-cell
 centers. The result reports the V-cycle count, the volume integral of the
 absolute Poisson residual, and whether the requested tolerance was reached.
