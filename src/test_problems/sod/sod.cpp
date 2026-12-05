@@ -14,8 +14,7 @@
 #include <cmath>
 
 // An oblique Euler entropy wave. Its constant pressure and velocity give zero forcing.
-// Averaging the sinusoid in each direction contributes one sinc. The first moments of
-// the density perturbation are parallel to the velocity, so <r x rho v> = r_c x <rho v>.
+// Averaging the sinusoid in each direction contributes one sinc.
 std::vector<real> hydro_mms_average(real x, real y, real z, real t, real dx) {
 	constexpr real speed = 0.35;
 	const real wave_number = M_PI / opts().xscale;
@@ -30,9 +29,6 @@ std::vector<real> hydro_mms_average(real x, real y, real z, real t, real dx) {
 	u[sx_i] = u[sy_i] = u[sz_i] = momentum;
 	u[egas_i] = thermal + 1.5 * speed * momentum;
 	u[tau_i] = std::pow(thermal, 1.0 / grid::get_fgamma());
-	u[lx_i] = (y - z) * momentum;
-	u[ly_i] = (z - x) * momentum;
-	u[lz_i] = (x - y) * momentum;
 	return u;
 }
 

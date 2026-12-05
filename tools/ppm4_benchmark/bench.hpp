@@ -11,14 +11,14 @@
 #include <vector>
 
 namespace bench {
-constexpr int n = 8, bw = 3, nf = 15, pitch = n + 2*bw, cells = pitch*pitch*pitch;
+constexpr int n = 8, bw = 3, nf = 12, pitch = n + 2*bw, cells = pitch*pitch*pitch;
 constexpr int interior = n*n*n, faces = (n+1)*n*n;
 constexpr int flux_values = 3*nf*faces, record = 5+2*nf, result_size = flux_values + record;
 
 // Standalone ABI mirroring physics<3>. Definitions live in a separate translation
 // unit so a kernel cannot specialize its EOS/dual-energy branches at compile time.
 struct physics {
-    static constexpr int rho_i=0, egas_i=1, tau_i=2, pot_i=3, sx_i=4, lx_i=7, spc_i=10;
+    static constexpr int rho_i=0, egas_i=1, tau_i=2, pot_i=3, sx_i=4, spc_i=sx_i+3;
     static double fgamma_, de_switch_1, A_, B_, IPR_IC_, IPR_RC_, IPR_NR_tol, IPR_eint_floor;
     static int IPR_NR_maxiter;
     static double mu_[5];

@@ -80,7 +80,6 @@ void seed_flow(bool direct_halos) {
             block.get_field(egas_i)[n] = 1. + 0.5*rho*(u*u + v*v + w*w);
             block.get_field(tau_i)[n] = 1.;
         }
-        block.init_z_field();
         for_each_cell([&](int i, int j, int k) {
             // A missing initial solve must affect the first RHS.
             block.set_gravity_cell(i, j, k, 0., {0., 0., 0.});
@@ -99,7 +98,6 @@ void exchange_halos() {
 
 void apply_reference_sources(grid& block) {
     const double inv_2dx = 0.5 / block.get_dx();
-    const auto& x = block.get_X();
     for_each_cell([&](int i, int j, int k) {
         const auto cell = block.get_gravity_cell(i, j, k);
         const int n = hindex(i + H_BW, j + H_BW, k + H_BW);
@@ -118,9 +116,7 @@ void apply_reference_sources(grid& block) {
         for (int d = 0; d < NDIM; ++d) work += block.get_field(sx_i + d)[n] * g[d];
         block.get_field(egas_i)[n] += dt * work;
         for (int d = 0; d < NDIM; ++d) {
-            const int a = (d + 1) % NDIM, b = (d + 2) % NDIM;
             block.get_field(sx_i + d)[n] += dt * rho * g[d];
-            block.get_field(lx_i + d)[n] += dt * rho * (x[a][n]*g[b] - x[b][n]*g[a]);
         }
     });
 }

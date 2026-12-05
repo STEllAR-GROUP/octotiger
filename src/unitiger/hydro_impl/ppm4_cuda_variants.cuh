@@ -131,9 +131,9 @@ __device__ __forceinline__ void provisional_face(layout b,int dim,face f,int pla
     double xyz[3],v,speed;
     face_position(b,a,dim,input,xyz,v);
     fields<double> out{w.g+pos,plane_stride};
-    if (!point_flux<physics>(left,right,b.nf,dim,xyz,v,out,speed)) {
+    if (!point_flux<physics>(left,right,b.nf,dim,v,out,speed)) {
         const fields<const double> donor_l{input+cell-s,b.cells()}, donor_r{input+cell,b.cells()};
-        if (!point_flux<physics>(donor_l,donor_r,b.nf,dim,xyz,v,out,speed)) {
+        if (!point_flux<physics>(donor_l,donor_r,b.nf,dim,v,out,speed)) {
             atomicExch(invalid,1);
             for (int field=0;field<b.nf;++field) out[field]=NAN;
         }
@@ -171,14 +171,14 @@ __device__ __forceinline__ void integrated_face(layout b,int dim,face f,int id,
     double v;
     face_position(b,a,dim,in,xyz,v);
     fields<double> flux{out+(dim*b.nf)*b.faces()+id,b.faces()};
-    bool good=point_flux<physics>(left,right,b.nf,dim,xyz,v,flux,speed);
+    bool good=point_flux<physics>(left,right,b.nf,dim,v,flux,speed);
     const fields<const double> donor_l{in+low,b.cells()},donor_r{in+cell,b.cells()};
     if (!good) {
         for (int field=0;field<b.nf;++field) {
             left[field]=donor_l[field];
             right[field]=donor_r[field];
         }
-        good=point_flux<physics>(left,right,b.nf,dim,xyz,v,flux,speed);
+        good=point_flux<physics>(left,right,b.nf,dim,v,flux,speed);
     }
     if (good) {
         for (int field=0;field<b.nf;++field) {
@@ -197,7 +197,7 @@ __device__ __forceinline__ void integrated_face(layout b,int dim,face f,int id,
         for (int field=physics::spc_i;!fallback && field<b.nf;++field) fallback=overdraws(field);
         if (fallback) {
             double donor_speed;
-            good=point_flux<physics>(donor_l,donor_r,b.nf,dim,xyz,v,flux,donor_speed);
+            good=point_flux<physics>(donor_l,donor_r,b.nf,dim,v,flux,donor_speed);
             if (good && donor_speed>speed) {
                 speed=donor_speed;
                 for (int field=0;field<b.nf;++field) {
@@ -387,7 +387,7 @@ cudaError_t launch(variant choice,layout b,int slices,const double* in,double* o
         // Fixed one-species and configured maximum-species builds allow
         // NVCC to scalarize the local Riemann and limiter state arrays.
         if (b.n!=n) schedules::launch_specialized<0,0>(b,slices,in,out,tmp,invalid,stream);
-        else if (b.nf==11) schedules::launch_specialized<n,11>(b,slices,in,out,tmp,invalid,stream);
+        else if (b.nf==species_begin+1) schedules::launch_specialized<n,species_begin+1>(b,slices,in,out,tmp,invalid,stream);
         else if (b.nf==max_fields) schedules::launch_specialized<n,max_fields>(b,slices,in,out,tmp,invalid,stream);
         else schedules::launch_specialized<n,0>(b,slices,in,out,tmp,invalid,stream);
         break;

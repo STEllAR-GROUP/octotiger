@@ -47,7 +47,7 @@ modes Fourier_coefficients() {
 
 struct exact_cell {
     double rho,phi;
-    double mass[3],force[3],work[3],ma[3],mb[3];
+    double mass[3],force[3],work[3],subcell_torque_z;
 };
 
 std::vector<exact_cell> averages(int grid,const modes& coeff) {
@@ -73,8 +73,8 @@ std::vector<exact_cell> averages(int grid,const modes& coeff) {
                 exact.force[d]+=std::real(force)*vol;
                 exact.work[d]+=std::real(ph*coeff[m][11+d])*vol;
                 exact.mass[d]+=std::real(ph*coeff[m][2+d])*sinc[a]*sinc[b];
-                exact.ma[d]+=-std::imag(force)*first[b]*sinc[a]*sinc[d];
-                exact.mb[d]+= std::imag(force)*first[a]*sinc[b]*sinc[d];
+                if (d==0) exact.subcell_torque_z+=std::imag(force)*first[1]*sinc[0]*sinc[2];
+                if (d==1) exact.subcell_torque_z-=std::imag(force)*first[0]*sinc[1]*sinc[2];
             }
         }
         out.push_back(exact);
@@ -155,19 +155,18 @@ std::array<double,4> errors(int grid,const modes& coeff,bool boundary) {
             const double h=1./grid;
             const direction_source s[]={source<0,n>(p,r,ext[0].data()+face,grid,h),
                 source<1,n>(p,r,ext[1].data()+face,grid,h),source<2,n>(p,r,ext[2].data()+face,grid,h)};
-            const double pos[]={(block+i+.5)*h,(j+.5)*h,(k+.5)*h};
-            double work_error=0.,torque_error[3]{};
+            const double x=(block+i+.5)*h, y=(j+.5)*h;
+            const double torque_error=x*(s[1].force-e.force[1])-y*(s[0].force-e.force[0])
+                +s[1].subcell_torque_z+s[0].subcell_torque_z-e.subcell_torque_z;
+            double work_error=0.;
             for(int d=0;d<3;++d) {
-                const int a=(d+1)%3,b=(d+2)%3;
                 const double diff=s[d].force-e.force[d];
                 sum[0]+=std::abs(diff);
                 work_error+=s[d].work-e.work[d];
-                torque_error[a]+=pos[b]*diff+s[d].moment_a-e.ma[d];
-                torque_error[b]+=-pos[a]*diff+s[d].moment_b-e.mb[d];
             }
             sum[1]+=std::abs(work_error);
-            for(double err:torque_error)sum[2]+=std::abs(err);
-            sum[3]+=std::abs(work_error+.37*torque_error[2]); // inertial work in a rotating frame
+            sum[2]+=std::abs(torque_error);
+            sum[3]+=std::abs(work_error+.37*torque_error); // inertial work in a rotating frame
         }
     }
     for(double& x:sum)x/=grid*n*n;
@@ -178,7 +177,7 @@ std::array<double,4> errors(int grid,const modes& coeff,bool boundary) {
 int main(){
     cubic_extrapolation();
     const auto coeff=Fourier_coefficients();
-    std::puts("mass_boundary,n,force_L1,work_L1,torque_L1,rotating_work_L1,min_order");
+    std::puts("mass_boundary,n,force_L1,work_L1,torque_z_L1,rotating_work_L1,min_order");
     for(bool boundary:{false,true}){
         auto prev=errors(16,coeff,boundary);
         for(int ncell:{16,32,64,128}) {

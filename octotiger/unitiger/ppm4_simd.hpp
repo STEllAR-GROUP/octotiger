@@ -108,7 +108,6 @@ inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const 
 
 template<bool ideal, class Phys, class pack = pack4>
 unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
-        const std::array<std::array<double,pack::size()>,3>& point,
         const std::array<double,pack::size()>& face_speed,
         double* flux, std::array<double,pack::size()>& speed) {
     using mask = typename unitiger_eos::lanes<pack>::mask;
@@ -177,22 +176,12 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
     const pack potential = density_flux*phi;
     store(Phys::pot_i, potential);
     store(Phys::egas_i, gas_flux);
-    std::array<pack,3> stress;
-#ifndef NDEBUG
-    stress.fill(pack(std::numeric_limits<double>::signaling_NaN()));
-#endif
     for (int d = 0; d < 3; ++d) {
         const int f = Phys::sx_i+d;
         const pack ml = load_field<pack>(left,f), mr = load_field<pack>(right,f);
         pack momentum = advect*choose(from_left, ml, mr);
         if (d == dim) momentum = choose(upwind, momentum, mass*normal) + pressure;
         store(f, momentum);
-        stress[d] = momentum - transport*choose(donor, ml, mr);
-    }
-    for (int d = 0; d < 3; ++d) {
-        const int j = (d+1)%3, k = (d+2)%3;
-        store(Phys::lx_i+d, advected(Phys::lx_i+d)
-              + load<pack>(point[j].data())*stress[k] - load<pack>(point[k].data())*stress[j]);
     }
     if (unitiger_eos::lanes<pack>::all(valid)) return 0;
     unsigned failed = 0;

@@ -11,12 +11,9 @@ template<int d>
 void accumulate(const double* phi, const double* density, const double* mass,
         const std::vector<std::vector<double>>& x, double h, double omega,
         std::vector<std::vector<double>>& rhs) {
-    constexpr int a=(d+1)%3, b=(d+2)%3;
     const double inv_h=1./h;
     double* force=rhs[sx_i+d].data();
     double* energy=rhs[egas_i].data();
-    double* torque_a=rhs[lx_i+a].data();
-    double* torque_b=rhs[lx_i+b].data();
     for(int i=0; i<INX; ++i) for(int j=0; j<INX; ++j) {
         const int row=grid::hanawa_potential_index(i,j,0), f=faces::index(i,j,0);
         const int c=h0index(i,j,0);
@@ -24,14 +21,10 @@ void accumulate(const double* phi, const double* density, const double* mass,
         for(int k=0; k<INX; ++k) {
             const auto s=octotiger::hanawa::source<d,INX>(
                 phi+row+k,density+row+k,mass+f+k,inv_h,h);
-            const double ta=x[b][row+k]*s.force+s.moment_a;
-            const double tb=-x[a][row+k]*s.force+s.moment_b;
             force[c+k]+=s.force;
-            torque_a[c+k]+=ta;
-            torque_b[c+k]+=tb;
             double work=s.work;
-            if constexpr (a==2) work+=omega*ta;
-            if constexpr (b==2) work+=omega*tb;
+            if constexpr (d==0) work+=omega*(-x[1][row+k]*s.force+s.subcell_torque_z);
+            if constexpr (d==1) work+=omega*( x[0][row+k]*s.force+s.subcell_torque_z);
             energy[c+k]+=work;
         }
     }

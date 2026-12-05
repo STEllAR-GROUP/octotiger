@@ -22,16 +22,13 @@ __global__ void evaluate(const double* __restrict__ input, double* __restrict__ 
     const auto sx=source<0,n,n+2>(p,rho,m,inv_h,h);
     const auto sy=source<1,n,n+2>(p,rho,m+mass_size,inv_h,h);
     const auto sz=source<2,n,n+2>(p,rho,m+2*mass_size,inv_h,h);
-    const double x=params[1]+(i+0.5)*h, y=params[2]+(j+0.5)*h, z=params[3]+(k+0.5)*h;
+    const double x=params[1]+(i+0.5)*h, y=params[2]+(j+0.5)*h;
     double* out=output+block*output_size+c;
     out[0*cells]=sx.force;
     out[1*cells]=sy.force;
     out[2*cells]=sz.force;
-    out[3*cells]=y*sz.force-z*sy.force+sz.moment_a+sy.moment_b;
-    out[4*cells]=z*sx.force-x*sz.force+sx.moment_a+sz.moment_b;
-    const double torque_z=x*sy.force-y*sx.force+sy.moment_a+sx.moment_b;
-    out[5*cells]=torque_z;
-    out[6*cells]=sx.work+sy.work+sz.work+params[4]*torque_z;
+    const double torque_z=x*sy.force-y*sx.force+sy.subcell_torque_z+sx.subcell_torque_z;
+    out[3*cells]=sx.work+sy.work+sz.work+params[3]*torque_z;
 }
 }
 cudaError_t launch(const double* input, double* output, int count, cudaStream_t stream) {

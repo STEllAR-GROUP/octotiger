@@ -20,7 +20,7 @@ OCTOTIGER_HM_INLINE double surface_field(const double* phi, double inv_h) {
 }
 
 struct direction_source {
-    double force, work, moment_a, moment_b;
+    double force, work, subcell_torque_z;
 };
 
 template<int s, int pt, int rt, int mt, int ms>
@@ -51,13 +51,13 @@ OCTOTIGER_HM_INLINE direction_source source(const double* p, const double* rho, 
                             + m[ms] * surface_field<s>(p+s, inv_h);
     double work96 = 4.0 * (13.0 * inner_work - m[-ms] * surface_field<s>(p-s, inv_h)
                            - m[2*ms] * surface_field<s>(p+2*s, inv_h));
-    // First moments supply the subcell part of <r x rho g>. In rotating
-    // coordinates its z component also converts transport work to inertial work.
+    // Only the z moment enters the rotating-frame energy source.
     const double ma = transverse<s,stride<n+6,a>,stride<rho_width,a>,stride<n+3,a>,ms>(
         p, rho, m, inv_h, pair, force48, work96);
     const double mb = transverse<s,stride<n+6,b>,stride<rho_width,b>,stride<n+3,b>,ms>(
         p, rho, m, inv_h, pair, force48, work96);
-    return {force48 / 48.0, work96 / 96.0, mb * (h / 48.0), -ma * (h / 48.0)};
+    const double moment_z = d == 0 ? -ma * (h / 48.0) : d == 1 ? mb * (h / 48.0) : 0.;
+    return {force48 / 48.0, work96 / 96.0, moment_z};
 }
 } // namespace octotiger::hanawa
 #undef OCTOTIGER_HM_INLINE

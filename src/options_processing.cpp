@@ -130,7 +130,6 @@ bool options::process_options(int argc, char *argv[]) {
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
 	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), or ppm4_ssprk104 (SSPRK(10,4))")
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
-	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
 	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
@@ -201,9 +200,18 @@ bool options::process_options(int argc, char *argv[]) {
 	("rotating_star_x", po::value<real>(&(opts().rotating_star_x))->default_value(0.0), "x center of rotating_star") //
 			;
 
-	boost::program_options::variables_map vm;
-	//po::store(po::parse_command_line(argc, argv, command_opts), vm);
-  po::store(po::command_line_parser(argc, argv).options(command_opts).allow_unregistered().run(), vm);
+	const auto require_off = [](bool enabled) {
+		if (enabled) {
+			throw std::invalid_argument("correct_am_hydro must be off");
+		}
+	};
+	po::options_description input_opts;
+	input_opts.add(command_opts).add_options()
+		("correct_am_hydro", po::value<bool>()->notifier(require_off))
+		("angmom", po::value<bool>()->notifier(require_off));
+
+	po::variables_map vm;
+	po::store(po::command_line_parser(argc, argv).options(input_opts).allow_unregistered().run(), vm);
 	po::notify(vm);
 	if (vm.count("help")) {
 		std::cout << command_opts << "\n";
@@ -212,7 +220,7 @@ bool options::process_options(int argc, char *argv[]) {
 	if (!config_file.empty()) {
 		std::ifstream cfg_fs { vm["config_file"].as<std::string>() };
 		if (cfg_fs) {
-			po::store(po::parse_config_file(cfg_fs, command_opts), vm);
+			po::store(po::parse_config_file(cfg_fs, input_opts), vm);
 		} else {
 			printf("Configuration file %s not found!\n", config_file.c_str());
 			return false;
@@ -288,11 +296,6 @@ bool options::process_options(int argc, char *argv[]) {
 		std::cerr << "Either increase theta or recompile with a new theta minimum using the cmake parameter OCTOTIGER_THETA_MINIMUM";
 		abort();
 	}
-	if (opts().correct_am_hydro) {
-		std::cerr << "WARNING: correct_am_hydro is obsolete and ignored; "
-			"the angular-momentum hydro correction has been removed." << std::endl;
-		opts().correct_am_hydro = false;
-	}
 	if (opts().silo_offset_x != 0 || opts().silo_offset_y != 0 || opts().silo_offset_z != 0) {
 		std::cerr << "WARNING: silo_offset_x, silo_offset_y, and silo_offset_z are deprecated; "
 			"use silo_ghost_zones=1 for ghost-zone inspection. Legacy offsets remain active." << std::endl;
@@ -343,7 +346,6 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(config_file);
 		SHOW(core_refine);
 		SHOW(correct_am_grav);
-		SHOW(correct_am_hydro);
 		SHOW(code_to_cm);
 		SHOW(code_to_g);
 		SHOW(code_to_s);

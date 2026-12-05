@@ -142,8 +142,6 @@ public:
 	}
 	using roche_type = char;
 private:
-	static std::vector<int> field_bw;
-	static std::vector<int> energy_bw;
 	static std::unordered_map<std::string, int> str_to_index_hydro;
 	static std::unordered_map<int, std::string> index_to_str_hydro;
 	static std::unordered_map<std::string, int> str_to_index_gravity;
@@ -390,7 +388,6 @@ public:
 	std::vector<real> l_sums() const;
 	std::vector<real> gforce_sum(bool torque) const;
 	std::vector<real> conserved_outflows() const;
-	void init_z_field();
 	grid(const init_func_type&, real dx, std::array<real, NDIM> xmin);
 	grid(real dx, std::array<real, NDIM>);
 	grid();

@@ -157,10 +157,10 @@ UNITIGER_HD inline void faces(double a, double b, double c, double d, double e,
     limit(a,b,c,d,e,left,right);
 }
 
-template<class Physics, class State, class Point, class Out>
+template<class Physics, class State, class Out>
 UNITIGER_HD inline bool point_flux(const State& left, const State& right, int nf, int dim,
-        const Point& xyz, double face_speed, Out&& flux, double& speed) {
-    return unitiger_riemann::cuda::point_flux<Physics>(left,right,nf,dim,xyz,face_speed,false,
+        double face_speed, Out&& flux, double& speed) {
+    return unitiger_riemann::cuda::point_flux<Physics>(left,right,nf,dim,face_speed,false,
         unitiger_riemann::energy_flux::gas_only,flux,speed);
 }
 

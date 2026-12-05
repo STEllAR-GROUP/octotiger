@@ -50,11 +50,11 @@ void set_physics(std::size_t device,int nf) {
 timestep_t launch_ppm4_cuda(const hydro::state_type& u,const hydro::x_type& x,double omega,
         std::size_t preferred_device,std::vector<hydro_state_t<std::vector<safe_real>>>& flux) {
     using namespace octotiger::ppm4::gpu;
-    static_assert(NDIM==3 && H_BW==3);
+    static_assert(NDIM==3 && H_BW==3 && physics<3>::spc_i==species_begin);
     const layout b{INX,static_cast<int>(u.size())};
     if (!opts().number_gpus || !opts().executors_per_gpu || !opts().max_kernels_fused)
         throw std::invalid_argument("CUDA PPM4 requires a GPU, an executor, and a nonzero batch size");
-    if (b.nf<10 || b.nf>max_fields || preferred_device>=opts().number_gpus)
+    if (b.nf<species_begin || b.nf>max_fields || preferred_device>=opts().number_gpus)
         throw std::invalid_argument("Invalid CUDA PPM4 field count or device");
     static hpx::once_flag pool_initialized;
     hpx::call_once(pool_initialized,[] {

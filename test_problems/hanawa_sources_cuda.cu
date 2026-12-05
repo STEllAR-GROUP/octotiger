@@ -23,8 +23,8 @@ int main() {
         for (int c=0; c<metadata; ++c)
             p[c]=1.+0.1*std::sin(0.016*c+0.17*b)+0.012*std::cos(0.005*c*c);
         p[metadata]=0.13;
-        p[metadata+1]=-0.5; p[metadata+2]=0.1; p[metadata+3]=0.7;
-        p[metadata+4]=0.31*b;
+        p[metadata+1]=-0.5; p[metadata+2]=0.1;
+        p[metadata+3]=0.31*b;
     }
     double* di;
     double* dout;
@@ -47,22 +47,19 @@ int main() {
             source<0,n,n+2>(phi,rho,mass,1./h,h),
             source<1,n,n+2>(phi,rho,mass+mass_size,1./h,h),
             source<2,n,n+2>(phi,rho,mass+2*mass_size,1./h,h)};
-        const double x[]={p[metadata+1]+(i+0.5)*h,p[metadata+2]+(j+0.5)*h,p[metadata+3]+(k+0.5)*h};
-        double reference[7]={};
+        const double x=p[metadata+1]+(i+0.5)*h, y=p[metadata+2]+(j+0.5)*h;
+        double reference[4]={};
         for (int d=0; d<3; ++d) {
-            const int a=(d+1)%3, t=(d+2)%3;
             reference[d]=s[d].force;
-            reference[3+a]+=x[t]*s[d].force+s[d].moment_a;
-            reference[3+t]-=x[a]*s[d].force-s[d].moment_b;
-            reference[6]+=s[d].work;
+            reference[3]+=s[d].work;
         }
-        reference[6]+=p[metadata+4]*reference[5];
-        for (int f=0; f<7; ++f) {
+        reference[3]+=p[metadata+3]*(x*s[1].force-y*s[0].force+s[0].subcell_torque_z+s[1].subcell_torque_z);
+        for (int f=0; f<4; ++f) {
             const double err=std::abs(reference[f]-out[b*output_size+f*cells+c]);
             if (!std::isfinite(err)) return 1;
             max_error=std::max(err,max_error);
         }
     }
-    std::printf("Maximum CPU/CUDA force, torque and work difference %.4g\n",max_error);
+    std::printf("Maximum CPU/CUDA force and work difference %.4g\n",max_error);
     return max_error<2.e-13 ? 0 : 1;
 }

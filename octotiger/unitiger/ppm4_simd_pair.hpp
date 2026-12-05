@@ -74,8 +74,8 @@ struct lanes<octotiger::ppm4::simd::pair8> {
 namespace octotiger::ppm4::simd {
 template<bool ideal,class Phys>
 inline unsigned hllc_pair(const double* left,const double* right,int nf,int dim,
-        const std::array<std::array<double,8>,3>& position,const std::array<double,8>& frame,
+        const std::array<double,8>& frame,
         double* flux,std::array<double,8>& speed) {
-    return hllc_chunk<ideal,Phys,pair8>(left,right,nf,dim,position,frame,flux,speed);
+    return hllc_chunk<ideal,Phys,pair8>(left,right,nf,dim,frame,flux,speed);
 }
 }

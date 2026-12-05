@@ -175,9 +175,9 @@ UNITIGER_HD bool hll(const side_state<State>& l, const side_state<State>& r, int
 }
 
 // Keep the usual HLLC/HLL path in double. The final exact fallback also
-// widens concentration and torque products before rounding to stored fluxes.
-template<typename Real, int D, class Phys, class State, class Point, class Output>
-UNITIGER_HD bool store(const side_state<State>& l, const side_state<State>& r, const Point& x,
+// widens concentration products before rounding to stored fluxes.
+template<typename Real, int D, class Phys, class State, class Output>
+UNITIGER_HD bool store(const side_state<State>& l, const side_state<State>& r,
            const euler_flux<D>& f, Output& flux, int nf, energy_flux energy) {
     const auto& donor = f.mass >= 0.0 ? l : r;
     const Real inv_l = Real(1)/l.rho, inv_r = Real(1)/r.rho;
@@ -200,47 +200,31 @@ UNITIGER_HD bool store(const side_state<State>& l, const side_state<State>& r, c
     const double potential = mass * face_potential(Real(l.u[Phys::pot_i]), inv_l, Real(r.u[Phys::pot_i]), inv_r);
     write(Phys::pot_i, potential);
     write(Phys::egas_i, energy == energy_flux::gas_only ? f.energy : f.energy+potential);
-    Real stress[D];
-#ifndef NDEBUG
-    for (Real& value : stress) value=std::numeric_limits<Real>::signaling_NaN();
-#endif
     for (int d = 0; d < D; ++d) {
         write(Phys::sx_i+d, f.momentum[d]);
-        stress[d] = f.momentum[d] - transport * donor.u[Phys::sx_i+d];
-    }
-    // L contains intrinsic angular momentum and x cross momentum. Advect
-    // its intrinsic part with mass and use the numerical momentum flux for
-    // the orbital part, including the pressure torque at the face position.
-    if constexpr (D == 2) {
-        write(Phys::lx_i, transport*donor.u[Phys::lx_i] + x[0]*stress[1] - x[1]*stress[0]);
-    } else if constexpr (D == 3) {
-        for (int d = 0; d < D; ++d) {
-            const int j = (d+1)%3, k = (d+2)%3;
-            write(Phys::lx_i+d, transport*donor.u[Phys::lx_i+d] + x[j]*stress[k] - x[k]*stress[j]);
-        }
     }
     return finite;
 }
 
 // The host handles method::exact, including replay after a failed quadrature write.
-template<int D, class Phys, bool replay_failed_store = false, class State, class Point, class Output>
+template<int D, class Phys, bool replay_failed_store = false, class State, class Output>
 UNITIGER_HD method checked_flux(const side_state<State>& l, const side_state<State>& r,
-        int nf, int dim, const Point& x, double face_speed, double sl, double sr,
+        int nf, int dim, double face_speed, double sl, double sr,
         method preferred, Output& flux, energy_flux energy) {
     euler_flux<D> f;
     if (sl < sr) {
         if (sl >= 0.0 || sr <= 0.0) {
             physical_flux<D,Phys>(sl >= 0.0 ? l : r, dim, face_speed, f);
-            if (store<double,D,Phys>(l, r, x, f, flux, nf, energy)) return preferred;
+            if (store<double,D,Phys>(l, r, f, flux, nf, energy)) return preferred;
         } else {
             if (preferred == method::hllc && hllc<D,Phys>(l, r, dim, face_speed, sl, sr, f)) {
-                if (store<double,D,Phys>(l, r, x, f, flux, nf, energy)) return method::hllc;
+                if (store<double,D,Phys>(l, r, f, flux, nf, energy)) return method::hllc;
                 // A quadrature accumulator may already contain partial writes.
                 // Its host replay can safely retry HLL in a fresh flux vector.
                 if constexpr (replay_failed_store) return method::exact;
             }
             if (hll<D,Phys>(l, r, dim, face_speed, sl, sr, f)
-                    && store<double,D,Phys>(l, r, x, f, flux, nf, energy)) return method::hll;
+                    && store<double,D,Phys>(l, r, f, flux, nf, energy)) return method::hll;
         }
     }
     return method::exact;
@@ -253,9 +237,9 @@ namespace cuda {
 // A thread owns one pair of traces and writes through its caller's field view.
 // A failed double-precision solve requests replay with the host's widened
 // primitive conversion and exact solver. Outputs are valid only on success.
-template<class Phys, bool replay_failed_store = false, class State, class Point, class Output>
+template<class Phys, bool replay_failed_store = false, class State, class Output>
 UNITIGER_HD bool point_flux(const State& left, const State& right, int nf, int dim,
-        const Point& x, double face_speed, bool prefer_hll, energy_flux energy, Output& flux, double& speed) {
+        double face_speed, bool prefer_hll, energy_flux energy, Output& flux, double& speed) {
     detail::side_state<State> l(left, left[Phys::rho_i]), r(right, right[Phys::rho_i]);
     if (!(l.rho > 0.0 && std::isfinite(l.rho) && r.rho > 0.0 && std::isfinite(r.rho))) return false;
     if (Phys::A_ == 0.0 && Phys::IPR_RC_ == 0.0) {
@@ -269,7 +253,7 @@ UNITIGER_HD bool point_flux(const State& left, const State& right, int nf, int d
     const double sr = std::fmax(l.velocity+l.sound, r.velocity+r.sound);
     if (!(std::isfinite(sl) && std::isfinite(sr))) return false;
     speed = std::fmax(-sl, sr);
-    return detail::checked_flux<3,Phys,replay_failed_store>(l, r, nf, dim, x, face_speed, sl, sr,
+    return detail::checked_flux<3,Phys,replay_failed_store>(l, r, nf, dim, face_speed, sl, sr,
         prefer_hll ? method::hll : method::hllc, flux, energy) != method::exact;
 }
 

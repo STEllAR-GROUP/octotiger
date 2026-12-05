@@ -12,11 +12,11 @@
 #include <vector>
 
 namespace {
-constexpr int fields=15, N=8, BW=3, h=N+2*BW, fn=N+1;
+constexpr int fields=12, N=8, BW=3, h=N+2*BW, fn=N+1;
 constexpr double pi=3.14159265358979323846;
 
 struct gas {
-    static constexpr int rho_i=0,egas_i=1,tau_i=2,pot_i=3,sx_i=4,lx_i=7,spc_i=10;
+    static constexpr int rho_i=0,egas_i=1,tau_i=2,pot_i=3,sx_i=4,spc_i=sx_i+3;
     static constexpr double fgamma_=1.4,de_switch_1=.001,A_=0.,B_=1.,IPR_IC_=0.,
         IPR_RC_=0.,IPR_NR_tol=1.e-14,IPR_eint_floor=0.;
     static constexpr int IPR_NR_maxiter=50;
@@ -45,7 +45,7 @@ void coefficients(modes& um,modes& fm) {
             values u{},flux{};
             u[0]=rho;u[1]=p/(gas::fgamma_-1.);u[2]=1.;
             for (int d=0;d<3;++d) {u[4+d]=rho*vel[d];u[1]+=.5*u[4+d]*vel[d];}
-            for (int species=0;species<5;++species) u[10+species]=rho*(species+1)/15.;
+            for (int species=0;species<5;++species) u[gas::spc_i+species]=rho*(species+1)/15.;
             for (int f=0;f<fields;++f) flux[f]=sum*u[f];
             flux[1]+=sum*p;
             for (int d=0;d<3;++d) flux[4+d]+=p;

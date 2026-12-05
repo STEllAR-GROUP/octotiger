@@ -27,9 +27,7 @@ int radiation_physics<NDIM>::field_count() {
 template<int NDIM>
 template<int INX>
 void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim,
-		safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x, std::array<safe_real, NDIM> &vg) {
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
+		safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &vg) {
 	const double c = clight;
 	double fmag = 0.0;
 	const auto &er = U[er_i];
@@ -84,11 +82,8 @@ void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std
 		}
 		F[fx_i + d] = er * T[d] - vg[dim] * fr[d];
 	}
-	for (int n = 0; n < geo.NANGMOM; n++) {
-#pragma ivdep
-		for (int m = 0; m < NDIM; m++) {
-			F[wx_i + n] = 0.0;
-		}
+	for (int f = wx_i; f < nf_; f++) {
+		F[f] = 0.0;
 	}
 
 }
@@ -151,7 +146,6 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 					for (int l = 0; l < geo.H_NX_ZM4; l++) {
 						const int i = geo.to_index(j + 2, k + 2, l + 2);
 						const auto er = Q[er_i][d][i];
-						static constexpr auto lc = geo.levi_civita();
 						auto &nx = Q[fx_i][d][i];
 						auto &ny = Q[fy_i][d][i];
 						auto &nz = Q[fz_i][d][i];

@@ -129,12 +129,10 @@ void block_flux(const State& u,const Position& x,double omega,Flux& flux,Step& s
                 }
             });
             int local[4],count=0;
-            std::array<std::array<double,4>,3> point;
             std::array<double,4> frame,speed;
 #ifndef NDEBUG
             std::fill_n(local,4,-1);
             constexpr double poison=std::numeric_limits<double>::signaling_NaN();
-            for (auto& coordinate:point) coordinate.fill(poison);
             frame.fill(poison);
             speed.fill(poison);
 #endif
@@ -146,22 +144,21 @@ void block_flux(const State& u,const Position& x,double omega,Flux& flux,Step& s
                     unsigned failed=(1u<<count)-1;
 #if __has_include(<experimental/simd>)
                     if (count==4) failed=ideal ?
-                        simd::hllc_chunk<true,Phys>(ul,ur,nf,d,point,frame,ff,speed) :
-                        simd::hllc_chunk<false,Phys>(ul,ur,nf,d,point,frame,ff,speed);
+                        simd::hllc_chunk<true,Phys>(ul,ur,nf,d,frame,ff,speed) :
+                        simd::hllc_chunk<false,Phys>(ul,ur,nf,d,frame,ff,speed);
 #endif
                     for (int lane=0;lane<count;++lane) {
                         const int face_id=local[lane],j=face_id/square-1,k=face_id%square-1;
                         const int idx=first+i*sn+j*sy+k*sz;
                         const int out=i*fs[d]+j*fs[y]+k*fs[z];
-                        std::array<double,3> at{point[0][lane],point[1][lane],point[2][lane]};
                         lane_view<double> left{ul+lane},right{ur+lane},result{ff+lane};
                         const auto donor_flux=[&]() {
                             for (int f=0;f<nf;++f) {left[f]=u[f][idx-sn];right[f]=u[f][idx];}
-                            if (!point_flux<Phys>(left,right,nf,d,at,frame[lane],result,speed[lane]))
+                            if (!point_flux<Phys>(left,right,nf,d,frame[lane],result,speed[lane]))
                                 throw std::domain_error("PPM4 failed to find a physical donor flux");
                         };
                         if ((failed & (1u<<lane)) &&
-                                !point_flux<Phys>(left,right,nf,d,at,frame[lane],result,speed[lane]))
+                                !point_flux<Phys>(left,right,nf,d,frame[lane],result,speed[lane]))
                             donor_flux();
                         if (!centers) {
                             for (int f=0;f<nf;++f) provisional[face_id*nf+f]=result[f];
@@ -169,7 +166,10 @@ void block_flux(const State& u,const Position& x,double omega,Flux& flux,Step& s
                         }
                         const auto track_speed=[&]() {
                             if (speed[lane]<=step.a) return;
-                            step.a=speed[lane];step.dim=d;step.x=at[0];step.y=at[1];step.z=at[2];
+                            step.a=speed[lane];step.dim=d;
+                            step.x=x[0][idx]-(d==0 ? .5*dx : 0.);
+                            step.y=x[1][idx]-(d==1 ? .5*dx : 0.);
+                            step.z=x[2][idx]-(d==2 ? .5*dx : 0.);
                             step.ul.clear();step.ul.reserve(nf);
                             step.ur.clear();step.ur.reserve(nf);
                             for (int f=0;f<nf;++f) {step.ul.push_back(left[f]);step.ur.push_back(right[f]);}
@@ -198,8 +198,7 @@ void block_flux(const State& u,const Position& x,double omega,Flux& flux,Step& s
                     if (centers && (j<0 || j>=N || k<0 || k>=N)) return;
                     const int p=(j+1)*square+k+1;
                     const int idx=first+i*sn+j*sy+k*sz;
-                    for (int a=0;a<3;++a) point[a][count]=x[a][idx]-(a==d ? 0.5*dx : 0.);
-                    frame[count]=d==0 ? -omega*point[1][count] : d==1 ? omega*point[0][count] : 0.;
+                    frame[count]=d==0 ? -omega*x[1][idx] : d==1 ? omega*x[0][idx] : 0.;
                     const auto pack=[&](const double* w,int donor,double* dst) {
                         if (centers) {
                             for (int f=0;f<nq;++f) primitive[f]=w[f]-diff(w+f,nq)/24.;

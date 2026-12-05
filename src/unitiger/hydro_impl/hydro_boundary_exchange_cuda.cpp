@@ -13,9 +13,9 @@
 
 __global__ void
 __launch_bounds__((HS_NX - 2) * (HS_NX - 2), 1)
-complete_hydro_amr_cuda_kernel(const double *dx_global, const int *energy_only_global,
+complete_hydro_amr_cuda_kernel(const int *energy_only_global,
     double* unified_ushad_global, int* coarse_global,
-    double* xmin_global, double* unified_uf_global,
+    double* unified_uf_global,
     const int nfields) {
     constexpr int max_nf = OCTOTIGER_MAX_NUMBER_FIELDS;
     const int field_offset = HS_N3 * 8;
@@ -27,17 +27,15 @@ complete_hydro_amr_cuda_kernel(const double *dx_global, const int *energy_only_g
     const int * coarse = coarse_global + slice_id * HS_N3;
     const double * unified_ushad = unified_ushad_global + slice_id * nfields * HS_N3;
     double * unified_uf = unified_uf_global + slice_id * nfields * HS_N3 * 8;
-    const double * xmin = xmin_global + slice_id * NDIM;
     const bool energy_only = energy_only_global[slice_id];
-    const double dx  = dx_global[slice_id];
 
     if (coarse[iii0]) {
-        complete_hydro_amr_boundary_inner_loop<double>(dx, energy_only, unified_ushad, coarse, xmin, 
-             blockIdx.z + 1, threadIdx.y + 1, threadIdx.z + 1, nfields, true, 0, iii0, uf_local);
+        complete_hydro_amr_boundary_inner_loop<double>(energy_only, unified_ushad,
+            nfields, true, iii0, uf_local);
         // TODO Remove uf once we can keep U on the device until the reconstruct kernel is called
         // Until then this kernel makes things slower since we have to copy either U or Uf back to the host just
         // to do some operations and copy it back to the device for reconstruct
-        for (int f = 0; f < nfields; f++) {
+        for (int f = energy_only ? egas_i : 0; f < (energy_only ? egas_i + 1 : nfields); f++) {
             for (int ir = 0; ir < 2; ir++) {
                 for (int jr = 0; jr < 2; jr++) {
                     #pragma unroll

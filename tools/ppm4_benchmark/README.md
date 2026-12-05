@@ -1,6 +1,6 @@
 # PPM4 block benchmark
 
-This benchmark calls the production CPU and CUDA block kernels on the same deterministic inputs. Each pass processes one batch of smooth rotating blocks and one batch with a rotating inclined discontinuity. Every block has 8³ active cells, three ghost layers and 15 conserved fields, including five species. The ideal-gas EOS coefficients match across backends and are runtime variables in a separate host translation unit.
+This benchmark calls the production CPU and CUDA block kernels on the same deterministic inputs. Each pass processes one batch of smooth rotating blocks and one batch with a rotating inclined discontinuity. Every block has 8³ active cells, three ghost layers and 12 conserved fields, including five species. The ideal-gas EOS coefficients match across backends and are runtime variables in a separate host translation unit.
 
 ## Build and verify
 
@@ -36,7 +36,7 @@ build-ppm4-cuda-bench/ppm4_benchmark --backend cuda --batch 8 --samples 12 --war
 
 Variant 0 runs the original kernel on each backend. Variants 1, 2 and 3 call the corresponding candidate entry points. Runs warm each variant and rotate the first candidate every sample. Counts divisible by four give equal coverage of all four positions. A sample updates `2 × batch × repeats × 512` cells. The CPU steady-clock interval includes the kernel's internal scratch allocation and CFL-record lifetime. CUDA event intervals use one stream and a preallocated scratch pool shared by all variants. The `resident` interval keeps the packed inputs and outputs on device. The `pinned_copies` interval adds one H2D input and one D2H packed flux and CFL transfer per batch, matching production. Verification also inspects the separate device validity flags outside the timing intervals. Host packing, setup and input generation occur before timing.
 
-For this block shape the CPU numerical scratch allocations are 480,128 bytes for variant 0, 557,056 for variant 1, 239,616 for variant 2 and 273,120 for variant 3. These figures exclude input fields, output fields and the returned CFL record.
+For this block shape the CPU numerical scratch allocations are 389,936 bytes for variant 0, 452,440 for variant 1, 194,520 for variant 2 and 234,072 for variant 3. These figures exclude input fields, output fields and the returned CFL record.
 
 The CSV output contains per-variant validation records, raw sample times, the 25th and 75th percentiles, median time and median throughput. The CUDA run also prints scratch bytes per block. For hardware counters, select one candidate with `--variant N`. After a passing verification, `--time-only` skips the reference evaluation. Whole-process counters still include setup and warm-up work. Record the compiler versions, build flags, CPU affinity, GPU model and clocks alongside results.
 
@@ -60,7 +60,7 @@ python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --hydro-only --ba
 
 In this mode each timed step includes reconstruction, fluxes, state updates, hydro halo exchanges and stage synchronization. Each run checks zero FMM work and zero gravitational potential. The analytic density wave is the exact force-free solution, so the final field deviations measure numerical error. The amortized stage time is the measured step time divided by the number of Runge–Kutta stages.
 
-The default workload evolves a 32³ self-gravitating domain on 64 uniform leaves. The initial density is a diagonal sinusoid of amplitude 0.2 on a background of one, with pressure one and initial velocity (0.35, 0.35, 0.35). Both methods use the same analytic cell-average hydro boundary values of the force-free translating wave. The 15 evolved fields include five species, with all mass initially in the first. Each trial advances eight steps of 0.001 using eight HPX workers. Three independently started trials alternate the launch order. The CUDA configuration uses one GPU, one executor, a maximum of eight hydro blocks per launch and GPU root handling for both methods.
+The default workload evolves a 32³ self-gravitating domain on 64 uniform leaves. The initial density is a diagonal sinusoid of amplitude 0.2 on a background of one, with pressure one and initial velocity (0.35, 0.35, 0.35). Both methods use the same analytic cell-average hydro boundary values of the force-free translating wave. The 12 evolved fields include five species, with all mass initially in the first. Each trial advances eight steps of 0.001 using eight HPX workers. Three independently started trials alternate the launch order. The CUDA configuration uses one GPU, one executor, a maximum of eight hydro blocks per launch and GPU root handling for both methods.
 
 To compare the ten-stage SSPRK(10,4) with classical RK4 and legacy SSPRK3, add
 `--methods legacy hanawa_mullen ssprk104` to a hydro-only run. The benchmark

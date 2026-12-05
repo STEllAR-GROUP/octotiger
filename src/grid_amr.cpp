@@ -62,144 +62,38 @@ void grid::set_hydro_amr_boundary(const std::vector<real> &data, const geo::dire
 void grid::complete_hydro_amr_boundary(bool energy_only) {
 	PROFILE();
 
-	using oct_array = std::array<std::array<std::array<double, 2>, 2>, 2>;
-	static thread_local std::vector<std::vector<oct_array>> Uf(opts().n_fields, std::vector<oct_array>(HS_N3));
-
-	std::array<double, NDIM> xmin;
-	for (int dim = 0; dim < NDIM; dim++) {
-		xmin[dim] = X[dim][0];
-	}
-
 	const auto limiter = [](double a, double b) {
 		return minmod_theta(a, b, 64./37.);
 	};
-
-	for (int f = 0; f < opts().n_fields; f++) {
-		if (!energy_only || f == egas_i) {
-
-			for (int i0 = 1; i0 < HS_NX - 1; i0++) {
-				for (int j0 = 1; j0 < HS_NX - 1; j0++) {
-					for (int k0 = 1; k0 < HS_NX - 1; k0++) {
-						const int iii0 = hSindex(i0, j0, k0);
-						if (is_coarse[iii0]) {
-							for (int ir = 0; ir < 2; ir++) {
-								for (int jr = 0; jr < 2; jr++) {
-									for (int kr = 0; kr < 2; kr++) {
-										const auto is = ir % 2 ? +1 : -1;
-										const auto js = jr % 2 ? +1 : -1;
-										const auto ks = kr % 2 ? +1 : -1;
-										const auto &u0 = Ushad[f][iii0];
-										const auto &uc = Ushad[f];
-										const auto s_x = limiter(uc[iii0 + is * HS_DNX] - u0, u0 - uc[iii0 - is * HS_DNX]);
-										const auto s_y = limiter(uc[iii0 + js * HS_DNY] - u0, u0 - uc[iii0 - js * HS_DNY]);
-										const auto s_z = limiter(uc[iii0 + ks * HS_DNZ] - u0, u0 - uc[iii0 - ks * HS_DNZ]);
-										const auto s_xy = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY] - u0, u0 - uc[iii0 - is * HS_DNX - js * HS_DNY]);
-										const auto s_xz = limiter(uc[iii0 + is * HS_DNX + ks * HS_DNZ] - u0, u0 - uc[iii0 - is * HS_DNX - ks * HS_DNZ]);
-										const auto s_yz = limiter(uc[iii0 + js * HS_DNY + ks * HS_DNZ] - u0, u0 - uc[iii0 - js * HS_DNY - ks * HS_DNZ]);
-										const auto s_xyz = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY + ks * HS_DNZ] - u0,
-												u0 - uc[iii0 - is * HS_DNX - js * HS_DNY - ks * HS_DNZ]);
-										auto &uf = Uf[f][iii0][ir][jr][kr];
-										uf = u0;
-										uf += (9.0 / 64.0) * (s_x + s_y + s_z);
-										uf += (3.0 / 64.0) * (s_xy + s_yz + s_xz);
-										uf += (1.0 / 64.0) * s_xyz;
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if (!energy_only) {
-		for (int i0 = 1; i0 < HS_NX - 1; i0++) {
-			for (int j0 = 1; j0 < HS_NX - 1; j0++) {
-				for (int k0 = 1; k0 < HS_NX - 1; k0++) {
+	const int first_field = energy_only ? egas_i : 0;
+	const int end_field = energy_only ? egas_i + 1 : opts().n_fields;
+	for (int f = first_field; f < end_field; ++f) {
+		const auto& uc = Ushad[f];
+		for (int i = 0; i < H_NX; ++i) {
+			const int i0 = (i + H_BW) / 2;
+			const int is = (i + H_BW) % 2 ? 1 : -1;
+			for (int j = 0; j < H_NX; ++j) {
+				const int j0 = (j + H_BW) / 2;
+				const int js = (j + H_BW) % 2 ? 1 : -1;
+				for (int k = 0; k < H_NX; ++k) {
+					const int k0 = (k + H_BW) / 2;
 					const int iii0 = hSindex(i0, j0, k0);
-					if (is_coarse[iii0]) {
-						for (int ir = 0; ir < 2; ir++) {
-							for (int jr = 0; jr < 2; jr++) {
-								for (int kr = 0; kr < 2; kr++) {
-									const auto i1 = 2 * i0 - H_BW + ir;
-									const auto j1 = 2 * j0 - H_BW + jr;
-									const auto k1 = 2 * k0 - H_BW + kr;
-									const auto x = (i1) * dx + xmin[XDIM];
-									const auto y = (j1) * dx + xmin[YDIM];
-									const auto z = (k1) * dx + xmin[ZDIM];
-									Uf[lx_i][iii0][ir][jr][kr] -= y * Uf[sz_i][iii0][ir][jr][kr] - z * Uf[sy_i][iii0][ir][jr][kr];
-									Uf[ly_i][iii0][ir][jr][kr] += x * Uf[sz_i][iii0][ir][jr][kr] - z * Uf[sx_i][iii0][ir][jr][kr];
-									Uf[lz_i][iii0][ir][jr][kr] -= x * Uf[sy_i][iii0][ir][jr][kr] - y * Uf[sx_i][iii0][ir][jr][kr];
-								}
-							}
-						}
-						double zx = 0, zy = 0, zz = 0, rho = 0;
-						for (int ir = 0; ir < 2; ir++) {
-							for (int jr = 0; jr < 2; jr++) {
-								for (int kr = 0; kr < 2; kr++) {
-									zx += Uf[lx_i][iii0][ir][jr][kr] / 8.0;
-									zy += Uf[ly_i][iii0][ir][jr][kr] / 8.0;
-									zz += Uf[lz_i][iii0][ir][jr][kr] / 8.0;
-									//			rho += Uf[rho_i][iii0][ir][jr][kr] / 8.0;
-								}
-							}
-						}
-						for (int ir = 0; ir < 2; ir++) {
-							for (int jr = 0; jr < 2; jr++) {
-								for (int kr = 0; kr < 2; kr++) {
-									//					const auto factor = Uf[rho_i][iii0][ir][jr][kr] / rho;
-									const auto factor = 1.0;
-									Uf[lx_i][iii0][ir][jr][kr] = zx * factor;
-									Uf[ly_i][iii0][ir][jr][kr] = zy * factor;
-									Uf[lz_i][iii0][ir][jr][kr] = zz * factor;
-								}
-							}
-						}
-						for (int ir = 0; ir < 2; ir++) {
-							for (int jr = 0; jr < 2; jr++) {
-								for (int kr = 0; kr < 2; kr++) {
-									const auto i1 = 2 * i0 - H_BW + ir;
-									const auto j1 = 2 * j0 - H_BW + jr;
-									const auto k1 = 2 * k0 - H_BW + kr;
-									const auto x = (i1) * dx + xmin[XDIM];
-									const auto y = (j1) * dx + xmin[YDIM];
-									const auto z = (k1) * dx + xmin[ZDIM];
-									Uf[lx_i][iii0][ir][jr][kr] += y * Uf[sz_i][iii0][ir][jr][kr] - z * Uf[sy_i][iii0][ir][jr][kr];
-									Uf[ly_i][iii0][ir][jr][kr] -= x * Uf[sz_i][iii0][ir][jr][kr] - z * Uf[sx_i][iii0][ir][jr][kr];
-									Uf[lz_i][iii0][ir][jr][kr] += x * Uf[sy_i][iii0][ir][jr][kr] - y * Uf[sx_i][iii0][ir][jr][kr];
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	for (int f = 0; f < opts().n_fields; f++) {
-		if (!energy_only || f == egas_i) {
-			for (int i = 0; i < H_NX; i++) {
-				for (int j = 0; j < H_NX; j++) {
-					for (int k = 0; k < H_NX; k++) {
-						const int i0 = (i + H_BW) / 2;
-						const int j0 = (j + H_BW) / 2;
-						const int k0 = (k + H_BW) / 2;
-						const int iii0 = hSindex(i0, j0, k0);
-						const int iiir = hindex(i, j, k);
-						if (is_coarse[iii0]) {
-							int ir, jr, kr;
-							if HOST_CONSTEXPR (H_BW % 2 == 0) {
-								ir = i % 2;
-								jr = j % 2;
-								kr = k % 2;
-							} else {
-								ir = 1 - (i % 2);
-								jr = 1 - (j % 2);
-								kr = 1 - (k % 2);
-							}
-							U[f][iiir] = Uf[f][iii0][ir][jr][kr];
-						}
-					}
+					if (!is_coarse[iii0]) continue;
+					const int ks = (k + H_BW) % 2 ? 1 : -1;
+					const auto u0 = uc[iii0];
+					const auto s_x = limiter(uc[iii0 + is * HS_DNX] - u0, u0 - uc[iii0 - is * HS_DNX]);
+					const auto s_y = limiter(uc[iii0 + js * HS_DNY] - u0, u0 - uc[iii0 - js * HS_DNY]);
+					const auto s_z = limiter(uc[iii0 + ks * HS_DNZ] - u0, u0 - uc[iii0 - ks * HS_DNZ]);
+					const auto s_xy = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY] - u0, u0 - uc[iii0 - is * HS_DNX - js * HS_DNY]);
+					const auto s_xz = limiter(uc[iii0 + is * HS_DNX + ks * HS_DNZ] - u0, u0 - uc[iii0 - is * HS_DNX - ks * HS_DNZ]);
+					const auto s_yz = limiter(uc[iii0 + js * HS_DNY + ks * HS_DNZ] - u0, u0 - uc[iii0 - js * HS_DNY - ks * HS_DNZ]);
+					const auto s_xyz = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY + ks * HS_DNZ] - u0,
+							u0 - uc[iii0 - is * HS_DNX - js * HS_DNY - ks * HS_DNZ]);
+					double uf = u0;
+					uf += (9.0 / 64.0) * (s_x + s_y + s_z);
+					uf += (3.0 / 64.0) * (s_xy + s_yz + s_xz);
+					uf += (1.0 / 64.0) * s_xyz;
+					U[f][hindex(i, j, k)] = uf;
 				}
 			}
 		}

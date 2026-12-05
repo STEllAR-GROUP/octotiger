@@ -50,8 +50,8 @@ void grid::add_hanawa_sources_cuda(const hanawa_mass_halo& halo) {
     for (int d=0; d<3; ++d)
         octotiger::hanawa::mass_faces<n>::pack(d,F[d][rho_i].data(),halo,rho+d*mass_size);
     p[metadata]=dx;
-    std::copy_n(xmin.begin(),3,p+metadata+1);
-    p[metadata+4]=omega;
+    std::copy_n(xmin.begin(),2,p+metadata+1);
+    p[metadata+3]=omega;
     slice.wrap_async([&] {
         int* status=error.data();
         *status=cudaSuccess;
@@ -67,7 +67,7 @@ void grid::add_hanawa_sources_cuda(const hanawa_mass_halo& halo) {
     }).get();
     if (error[0]!=cudaSuccess)
         throw std::runtime_error(std::string("CUDA gravity source kernel: ")+cudaGetErrorString(cudaError_t(error[0])));
-    const int field[]={sx_i,sy_i,sz_i,lx_i,ly_i,lz_i,egas_i};
-    for (int f=0; f<7; ++f)
+    const int field[]={sx_i,sy_i,sz_i,egas_i};
+    for (int f=0; f<4; ++f)
         for (int c=0; c<cells; ++c) dUdt[field[f]][c]+=result[f*cells+c];
 }

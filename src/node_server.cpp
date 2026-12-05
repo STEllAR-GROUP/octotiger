@@ -219,7 +219,6 @@ void node_server::collect_hydro_boundaries(bool energy_only, real time_offset) {
   std::shared_ptr<node_server> direct_parent;
   std::vector<hpx::shared_future<void>> neighbors_finished_reading;
 	for (auto const &dir : geo::direction::full_set()) {
-    const integer width = H_BW;
     if (neighbors[dir].is_local() && use_local_optimization && !neighbors[dir].empty()) {
       auto direct_access = hpx::get_ptr<node_server>(neighbors[dir].get_gid()).get();
       direct_access->ready_for_hydro_exchange->wait(hcycle);
@@ -227,10 +226,12 @@ void node_server::collect_hydro_boundaries(bool energy_only, real time_offset) {
 
       std::array<integer, NDIM> lb_orig, ub_orig;
       std::array<integer, NDIM> lb_target, ub_target;
-      const auto& bw = energy_only ? grid_ptr->energy_bw : grid_ptr->field_bw;
-      for (integer field = 0; field != opts().n_fields; ++field) {
-        get_boundary_size(lb_orig, ub_orig, dir.flip(), INNER, INX, H_BW, bw[field]);
-        get_boundary_size(lb_target, ub_target, dir, OUTER, INX, H_BW, bw[field]);
+      const int width = energy_only ? 1 : H_BW;
+      const int first_field = energy_only ? egas_i : 0;
+      const int end_field = energy_only ? egas_i + 1 : opts().n_fields;
+      get_boundary_size(lb_orig, ub_orig, dir.flip(), INNER, INX, H_BW, width);
+      get_boundary_size(lb_target, ub_target, dir, OUTER, INX, H_BW, width);
+      for (integer field = first_field; field != end_field; ++field) {
         for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
           const int i_orig = i + lb_orig[XDIM];
           const int i_target = i + lb_target[XDIM];
@@ -370,10 +371,6 @@ void node_server::collect_hydro_boundaries(bool energy_only, real time_offset) {
 	if (kernel_type == AMR_LEGACY) {
 		grid_ptr->complete_hydro_amr_boundary(energy_only);
 	} else {
-		std::array<double, NDIM> xmin;
-		for (int dim = 0; dim < NDIM; dim++) {
-			xmin[dim] = grid_ptr->X[dim][0];
-		}
 // CUDA implementation supports optional execution on GPU, hence we need to check if a stram is available
 #ifdef OCTOTIGER_HAVE_CUDA
 		bool avail = false;
@@ -383,20 +380,20 @@ void node_server::collect_hydro_boundaries(bool energy_only, real time_offset) {
 			/* 		pool_strategy>(opts().max_gpu_executor_queue_length); */
 		if (!avail) { // no stream is available or flag is turned off, proceed with CPU implementations
 	#if defined __x86_64__ && defined OCTOTIGER_HAVE_VC
-			complete_hydro_amr_boundary_vc(dx, energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, xmin, grid_ptr->U);
+			complete_hydro_amr_boundary_vc(energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, grid_ptr->U);
 	#else
-			complete_hydro_amr_boundary_cpu(dx, energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, xmin, grid_ptr->U);
+			complete_hydro_amr_boundary_cpu(energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, grid_ptr->U);
 	#endif
 		} else { // Run on GPU
-			launch_complete_hydro_amr_boundary_cuda(dx, energy_only, grid_ptr->Ushad,
-			grid_ptr->is_coarse, xmin, grid_ptr->U);
+			launch_complete_hydro_amr_boundary_cuda(energy_only, grid_ptr->Ushad,
+			grid_ptr->is_coarse, grid_ptr->U);
 		}
 // None GPU build -> run on CPU
 #else
 	#if defined __x86_64__ && defined OCTOTIGER_HAVE_VC
-		complete_hydro_amr_boundary_vc(dx, energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, xmin, grid_ptr->U);
+		complete_hydro_amr_boundary_vc(energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, grid_ptr->U);
 	#else
-		complete_hydro_amr_boundary_cpu(dx, energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, xmin, grid_ptr->U);
+		complete_hydro_amr_boundary_cpu(energy_only, grid_ptr->Ushad, grid_ptr->is_coarse, grid_ptr->U);
 	#endif
 #endif
 	}

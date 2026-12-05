@@ -81,7 +81,7 @@ set_tests_properties(${wd_equilibrium_test} PROPERTIES
 
 add_test(NAME ${wd_equilibrium_test}.diff
   COMMAND ${Silo_BROWSER} --proper-exit-code -e diff -q -x 1.0 -R 1.0e-12
-    -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+    -E "${OCTOTIGER_SILODIFF_EXCLUDE}"
     "${wd_equilibrium_reference}"
     "${wd_equilibrium_run_directory}/final.silo.data/0.silo")
 set_tests_properties(${wd_equilibrium_test}.diff PROPERTIES

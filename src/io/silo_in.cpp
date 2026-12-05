@@ -84,6 +84,18 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 		auto *db = existing_db ? existing_db : opened_db.get();
 		if (db != nullptr) {
 
+			for (const char *option : {"angmom", "correct_am_hydro"}) {
+				if (!DBInqVarExists(db, option)) {
+					continue;
+				}
+				unsigned long long value = 0;
+				const int type = DBGetVarType(db, option);
+				if ((type != DB_CHAR && type != DB_SHORT && type != DB_INT &&
+					type != DB_LONG && type != DB_LONG_LONG) || DBGetVarLength(db, option) != 1 ||
+					DBReadVar(db, option, &value) != 0 || value != 0) {
+					throw std::runtime_error(std::string("Restart requires ") + option + "=off in " + fname);
+				}
+			}
 			read_silo_var<integer> ri;
 			read_silo_var<real> rr;
 			integer version = ri(db, "version");
@@ -218,8 +230,9 @@ void node_server::reconstruct_tree() {
 	} else {
 		silo_load_t load;
 		static const auto hydro_names = grid::get_hydro_field_names();
-		load.vars.resize(hydro_names.size());
-		load.outflows.resize(hydro_names.size());
+		static const auto radiation_names = opts().radiation ? rad_grid::get_field_names() : std::vector<std::string>{};
+		load.vars.reserve(hydro_names.size() + radiation_names.size());
+		load.outflows.reserve(hydro_names.size());
 		hpx::threads::run_as_os_thread([&]() {
 			static std::mutex mtx;
 			std::lock_guard<std::mutex> lock(mtx);
@@ -230,23 +243,34 @@ void node_server::reconstruct_tree() {
 				abort();
 			}
 			const std::string suffix = oct_to_str(my_location.to_id());
-			for (int f = 0; f != hydro_names.size(); f++) {
-				const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
-				auto var = DBGetQuadvar(db, this_name.c_str());
-				load.nx = var->dims[0];
-				const int nvar = load.nx * load.nx * load.nx;
-				load.outflows[f].first = load.vars[f].first = hydro_names[f];
-				load.vars[f].second.resize(nvar);
-				read_silo_var<real> rd;
-				load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
-				std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
+			const auto read_field = [&](const std::string &name) {
+				const auto path = suffix + "/" + name;
+				auto *var = DBGetQuadvar(db, path.c_str());
+				if (var == nullptr || var->datatype != DB_DOUBLE || var->nvals != 1 ||
+					var->ndims != NDIM || var->dims[0] != INX || var->dims[1] != INX || var->dims[2] != INX) {
+					fprintf(stderr, "Invalid restart field %s in %s\n", path.c_str(), this_file.c_str());
+					abort();
+				}
+				load.nx = INX;
+				const auto *data = static_cast<const real *>(var->vals[0]);
+				load.vars.emplace_back(name, std::vector<real>(data, data + var->nels));
 				DBFreeQuadvar(var);
+				return path;
+			};
+			for (const auto &name : hydro_names) {
+				const auto path = read_field(name);
+				load.outflows.emplace_back(name, read_silo_var<real>()(db, outflow_name(path).c_str()));
+			}
+			for (const auto &name : radiation_names) {
+				read_field(name);
 			}
 			DBClose(db);
 		}).get();
-		for (integer f = 0; f < hydro_names.size(); f++) {
-			grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-			grid_ptr->set_outflow(std::move(load.outflows[f]));
+		for (auto &var : load.vars) {
+			grid_ptr->set(var.first, var.second.data(), version_);
+		}
+		for (auto &outflow : load.outflows) {
+			grid_ptr->set_outflow(std::move(outflow));
 		}
 		grid_ptr->rho_from_species();
 	}
@@ -261,11 +285,12 @@ node_server::node_server(const node_location &loc, silo_load_t load) :
 	initialize(0.0, 0.0);
 	step_num = gcycle = hcycle = rcycle = 0;
 	int nc = 0;
-	static const auto hydro_names = grid::get_hydro_field_names();
 	is_refined = false;
-	for (integer f = 0; f < hydro_names.size(); f++) {
-		grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-		grid_ptr->set_outflow(std::move(load.outflows[f]));
+	for (auto &var : load.vars) {
+		grid_ptr->set(var.first, var.second.data(), version_);
+	}
+	for (auto &outflow : load.outflows) {
+		grid_ptr->set_outflow(std::move(outflow));
 	}
 	grid_ptr->rho_from_species();
 	current_time = silo_output_time();

@@ -22,8 +22,9 @@ counts, the ghost mask, refinement level, and the documented snapshot policy.
 It compares every normal hydro field between paired runs, compares owned cells
 with diagnostic interior cells, verifies the old offset sampling against the
 full diagnostic arrays, and confirms offsets leave diagnostic data unchanged.
-Restart results must agree with a restart from ordinary output and must advance
-in time.
+One restart input carries three extra hydro fields and per-block outflows from
+the old file layout. The test checks the exact post-restart inventory and compares
+every surviving field and outflow against the restart from ordinary output.
 
 This validates the files and restart behavior; it does not exercise VisIt's UI
 or certify halo freshness. The diagnostic mesh deliberately contains the halo

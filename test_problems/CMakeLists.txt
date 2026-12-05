@@ -6,6 +6,10 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 add_subdirectory(silo_ghosts)
+
+add_test(NAME test_problems.reject_hydro_am
+  COMMAND ${CMAKE_COMMAND} -DOCTOTIGER=$<TARGET_FILE:octotiger>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/reject_hydro_am.cmake)
 if(OCTOTIGER_WITH_CUDA)
   find_package(CUDAToolkit REQUIRED)
   add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
@@ -68,6 +72,8 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
 endif()
 
 # Reject field differences and mismatched meshes/object inventories.
+# The reference files include retired variables and their per-block outflows.
+set(OCTOTIGER_SILODIFF_EXCLUDE "lx,ly,lz,lx_outflow,ly_outflow,lz_outflow,idle_rate,locality,/_hdf5libinfo,/_silolibinfo")
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")
 
 # Allow reference data to be maintained in an independent checkout.

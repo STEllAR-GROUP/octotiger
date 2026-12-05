@@ -19,7 +19,9 @@ void plain_silo::add_mesh(std::string dir, DBquadmesh *mesh) {
 }
 
 
-void plain_silo::add_var_outflow(std::string dir, std::string var_name, double outflow) {
+void plain_silo::add_var_outflow(std::string, std::string var_name, double outflow) {
+	const int one = 1;
+	DBWrite(db, var_name.c_str(), &outflow, &one, 1, DB_DOUBLE);
 }
 
 

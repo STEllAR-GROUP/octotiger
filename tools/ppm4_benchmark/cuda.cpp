@@ -47,8 +47,8 @@ void cuda(const settings& s,const std::vector<block>& blocks) {
     eos.gamma=physics::fgamma_; eos.dual_switch=physics::de_switch_1;
     eos.A=physics::A_; eos.B=physics::B_; eos.gas=physics::IPR_IC_; eos.radiation=physics::IPR_RC_;
     eos.tolerance=physics::IPR_NR_tol; eos.energy_floor=physics::IPR_eint_floor; eos.iterations=physics::IPR_NR_maxiter;
-    std::copy_n(physics::mu_,nf-10,eos.mu);
-    initialize_eos(0,eos,nf-10);
+    std::copy_n(physics::mu_,nf-physics::spc_i,eos.mu);
+    initialize_eos(0,eos,nf-physics::spc_i);
 
     const std::size_t ni=std::size_t(s.batch)*shape.input(), no=std::size_t(s.batch)*shape.output();
     auto input=pinned<double>(2*ni), output_host=pinned<double>(2*no);

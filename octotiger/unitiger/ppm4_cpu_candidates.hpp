@@ -253,12 +253,10 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
                 }
             });
             int local[L],count=0;
-            std::array<std::array<double,L>,3> point;
             std::array<double,L> frame,speed;
 #ifndef NDEBUG
             std::fill_n(local,L,-1);
             constexpr double poison=std::numeric_limits<double>::signaling_NaN();
-            for(auto& row:point) row.fill(poison);
             frame.fill(poison);speed.fill(poison);
 #endif
             const auto diff=[&](const double* v,int s) {
@@ -270,22 +268,21 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
 #if __has_include(<experimental/simd>) || (defined(OCTOTIGER_HAVE_KOKKOS) && !defined(OCTOTIGER_HAVE_STD_EXPERIMENTAL_SIMD))
                     if constexpr (!std::is_void_v<face_pack>) {
                         if (count==L) failed=ideal
-                            ? simd::hllc_chunk<true,Phys,face_pack>(ul,ur,nf,d,point,frame,ff,speed)
-                            : simd::hllc_chunk<false,Phys,face_pack>(ul,ur,nf,d,point,frame,ff,speed);
+                            ? simd::hllc_chunk<true,Phys,face_pack>(ul,ur,nf,d,frame,ff,speed)
+                            : simd::hllc_chunk<false,Phys,face_pack>(ul,ur,nf,d,frame,ff,speed);
                     }
 #endif
                     for(int lane=0;lane<count;++lane) {
                         const int face_id=local[lane],j=face_id/square-1,k=face_id%square-1;
                         const int idx=first+i*sn+j*sy+k*sz;
-                        std::array<double,3> at{point[0][lane],point[1][lane],point[2][lane]};
                         field_lane<L> left{ul+lane},right{ur+lane},result{ff+lane};
                         const auto donor_flux=[&] {
                             for(int f=0;f<nf;++f) {left[f]=u[f][idx-sn];right[f]=u[f][idx];}
-                            if (!point_flux<Phys>(left,right,nf,d,at,frame[lane],result,speed[lane]))
+                            if (!point_flux<Phys>(left,right,nf,d,frame[lane],result,speed[lane]))
                                 throw std::domain_error("PPM4 failed to find a physical donor flux");
                         };
                         if ((failed&(1u<<lane)) &&
-                                !point_flux<Phys>(left,right,nf,d,at,frame[lane],result,speed[lane]))
+                                !point_flux<Phys>(left,right,nf,d,frame[lane],result,speed[lane]))
                             donor_flux();
                         if (!centers) {
                             for(int f=0;f<nf;++f) provisional[face_id*nf+f]=result[f];
@@ -293,7 +290,10 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
                         }
                         const auto track_speed=[&] {
                             if (speed[lane]<=step.a) return;
-                            step.a=speed[lane];step.dim=d;step.x=at[0];step.y=at[1];step.z=at[2];
+                            step.a=speed[lane];step.dim=d;
+                            step.x=x[0][idx]-(d==0 ? .5*dx : 0.);
+                            step.y=x[1][idx]-(d==1 ? .5*dx : 0.);
+                            step.z=x[2][idx]-(d==2 ? .5*dx : 0.);
                             step.ul.clear();step.ul.reserve(nf);
                             step.ur.clear();step.ur.reserve(nf);
                             for(int f=0;f<nf;++f) {step.ul.push_back(left[f]);step.ur.push_back(right[f]);}
@@ -318,8 +318,7 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
                 };
                 const auto visit=[&](int j,int k) {
                     const int p=(j+1)*square+k+1,idx=first+i*sn+j*sy+k*sz;
-                    for(int a=0;a<3;++a) point[a][count]=x[a][idx]-(a==d ? .5*dx : 0.);
-                    frame[count]=d==0 ? -omega*point[1][count] : d==1 ? omega*point[0][count] : 0.;
+                    frame[count]=d==0 ? -omega*x[1][idx] : d==1 ? omega*x[0][idx] : 0.;
                     const double* left=traces+p*nq,*right=left+pitch;
                     if (centers) {
                         for(int f=0;f<nq;++f) {
@@ -356,7 +355,8 @@ namespace octotiger::ppm4 {
 
 template<int K,int N,int BW,class Phys,class Vectors=candidate::standard_vectors,class State,class Position,class Flux,class Step>
 void block_flux_candidate(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
-    if (u.size()==15) candidate::run<K,N,BW,Phys,15,Vectors>(u,x,omega,flux,step);
+    constexpr int five_species_fields = Phys::spc_i + 5;
+    if (u.size()==five_species_fields) candidate::run<K,N,BW,Phys,five_species_fields,Vectors>(u,x,omega,flux,step);
     else candidate::run<K,N,BW,Phys,0,Vectors>(u,x,omega,flux,step);
 }
 #if defined(OCTOTIGER_HAVE_KOKKOS) && !defined(OCTOTIGER_HAVE_STD_EXPERIMENTAL_SIMD)

@@ -41,8 +41,7 @@ struct diagnostics_t {
 	std::array<safe_real, nspec> ekin;
 	std::array<safe_real, nspec> epot;
 	std::array<safe_real, nspec> eint;
-	std::array<safe_real, nspec> lz1;
-	std::array<safe_real, nspec> lz2;
+	std::array<safe_real, nspec> stellar_lz;
 	std::array<safe_real, nspec> rL;
 	std::array<safe_real, nspec> tidal;
 	std::array<safe_real, nspec> roche_vol;
@@ -55,9 +54,7 @@ struct diagnostics_t {
 	std::array<taylor<3>, nspec> mom;
 	hydro_state_t<> grid_sum;
 	hydro_state_t<> grid_out;
-	std::array<safe_real, NDIM> lsum;
 	safe_real nonvacj;
-	safe_real nonvacjlz;
 	std::vector<std::pair<real,std::vector<real>>> xline;
 	safe_real Trad0;
 	safe_real Tgas0;
@@ -80,8 +77,7 @@ struct diagnostics_t {
 			stellar_vol[s] = 0.0;
 			com[s] = 0.0;
 			com_dot[s] = 0.0;
-			lz1[s] = 0.0;
-			lz2[s] = 0.0;
+			stellar_lz[s] = 0.0;
 			ekin[s] = 0.0;
 			epot[s] = 0.0;
 			eint[s] = 0.0;
@@ -94,13 +90,11 @@ struct diagnostics_t {
 			z_moment[s] = 0.0;
 			rho_max[s] = 0.0;
 		}
-		lsum[0] = lsum[1] = lsum[2] = 0.0;
 		virial_norm = 0.0;
 		z_mom_orb = 0.0;
 		virial = 0.0;
 		a = 0.0;
 		nonvacj = 0.0;
-		nonvacjlz = 0.0;
 		l1_phi = -std::numeric_limits<safe_real>::max();
 		l2_phi = -std::numeric_limits<safe_real>::max();
 		l3_phi = -std::numeric_limits<safe_real>::max();
@@ -152,8 +146,7 @@ struct diagnostics_t {
 				ekin[s] += other.ekin[s];
 				epot[s] += other.epot[s];
 				eint[s] += other.eint[s];
-				lz1[s] += other.lz1[s];
-				lz2[s] += other.lz2[s];
+				stellar_lz[s] += other.stellar_lz[s];
 				js[s] += other.js[s];
 				rho_max[s] = std::max(rho_max[s], other.rho_max[s]);
 				mom[s] += other.mom[s];
@@ -174,11 +167,7 @@ struct diagnostics_t {
 		}
 		munbound1 += other.munbound1;
 		munbound2 += other.munbound2;
-		lsum[0] += other.lsum[0];
-		lsum[1] += other.lsum[1];
-		lsum[2] += other.lsum[2];
 		nonvacj += other.nonvacj;
-		nonvacjlz += other.nonvacjlz;
 		return *this;
 	}
 	friend diagnostics_t operator+(const diagnostics_t &lhs, const diagnostics_t &rhs) {
@@ -195,7 +184,6 @@ struct diagnostics_t {
 		arc & epot;
 		arc & eint;
 		arc & failed;
-		arc & lsum;
 		arc & l1_phi;
 		arc & l2_phi;
 		arc & l3_phi;
@@ -208,8 +196,8 @@ struct diagnostics_t {
 		arc & grid_com;
 		arc & com;
 		arc & com_dot;
-		arc & lz1;
-		arc & lz2;
+		arc & stellar_lz;
+		arc & nonvacj;
 		arc & js;
 		arc & jorb;
 		arc & rL;

@@ -69,10 +69,9 @@ __global__ void __launch_bounds__(128, 2) flux_cuda_kernel(const double* __restr
     for (int f = 0; f < nf; f++) {
         local_f[f] = 0.0;
     }
-    std::array<simd_t, NDIM> local_x; 
+
     std::array<simd_t, NDIM> local_vg; 
     for (int dim = 0; dim < NDIM; dim++) {
-        local_x[dim] = simd_t(0.0);
         local_vg[dim] = simd_t(0.0);
     }
 
@@ -103,11 +102,6 @@ __global__ void __launch_bounds__(128, 2) flux_cuda_kernel(const double* __restr
             for (int fi = 0; fi < 9; fi++) {            // 9
                 const int d = faces[dim][fi];
                 const int flipped_dim = flip_dim(d, dim);
-                for (int dim = 0; dim < 3; dim++) {
-                    local_x[dim] = simd_t(x_combined + dim * q_inx3 + index + x_slice_offset,
-                                       SIMD_NAMESPACE::element_aligned_tag{}) +
-                        simd_t(0.5 * xloc[d][dim] * dx[slice_id]);
-                }
                 local_vg[0] = -omega *
                     (simd_t(x_combined + q_inx3 + index + x_slice_offset,
                          SIMD_NAMESPACE::element_aligned_tag{}) +
@@ -133,10 +127,8 @@ __global__ void __launch_bounds__(128, 2) flux_cuda_kernel(const double* __restr
                     /* local_q_flipped[f] = SIMD_NAMESPACE::choose(mask, local_q_flipped[f], */
                     /*     simd_t(1.0)); */
                 }
-                cell_inner_flux_loop_simd<simd_t>(omega, nf, A_, B_, local_q, local_q_flipped,
-                    local_f, local_x, local_vg, this_ap, this_am, dim, d, dx[slice_id],
-                    fgamma, de_switch_1,
-                    face_offset);
+                cell_inner_flux_loop_simd<simd_t>(nf, A_, B_, local_q, local_q_flipped,
+                    local_f, local_vg, this_ap, this_am, dim, fgamma, de_switch_1);
                 this_ap = SIMD_NAMESPACE::choose(mask, this_ap, simd_t(0.0));
                 this_am = SIMD_NAMESPACE::choose(mask, this_am, simd_t(0.0));
                 for (int f = 1; f < nf; f++) {

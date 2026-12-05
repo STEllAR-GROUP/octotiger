@@ -30,10 +30,9 @@ void init_aggregation_pool(void) {
     amr_cuda_agg_executor_pool::init(number_aggregation_executors, max_slices, executor_mode);
 }
 
-__host__ void launch_complete_hydro_amr_boundary_cuda(double dx, bool
-    energy_only,
+__host__ void launch_complete_hydro_amr_boundary_cuda(bool energy_only,
     const std::vector<std::vector<real>>& Ushad, const std::vector<int>& is_coarse,
-    const std::array<double, NDIM>& xmin, std::vector<std::vector<real>>& U) {
+    std::vector<std::vector<real>>& U) {
     bool early_exit = true;
     for (int i = 0; i < HS_N3; i++) {
         if (early_exit && is_coarse[i]) {
@@ -78,14 +77,8 @@ __host__ void launch_complete_hydro_amr_boundary_cuda(double dx, bool
             max_slices * opts().n_fields * HS_N3, double{}, alloc_host_double);
         std::vector<int, decltype(alloc_host_int)> coarse(
             max_slices * HS_N3, int{}, alloc_host_int);
-        std::vector<double, decltype(alloc_host_double)> x_min(
-            max_slices * NDIM, double{}, alloc_host_double);
-
         std::vector<int, decltype(alloc_host_int)> energy_only_host(
             max_slices * 1, int{}, alloc_host_int);
-        std::vector<double, decltype(alloc_host_double)> dx_host(
-            max_slices * 1, double{}, alloc_host_double);    
-
         // Create device buffers
         recycler::cuda_aggregated_device_buffer<double, decltype(alloc_device_double)> device_uf(
             max_slices * opts().n_fields * HS_N3 * 8, alloc_device_double);
@@ -93,23 +86,8 @@ __host__ void launch_complete_hydro_amr_boundary_cuda(double dx, bool
             max_slices * opts().n_fields * HS_N3, alloc_device_double);
         recycler::cuda_aggregated_device_buffer<int, decltype(alloc_device_int)> device_coarse(
             max_slices * HS_N3, alloc_device_int);
-        recycler::cuda_aggregated_device_buffer<double, decltype(alloc_device_double)> device_xmin(
-            max_slices * NDIM, alloc_device_double);
-
         recycler::cuda_aggregated_device_buffer<int, decltype(alloc_device_int)> energy_only_device(
             max_slices * 1, alloc_device_int);
-        recycler::cuda_aggregated_device_buffer<double, decltype(alloc_device_double)> dx_device(
-            max_slices * 1, alloc_device_double);
-
-        for (int d = 0; d < NDIM; d++) {
-            x_min[d + slice_id * NDIM] = xmin[d];
-        }
-        exec_slice.post(cudaMemcpyAsync, device_xmin.device_side_buffer, x_min.data(),
-            number_slices * (NDIM) * sizeof(double), cudaMemcpyHostToDevice);
-        dx_host[slice_id] = dx;
-        exec_slice.post(cudaMemcpyAsync, dx_device.device_side_buffer, dx_host.data(),
-            number_slices * sizeof(double), cudaMemcpyHostToDevice);
-
         energy_only_host[slice_id] = energy_only;
         exec_slice.post(cudaMemcpyAsync, energy_only_device.device_side_buffer,
             energy_only_host.data(), number_slices * sizeof(int),
@@ -134,9 +112,9 @@ __host__ void launch_complete_hydro_amr_boundary_cuda(double dx, bool
 
         dim3 const grid_spec(number_slices, 1, HS_NX - 2);
         dim3 const threads_per_block(1, HS_NX - 2, HS_NX - 2);
-        void* args[] = {&(dx_device.device_side_buffer), &(energy_only_device.device_side_buffer),
+        void* args[] = {&(energy_only_device.device_side_buffer),
             &(device_ushad.device_side_buffer), &(device_coarse.device_side_buffer),
-            &(device_xmin.device_side_buffer), &(device_uf.device_side_buffer),
+            &(device_uf.device_side_buffer),
             &nfields};
 
 
@@ -241,9 +219,9 @@ __host__ void launch_complete_hydro_amr_boundary_cuda(double dx, bool
 
 #endif
 
-void complete_hydro_amr_boundary_cpu(const double dx, const bool energy_only,
+void complete_hydro_amr_boundary_cpu(const bool energy_only,
     const std::vector<std::vector<real>>& Ushad, const std::vector<int>& is_coarse,
-    const std::array<double, NDIM>& xmin, std::vector<std::vector<double>>& U) {
+    std::vector<std::vector<double>>& U) {
     // std::cout << "Calling hydro cpu version!" << std::endl;
 
     // std::vector<double, recycler::aggressive_recycle_aligned<double, 32>> unified_u(
@@ -273,9 +251,8 @@ void complete_hydro_amr_boundary_cpu(const double dx, const bool energy_only,
             for (int k0 = 1; k0 < HS_NX - 1; k0++) {
                 const int iii0 = i0 * HS_DNX + j0 * HS_DNY + k0 * HS_DNZ;
                 if (coarse[iii0]) {
-                    complete_hydro_amr_boundary_inner_loop<double>(dx, energy_only,
-                        unified_ushad.data(), coarse.data(), xmin.data(), i0, j0,
-                        k0, opts().n_fields, true, 0, iii0, uf_local);
+                    complete_hydro_amr_boundary_inner_loop<double>(energy_only,
+                        unified_ushad.data(), opts().n_fields, true, iii0, uf_local);
                     int i = 2 * i0 - H_BW;
                     int j = 2 * j0 - H_BW;
                     int k = 2 * k0 - H_BW;

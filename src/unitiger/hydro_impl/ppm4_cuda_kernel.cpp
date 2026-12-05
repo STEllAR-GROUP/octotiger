@@ -15,7 +15,7 @@ namespace octotiger::ppm4::gpu {
 namespace {
 __constant__ eos_config eos;
 struct physics {
-    static constexpr int rho_i=0, egas_i=1, tau_i=2, pot_i=3, sx_i=4, lx_i=7, spc_i=10;
+    static constexpr int rho_i=0, egas_i=1, tau_i=2, pot_i=3, sx_i=4, spc_i=species_begin;
     static constexpr auto& fgamma_=eos.gamma;
     static constexpr auto& de_switch_1=eos.dual_switch;
     static constexpr auto& A_=eos.A;
@@ -188,9 +188,9 @@ __global__ void provisional(layout b, int dim, const double* inputs, double* wor
     double xyz[3],v,speed;
     face_position(b,a,dim,input,xyz,v);
     fields<double> out{w.g+id,b.rim_faces()};
-    if (!point_flux<physics>(left,right,b.nf,dim,xyz,v,out,speed)) {
+    if (!point_flux<physics>(left,right,b.nf,dim,v,out,speed)) {
         const fields<const double> donor_l{input+cell-s,b.cells()}, donor_r{input+cell,b.cells()};
-        if (!point_flux<physics>(donor_l,donor_r,b.nf,dim,xyz,v,out,speed)) {
+        if (!point_flux<physics>(donor_l,donor_r,b.nf,dim,v,out,speed)) {
             atomicExch(invalid+blockIdx.y,1);
             for (int field=0;field<b.nf;++field) out[field]=NAN;
         }
@@ -219,14 +219,14 @@ __global__ void integrated(layout b,int dim,const double* inputs,double* outputs
         double v;
         face_position(b,a,dim,in,xyz,v);
         fields<double> flux{out+(dim*b.nf)*b.faces()+id,b.faces()};
-        bool good=point_flux<physics>(left,right,b.nf,dim,xyz,v,flux,speed);
+        bool good=point_flux<physics>(left,right,b.nf,dim,v,flux,speed);
         const fields<const double> donor_l{in+low,b.cells()},donor_r{in+cell,b.cells()};
         if (!good) {
             for (int field=0;field<b.nf;++field) {
                 left[field]=donor_l[field];
                 right[field]=donor_r[field];
             }
-            good=point_flux<physics>(left,right,b.nf,dim,xyz,v,flux,speed);
+            good=point_flux<physics>(left,right,b.nf,dim,v,flux,speed);
         }
         if (good) {
             for (int field=0;field<b.nf;++field) {
@@ -245,7 +245,7 @@ __global__ void integrated(layout b,int dim,const double* inputs,double* outputs
             for (int field=physics::spc_i;!fallback && field<b.nf;++field) fallback=overdraws(field);
             if (fallback) {
                 double donor_speed;
-                good=point_flux<physics>(donor_l,donor_r,b.nf,dim,xyz,v,flux,donor_speed);
+                good=point_flux<physics>(donor_l,donor_r,b.nf,dim,v,flux,donor_speed);
                 if (good && donor_speed>speed) {
                     speed=donor_speed;
                     for (int field=0;field<b.nf;++field) {

@@ -30,7 +30,7 @@ if(PPM4_BENCH_CUDA)
   set(kernel "${repo}/src/unitiger/hydro_impl/ppm4_cuda_kernel.cpp")
   set_source_files_properties("${kernel}" PROPERTIES LANGUAGE CUDA)
   target_sources(ppm4_benchmark PRIVATE cuda.cpp "${kernel}")
-  target_compile_definitions(ppm4_benchmark PRIVATE PPM4_BENCH_CUDA OCTOTIGER_MAX_NUMBER_FIELDS=15)
+  target_compile_definitions(ppm4_benchmark PRIVATE PPM4_BENCH_CUDA OCTOTIGER_MAX_NUMBER_FIELDS=12)
   target_compile_options(ppm4_benchmark PRIVATE
     "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false;--expt-relaxed-constexpr>")
   set_target_properties(ppm4_benchmark PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)

@@ -39,12 +39,9 @@ std::vector<block> inputs(int batch) {
                 b.u[2].push_back(std::pow(thermal,1./physics::fgamma_));
                 b.u[3].push_back(rho*(.25*x-.13*y+.04*z));
                 for (int d=0;d<3;++d) b.u[4+d].push_back(rho*v[d]);
-                b.u[7].push_back(rho*(y*v[2]-z*v[1]));
-                b.u[8].push_back(rho*(z*v[0]-x*v[2]));
-                b.u[9].push_back(rho*(x*v[1]-y*v[0]));
                 for (int f=0;f<5;++f) {
                     const double fraction=group ? (f==int(high) ? .8 : f==4 ? .2 : 0.) : fractions[f];
-                    b.u[10+f].push_back(rho*fraction);
+                    b.u[physics::spc_i+f].push_back(rho*fraction);
                 }
             }
             blocks.push_back(std::move(b));

@@ -151,9 +151,7 @@ void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v
 template<int NDIM>
 template<int INX>
 void physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap,
-		std::array<safe_real, NDIM> &x, std::array<safe_real, NDIM> &vg) {
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
+		std::array<safe_real, NDIM> &vg) {
 	safe_real p, v, v0, c;
 	to_prim(U, p, v0, c, dim);
 	v = v0 - vg[dim];
@@ -165,12 +163,6 @@ void physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<s
 	}
 	F[sx_i + dim] += p;
 	F[egas_i] += v0 * p;
-	for (int n = 0; n < geo.NANGMOM; n++) {
-#pragma ivdep
-		for (int m = 0; m < NDIM; m++) {
-			F[lx_i + n] += levi_civita[n][m][dim] * x[m] * p;
-		}
-	}
 }
 
 template<int NDIM>
@@ -221,7 +213,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 			}
 			r = std::sqrt(r);
 			if (r < rho_sink_radius_) {
-				for (int s = 0; s < spc_i; s++) {
+				for (int s = 0; s < n_species_; s++) {
 					U[spc_i + s][i] = rho_sink_floor_ / n_species_;
 				}
 				U[rho_i][i] = rho_sink_floor_;
@@ -241,12 +233,7 @@ template<int INX>
 void physics<NDIM>::source(hydro::state_type &dudt, const hydro::state_type &U, const hydro::flux_type &F, const hydro::x_type X, safe_real omega,
 		safe_real dx) {
 	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
 	for (const auto &i : geo.find_indices(geo.H_BW, geo.H_NX - geo.H_BW)) {
-		if HOST_CONSTEXPR (NDIM == 3) {
-			dudt[lx_i][i] += U[ly_i][i] * omega;
-			dudt[ly_i][i] -= U[lx_i][i] * omega;
-		}
 		if HOST_CONSTEXPR (NDIM >= 2) {
 			dudt[sx_i][i] += U[sy_i][i] * omega;
 			dudt[sy_i][i] -= U[sx_i][i] * omega;
@@ -302,36 +289,6 @@ hydro::state_type const &physics<NDIM>::pre_recon(hydro::state_type const &U, hy
 					V[spc_i + si][i] *= rhoinv;
 				}
 				V[pot_i][i] *= rhoinv;
-			}
-		}
-	}
-	for (int n = 0; n < geo.NANGMOM; n++) {
-		for (int j = 0; j < geo.H_NX_X; j++) {
-			for (int k = 0; k < geo.H_NX_Y; k++) {
-#pragma ivdep
-				for (int l = 0; l < geo.H_NX_Z; l++) {
-					const int i = geo.to_index(j, k, l);
-					const auto rho = V[rho_i][i];
-					const auto rhoinv = 1.0 / rho;
-					V[lx_i + n][i] *= rhoinv;
-				}
-			}
-		}
-		static constexpr auto levi_civita = geo.levi_civita();
-		for (int m = 0; m < NDIM; m++) {
-			for (int q = 0; q < NDIM; q++) {
-				const auto lc = levi_civita[n][m][q];
-				if (lc != 0) {
-					for (int j = 0; j < geo.H_NX_X; j++) {
-						for (int k = 0; k < geo.H_NX_Y; k++) {
-#pragma ivdep
-							for (int l = 0; l < geo.H_NX_Z; l++) {
-								const int i = geo.to_index(j, k, l);
-								V[lx_i + n][i] -= lc * X[m][i] * V[sx_i + q][i];
-							}
-						}
-					}
-				}
 			}
 		}
 	}
@@ -453,7 +410,6 @@ void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> 
 	static const auto indices = geo.find_indices(2, geo.H_NX - 2);
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 	const auto xloc = geo.xloc();
-	static constexpr auto levi_civita = geo.levi_civita();
 	auto dir = geo.direction();
 
 	for (int d = 0; d < geo.NDIR; d++) {
@@ -471,35 +427,6 @@ void physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> 
 				}
 			}
 
-			for (int n = 0; n < geo.NANGMOM; n++) {
-				for (int q = 0; q < NDIM; q++) {
-					for (int m = 0; m < NDIM; m++) {
-						const auto lc = levi_civita[n][m][q];
-						if (lc != 0) {
-							for (int j = 0; j < geo.H_NX_XM4; j++) {
-								for (int k = 0; k < geo.H_NX_YM4; k++) {
-#pragma ivdep
-									for (int l = 0; l < geo.H_NX_ZM4; l++) {
-										const int i = geo.to_index(j + 2, k + 2, l + 2);
-										const auto rho = Q[rho_i][d][i];
-										Q[lx_i + n][d][i] += lc * (X[m][i] + 0.5 * xloc[d][m] * dx) * Q[sx_i + q][d][i];
-									}
-								}
-							}
-						}
-					}
-				}
-				for (int j = 0; j < geo.H_NX_XM4; j++) {
-					for (int k = 0; k < geo.H_NX_YM4; k++) {
-#pragma ivdep
-						for (int l = 0; l < geo.H_NX_ZM4; l++) {
-							const int i = geo.to_index(j + 2, k + 2, l + 2);
-							const auto rho = Q[rho_i][d][i];
-							Q[lx_i + n][d][i] *= rho;
-						}
-					}
-				}
-			}
 			for (int dim = 0; dim < NDIM; dim++) {
 				for (int j = 0; j < geo.H_NX_XM4; j++) {
 					for (int k = 0; k < geo.H_NX_YM4; k++) {
@@ -634,9 +561,7 @@ void physics<NDIM>::set_n_species(int n) {
 
 template<int NDIM>
 void physics<NDIM>::update_n_field() {
-	// nf_ = (4 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2))) + n_species_;
-	// ;
-  nf_ = (4 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) )) + n_species_;
+	nf_ = spc_i + n_species_;
 }
 
 template<int NDIM>
@@ -813,15 +738,6 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 		if HOST_CONSTEXPR (NDIM >= 3) {
 			U[sz_i][i] += rho * vz;
 			U[egas_i][i] += 0.5 * rho * vz * vz;
-		}
-		static constexpr auto levi_civita = geo.levi_civita();
-		for (int n = 0; n < geo.NANGMOM; n++) {
-			U[lx_i + n][i] = 0.0;
-			for (int m = 0; m < NDIM; m++) {
-				for (int l = 0; l < NDIM; l++) {
-					U[lx_i + n][i] += levi_civita[n][m][l] * X[m][i] * U[sx_i + l][i];
-				}
-			}
 		}
 	}
 

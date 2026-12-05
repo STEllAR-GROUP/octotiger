@@ -5,7 +5,7 @@
  *      Author: dmarce1
  */
 #include <stdio.h>
-#include <ctype.h>
+#include <algorithm>
 #include <stdlib.h>
 #include <map>
 #include <vector>
@@ -170,41 +170,48 @@ int main(int argc, char *argv[]) {
 		static char buffer[100000];
 		std::map<double, std::vector<double>> values;
 
-		while (!feof(fp)) {
-			const char* b = fgets(buffer, 100000, fp);
-			bool done = false;
-			char *ptr = buffer;
-			double t;
-			int col = 0;
-			std::vector<double> these_values;
-			do {
-				while (isspace(*ptr)) {
-					if (*ptr == '\n') {
-						done = true;
-						break;
-					}
-					ptr++;
-				}
-				if (!done) {
-					double number = atof(ptr);
-					if (col == 0) {
-						t = number;
-					}
-					these_values.push_back(number);
-					col++;
-				}
-				while (!isspace(*ptr)) {
-					ptr++;
-				}
-			} while (!done);
-			if (values.find(t) == values.end()) {
-				values.insert(std::make_pair(t, std::move(these_values)));
+		constexpr size_t legacy_columns = 42;
+		constexpr size_t current_columns = 39;
+		bool has_legacy = false;
+		bool has_current = false;
+		while (fgets(buffer, sizeof(buffer), fp)) {
+			std::vector<double> row;
+			char* cursor = buffer;
+			char* end;
+			for (double number = strtod(cursor, &end); end != cursor; number = strtod(cursor, &end)) {
+				row.push_back(number);
+				cursor = end;
 			}
+			if (row.empty()) continue;
+			has_legacy |= row.size() == legacy_columns;
+			has_current |= row.size() == current_columns;
+			const double time = row.front();
+			values.emplace(time, std::move(row));
+		}
+		fclose(fp);
+		if (values.empty()) {
+			fprintf(stderr, "No data in %s\n", opts.input.c_str());
+			return EXIT_FAILURE;
 		}
 
+		const bool mixed_layout = has_legacy && has_current;
+		const auto columns = mixed_layout ? current_columns : values.begin()->second.size();
 		std::vector<std::vector<double>> v1;
-		for (auto &v : values) {
-			v1.push_back(std::move(v.second));
+		v1.reserve(values.size());
+		for (auto &entry : values) {
+			auto &row = entry.second;
+			if (mixed_layout && row.size() == legacy_columns) {
+				// Legacy binary.dat columns 7, 21 and 38 have no current counterparts.
+				std::move(row.begin() + 7, row.begin() + 20, row.begin() + 6);
+				std::move(row.begin() + 21, row.begin() + 37, row.begin() + 19);
+				std::move(row.begin() + 38, row.end(), row.begin() + 35);
+				row.resize(current_columns);
+			}
+			if (row.size() != columns || columns < 3) {
+				fprintf(stderr, "Unexpected column count at time %.12e in %s\n", entry.first, opts.input.c_str());
+				return EXIT_FAILURE;
+			}
+			v1.push_back(std::move(row));
 		}
 
 		auto Pc = 2.0 * opts.pmax * opts.pmin / (opts.pmax + opts.pmin);
@@ -244,7 +251,6 @@ int main(int argc, char *argv[]) {
 			}
 			fclose(fp1);
 			fclose(fp2);
-			fclose(fp);
 		}
 
 		output_spectrogram(Ps, Pc);

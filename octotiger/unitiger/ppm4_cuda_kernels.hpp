@@ -7,6 +7,7 @@
 namespace octotiger::ppm4::gpu {
 
 constexpr int threads = 128;
+constexpr int species_begin = 7;
 constexpr int max_fields = OCTOTIGER_MAX_NUMBER_FIELDS;
 
 enum class variant {baseline, directions, tiled, specialized};
@@ -58,7 +59,7 @@ struct layout {
 struct eos_config {
     double gamma, dual_switch, A, B, gas, radiation, tolerance, energy_floor;
     int iterations;
-    double mu[max_fields-10];
+    double mu[max_fields-species_begin];
 };
 
 // EOS constants are fixed before launching a locality's first RK stage.

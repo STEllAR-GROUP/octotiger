@@ -17,9 +17,9 @@
 #include "octotiger/unitiger/hydro_impl/hydro_boundary_exchange.hpp"
 #include "octotiger/util/vec_vc_wrapper.hpp"
 
-void complete_hydro_amr_boundary_vc(const double dx, const bool energy_only,
+void complete_hydro_amr_boundary_vc(const bool energy_only,
     const std::vector<std::vector<real>>& Ushad, const std::vector<int>& is_coarse,
-    const std::array<double, NDIM>& xmin, std::vector<std::vector<double>>& U) {
+    std::vector<std::vector<double>>& U) {
 
     std::vector<double, recycler::aggressive_recycle_aligned<double, 32>> unified_u(
         opts().n_fields * H_N3);
@@ -51,9 +51,8 @@ void complete_hydro_amr_boundary_vc(const double dx, const bool energy_only,
                 const mask_type mask = mask1 && mask2;
                 if (Vc::none_of(mask))
                     continue;
-                complete_hydro_amr_boundary_inner_loop<vc_type>(dx, energy_only,
-                    unified_ushad.data(), is_coarse.data(), xmin.data(), i0, j0, k0,
-                    opts().n_fields, mask, zindices, iii0, uf_local);
+                complete_hydro_amr_boundary_inner_loop<vc_type>(energy_only,
+                    unified_ushad.data(), opts().n_fields, mask, iii0, uf_local);
 
                 for (int mi = 0; mi < vc_type::size(); mi++) {
                 if (is_coarse[iii0 + mi] && k0 + mi < HS_NX -1) {

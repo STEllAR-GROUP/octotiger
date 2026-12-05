@@ -178,7 +178,7 @@ def read_metrics(run, args, method, level):
     require(("--multigrid_cuda=on" in flags) == (cuda and gravity == "hanawa_mullen"),
             "MG CUDA selection mismatch")
     total = sum(t for end,t in batches.items() if end > args.warmup)
-    fields = ["rho","egas","tau","pot","sx","sy","sz","lx","ly","lz"] + [f"species{i+1}" for i in range(5)]
+    fields = ["rho","egas","tau","pot","sx","sy","sz"] + [f"species{i+1}" for i in range(5)]
     row = (run / "L1.dat").read_text().splitlines()[-1].split()
     dx = 2. / (8*2**level)
     require(len(row)==len(fields)+2 and int(row[1])==level and comparable(float(row[0]),dx),

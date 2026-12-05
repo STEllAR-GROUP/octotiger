@@ -5,6 +5,8 @@
  *      Author: dmarce1
  */
 
+#include "../silo_fields.hpp"
+
 #include <boost/program_options.hpp>
 #include <stdio.h>
 #include <iostream>
@@ -104,6 +106,9 @@ int main(int argc, char *argv[]) {
 	printf("Variable names:\n");
 	for (int i = 0; i < toc->nmultivar; ++i) {
 		auto name = std::string(toc->multivar_names[i]);
+		if (silo_tools::retired_field(name)) {
+			continue;
+		}
 		var_names.insert(name);
 		printf("	%s\n", name.c_str());
 	}
@@ -216,8 +221,7 @@ int main(int argc, char *argv[]) {
 			const auto var_name = mesh_to_varname(name, base_name);
 			double outflow;
 			const auto outflow_name = var_name + "_outflow";
-			if (base_name != "gx" && base_name != "gy" && base_name != "gz" && base_name != "locality" && base_name != "idle_rate") {
-				DBReadVar(db, outflow_name.c_str(), &outflow);
+			if (DBInqVarExists(db, outflow_name.c_str()) && DBReadVar(db, outflow_name.c_str(), &outflow) == 0) {
 				output->add_var_outflow(dir, outflow_name, outflow);
 			}
 			auto var = DBGetQuadvar(db, var_name.c_str());
