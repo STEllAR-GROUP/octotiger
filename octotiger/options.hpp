@@ -60,6 +60,10 @@ public:
 		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ? hydro_scheme::ssprk104::stages :
 			use_ppm4() ? 4 : NRK;
 	}
+	real hydro_cfl() const {
+		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ?
+			hydro_scheme::ssprk104::ssp_coefficient * cfl : cfl;
+	}
 	bool radiation;
 	real grad_rho_refine;
 	real clight_retard;

@@ -54,7 +54,8 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
       PROCESSORS 2 TIMEOUT 300 LABELS hydro)
     add_test(NAME test_problems.ppm4_ssprk104_evolution
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
-        $<TARGET_FILE:octotiger> --hydro-reconstruction ppm4_ssprk104 --levels 1 2)
+        $<TARGET_FILE:octotiger> --hydro-reconstruction ppm4_ssprk104
+        --cfl 0.16666666666666667 --time 0.24 --levels 1 2)
     set_tests_properties(test_problems.ppm4_ssprk104_evolution PROPERTIES
       PROCESSORS 2 TIMEOUT 300 LABELS hydro)
     if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)

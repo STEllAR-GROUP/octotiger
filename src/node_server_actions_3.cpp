@@ -591,10 +591,7 @@ void node_server::refined_step(const gravity_stage* multigrid) {
 //#endif
 
 	timings::scope ts(timings_, timings::time_computation);
-	const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
-	real cfl0 = opts().cfl;
 
-	real a = std::numeric_limits<real>::min();
 	all_hydro_bounds();
 	timestep_t tstep;
 	tstep.dt = std::numeric_limits<real>::max();
@@ -631,7 +628,7 @@ void node_server::refined_step(const gravity_stage* multigrid) {
 
 }
 
-future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
+future<void> node_server::nonrefined_step(const gravity_stage* multigrid, integer steps_remaining) {
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::nonrefined_step");
 //	hpx::util::itt::task t(hpx::get_thread_itt_domain(), sh);
@@ -640,7 +637,7 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 	timings::scope ts(timings_, timings::time_computation);
 
 
-	real cfl0 = opts().cfl;
+	const real cfl = opts().hydro_cfl();
 	dt_.dt = ZERO;
 
 	all_hydro_bounds();
@@ -656,7 +653,7 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 
 		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost),
 		hpx::annotated_function(
-				[rk, ppm4, stages, cfl0, this, dt_fut, multigrid](future<void> f) {
+				[rk, ppm4, stages, cfl, this, dt_fut, multigrid, steps_remaining](future<void> f) {
 					GET(f);
 					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
 					future<void> fut_flux = exchange_flux_corrections();
@@ -667,13 +664,11 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 					if (rk == 0) {
 						const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
 						dt_ = a;
-						dt_.dt = cfl0 * dx / a.a;
+						dt_.dt = cfl * dx / a.a;
+						if (opts().hard_dt > 0.0)
+							dt_.dt = std::min(dt_.dt, opts().hard_dt);
 						if (opts().stop_time > 0.0) {
-							real maxdt = (opts().stop_time - current_time)
-									/ (refinement_freq() - (step_num % refinement_freq()));
-							if (opts().hard_dt > 0.0) {
-								maxdt = std::min(maxdt, opts().hard_dt);
-							}
+							const real maxdt = (opts().stop_time - current_time) / steps_remaining;
 							dt_.dt = std::min(dt_.dt, maxdt);
 						}
 						local_timestep_channels[NCHILD].set_value(dt_);
@@ -757,7 +752,7 @@ future<real> node_server::local_step(integer steps, const gravity_stage* multigr
 			}
 		}
 
-		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, multigrid](future<void> fut) -> real {
+		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, multigrid, steps_remaining = steps - i](future<void> fut) -> real {
       try {
         GET(fut);
         auto time_start = std::chrono::high_resolution_clock::now();
@@ -766,7 +761,7 @@ future<real> node_server::local_step(integer steps, const gravity_stage* multigr
         if (is_refined) {
           refined_step(multigrid);
         } else {
-          GET(nonrefined_step(multigrid));
+          GET(nonrefined_step(multigrid, steps_remaining));
         }
 
         if (my_location.level() == 0) {

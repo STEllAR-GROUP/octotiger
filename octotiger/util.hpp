@@ -10,6 +10,7 @@
 
 #include <hpx/include/threads.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 
@@ -34,7 +35,8 @@ OCTOTIGER_FORCEINLINE real minmod_theta(real a, real b, real c, real theta) {
 real LambertW(real z);
 
 inline integer refinement_freq() {
-	return  integer(2.0 / opts().cfl + 0.5);
+	// Reconsider the mesh after roughly two cell-crossing times.
+	return std::max<integer>(1, integer(2.0 / opts().hydro_cfl() + 0.5));
 }
 int file_copy(const char* fin, const char* fout);
 

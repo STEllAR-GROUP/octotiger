@@ -155,7 +155,7 @@ private:
 		std::function<void()> wait_for_readers;
 		std::function<void()> solve;
 	};
-	hpx::future<void> nonrefined_step(const gravity_stage* multigrid);
+	hpx::future<void> nonrefined_step(const gravity_stage* multigrid, integer steps_remaining);
 	void refined_step(const gravity_stage* multigrid);
 
 	diagnostics_t root_diagnostics(const diagnostics_t& diags);

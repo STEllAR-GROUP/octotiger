@@ -4,6 +4,8 @@
 namespace hydro_scheme::ssprk104 {
 
 inline constexpr int stages = 10;
+// Each forward-Euler substep advances dt / ssp_coefficient.
+inline constexpr double ssp_coefficient = 6.;
 
 // RHS abscissae followed by the end time, for stage sources and ghost cells.
 inline constexpr double time_fraction(int stage) {
@@ -17,7 +19,7 @@ template<class Apply>
 inline void with_stage(int stage, Apply apply) {
     if (stage == 4) {
         apply([](double& saved, double current, double dt_rhs) {
-            const double fifth = current + (1./6) * dt_rhs;
+            const double fifth = current + (1. / ssp_coefficient) * dt_rhs;
             const double difference = fifth - saved;
             const double restart = saved + (2./5) * difference;
             // The final convex blend uses 2/5 of this saved register.
@@ -26,12 +28,12 @@ inline void with_stage(int stage, Apply apply) {
         });
     } else if (stage == stages - 1) {
         apply([](double saved, double current, double dt_rhs) {
-            const double tenth = current + (1./6) * dt_rhs;
+            const double tenth = current + (1. / ssp_coefficient) * dt_rhs;
             return saved + (3./5) * (tenth - saved);
         });
     } else {
         apply([](double, double current, double dt_rhs) {
-            return current + (1./6) * dt_rhs;
+            return current + (1. / ssp_coefficient) * dt_rhs;
         });
     }
 }

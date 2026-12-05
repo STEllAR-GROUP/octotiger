@@ -68,7 +68,14 @@ rotates their launch order across trials. In Octo-Tiger itself, select
 `--hydro_reconstruction=ppm4_ssprk104`. The `ppm4` setting selects classical RK4.
 [Ten-stage timings and convergence](ssprk104.md)
 
-Root wall-clock timings bracket each two-step advance. The summary discards the first two steps and divides the remaining elapsed time by six. This includes hydro and gravity, halo exchanges, stage synchronization, and the initial multigrid solve of each group. Startup, outer-loop regrids, diagnostics and file output are outside the interval. The amortized stage time divides the advance cost by the number of stages. Legacy SSPRK3 uses three, classical RK4 uses four, and SSPRK(10,4) uses ten.
+Use `--end-time` and `--cfl` to compare methods over a common physical interval with adaptive timesteps. For SSPRK(10,4), the full-step Courant number is six times the base `--cfl`. This command targets a full-step Courant number of one.
+
+```sh
+python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --backend cpu --hydro-only \
+  --methods ssprk104 --cfl 0.16666666666666667 --end-time 2 --trials 4 --output cpu-courant-one
+```
+
+Root wall-clock timings bracket each batch of steps submitted to the application. In fixed-step mode the default is two warmup steps and six measured steps. In adaptive mode all steps count by default. With an explicit warmup, its last step must be a batch boundary. The advance timer includes hydro, halo exchanges, stage synchronization and, with gravity enabled, gravity and the initial multigrid solve of each batch. The process timer also includes startup, outer-loop regrids, diagnostics and output. Compare `median_advance_s` across methods for a common physical interval. The amortized stage time divides the step cost by the number of stages. Legacy SSPRK3 uses three, classical RK4 uses four, and SSPRK(10,4) uses ten.
 
 The runner checks every timestep, final time, leaf count, finite CFL speeds, finite field deviations, and material density consistency. The final field values in `metrics.json` are volume-averaged absolute deviations from the force-free analytic wave. In this self-gravitating run they measure the evolved physical signal. The production H&M solver requires a residual at most 10⁻¹⁰ times the source norm for each solve. Legacy FMM uses opening angle 0.5. HPX counters verify the hydro backend, number of block-stage updates and the FMM compute backend. GPU counters give the achieved mean blocks per hydro launch.
 

@@ -67,7 +67,7 @@ bool options::process_options(int argc, char *argv[]) {
 	command_opts.add_options() //
 	("help", "produce help message")("xscale", po::value<real>(&(opts().xscale))->default_value(1.0), "grid scale")           //
 	("dt_max", po::value<real>(&(opts().dt_max))->default_value(0.333333), "max allowed pct change for positive fields in a timestep")           //
-	("cfl", po::value<real>(&(opts().cfl))->default_value(0.4), "cfl factor")           //
+	("cfl", po::value<real>(&(opts().cfl))->default_value(0.4), "hydro Courant factor (forward-Euler factor for SSPRK(10,4), whose full step uses 6 times this value)")           //
 	("omega", po::value<real>(&(opts().omega))->default_value(0.0), "(initial) angular frequency")                          //
 	("v1309", po::value<bool>(&(opts().v1309))->default_value(false), "V1309 subproblem of DWD")                   //
 	("idle_rates", po::value<bool>(&(opts().idle_rates))->default_value(false), "show idle rates and locality info in SILO")                 //
@@ -148,7 +148,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("odt", po::value<real>(&(opts().output_dt))->default_value(1.0 / 100.0), "output frequency") //
 	("dual_energy_sw1", po::value<real>(&(opts().dual_energy_sw1))->default_value(0.001), "dual energy switch 1") //
 	("dual_energy_sw2", po::value<real>(&(opts().dual_energy_sw2))->default_value(0.1), "dual energy switch 2") //
-	("hard_dt", po::value<real>(&(opts().hard_dt))->default_value(-1), "timestep size") //
+	("hard_dt", po::value<real>(&(opts().hard_dt))->default_value(-1), "maximum timestep size") //
 	("experiment", po::value<int>(&(opts().experiment))->default_value(0), "experiment") //
 	("unigrid", po::value<bool>(&(opts().unigrid))->default_value(false), "unigrid") //
 	("inflow_bc", po::value<bool>(&(opts().inflow_bc))->default_value(false), "Inflow Boundary Conditions") //

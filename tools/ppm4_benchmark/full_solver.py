@@ -73,13 +73,17 @@ def command(args, method, level):
         str(exe), f"--hpx:threads={args.threads}", "--hpx:use-process-mask",
         "--hpx:bind=balanced", "--hpx:print-bind", "--hpx:localities=1",
         "--problem=HYDRO_MMS", "--n_species=5", "--eos=IDEAL", "--unigrid=on",
-        f"--min_level={level}", f"--max_level={level}", "--theta=0.5", "--cfl=1",
-        f"--stop_step={args.steps-1}", f"--stop_time={args.steps*args.dt:.16g}",
-        f"--hard_dt={args.dt:.16g}", "--disable_diagnostics=on", "--disable_output=on",
+        f"--min_level={level}", f"--max_level={level}", "--theta=0.5", f"--cfl={args.cfl}",
+        "--disable_diagnostics=on", "--disable_output=on",
         "--disable_analytic=off", "--print_times_per_timestep=on",
         "--hydro_reconstruction=" + RECONSTRUCTION[method],
         "--gravity=" + gravity,
     ]
+    if args.end_time is None:
+        flags.extend([f"--stop_step={args.steps-1}", f"--stop_time={args.steps*args.dt:.16g}",
+                      f"--hard_dt={args.dt:.16g}"])
+    else:
+        flags.append(f"--stop_time={args.end_time:.16g}")
     for family in ("hydro", "monopole", "multipole"):
         flags += [f"--{family}_host_kernel_type=" + ("DEVICE_ONLY" if cuda else "KOKKOS"),
                   f"--{family}_device_kernel_type=" + ("CUDA" if cuda else "OFF")]
@@ -102,15 +106,17 @@ def command(args, method, level):
 def read_metrics(run, args, method, level):
     options, steps, batches, mesh, counters = {}, {}, {}, {}, {}
     workers = {}
+    last_batch = 0
     flags = json.loads((run / "command.json").read_text())
     for raw in (run / "solver.log").read_text(errors="replace").splitlines():
         line = raw.strip()
         batch, step, counter = BATCH.fullmatch(line), STEP.fullmatch(line), COUNTER.fullmatch(line)
         if batch:
             lo, hi, elapsed = int(batch[1]), int(batch[2]), float(batch[3])
-            require(hi not in batches and lo == hi-1 and elapsed > 0 and math.isfinite(elapsed),
+            require(lo == last_batch+1 and hi >= lo and elapsed > 0 and math.isfinite(elapsed),
                     f"invalid advance interval: {line}")
             batches[hi] = elapsed
+            last_batch = hi
         elif line.startswith("TS "):
             seq = int(line.split()[1].split(":")[0])
             pairs = dict(re.findall(r"(\w+): ([^, ]+)", line))
@@ -135,11 +141,24 @@ def read_metrics(run, args, method, level):
             worker = WORKER.fullmatch(line)
             if worker:
                 workers[int(worker[1])] = tuple(map(int,worker.group(2,3,4)))
-    expect = set(range(1, args.steps+1))
-    require(set(steps) == expect and set(batches) == set(range(2, args.steps+1, 2)) == set(mesh),
-            "incomplete step, mesh or advance_batch timing records; build with the scoped production timer")
-    for idx, (t, dt) in steps.items():
-        require(comparable(dt,args.dt) and comparable(t,idx*args.dt), f"timestep mismatch at {idx}: {t}, {dt}")
+    nsteps = len(steps)
+    require(nsteps > args.warmup and set(steps) == set(range(1, nsteps+1)) and
+            set(batches) == set(mesh) and last_batch == nsteps, "incomplete step, batch or mesh records")
+    require(args.warmup == 0 or args.warmup in batches, "warmup must end at a timed batch boundary")
+    if args.end_time is None:
+        require(nsteps == args.steps, f"expected {args.steps} steps, saw {nsteps}")
+        for idx, (t, dt) in steps.items():
+            require(comparable(dt,args.dt) and comparable(t,idx*args.dt), f"timestep mismatch at {idx}: {t}, {dt}")
+    else:
+        require(float(options["hard_dt"]) < 0 and comparable(float(options["cfl"]), args.cfl),
+                "adaptive run has an unexpected timestep cap or base CFL")
+        previous = 0.
+        for i in range(1, nsteps+1):
+            t, dt = steps[i]
+            require(math.isfinite(dt) and dt > 0 and comparable(t, previous+dt),
+                    f"inconsistent adaptive timestep at {i}: {t}, {dt}")
+            previous = t
+        require(comparable(previous, args.end_time), f"expected end time {args.end_time}, saw {previous}")
     if "--hpx:print-bind" in flags:
         require(set(workers) == set(range(args.threads)) and
                 len({(core,socket) for pu,core,socket in workers.values()}) == args.threads,
@@ -161,13 +180,14 @@ def read_metrics(run, args, method, level):
     total = sum(t for end,t in batches.items() if end > args.warmup)
     fields = ["rho","egas","tau","pot","sx","sy","sz","lx","ly","lz"] + [f"species{i+1}" for i in range(5)]
     row = (run / "L1.dat").read_text().splitlines()[-1].split()
-    require(len(row)==len(fields)+2 and int(row[1])==level and comparable(float(row[0]),2/(8*2**level)),
+    dx = 2. / (8*2**level)
+    require(len(row)==len(fields)+2 and int(row[1])==level and comparable(float(row[0]),dx),
             "analytic physical sanity output has wrong field count or grid size")
     physical = dict(zip(fields,map(float,row[2:])))
     require(all(v>=0 and math.isfinite(v) for v in physical.values()) and
             all(physical[f]>0 for f in ("rho","egas","sx","sy","sz")), "invalid evolved physical norms")
     require(comparable(physical["rho"],physical["species1"]), "density and material density disagree")
-    counted = args.steps*STAGES[method]*8**level
+    counted = nsteps*STAGES[method]*8**level
     aggregation = None
     if cuda:
         require(counters.get("hydro_cuda")==counted and 0<counters.get("hydro_cuda_aggregated",0)<=counted,
@@ -185,10 +205,18 @@ def read_metrics(run, args, method, level):
     elif gravity == "fmm" and level > 0:
         require(all(count is not None and count > 0 for count in fmm_work),
                 f"FMM did not report the requested compute backend: {counters}")
-    measured = args.steps-args.warmup
+    measured = nsteps-args.warmup
+    courant = [steps[end][1] * state["speed"] / dx for end, state in mesh.items()]
+    target_courant = args.cfl * (6 if method == "ssprk104" else 1)
+    require(all(0 < x <= target_courant*(1+2e-6) for x in courant),
+            f"measured Courant number outside (0, {target_courant}]: {courant}")
+    start_time = steps[args.warmup][0] if args.warmup else 0.
     return {"seconds_per_step": total/measured, "seconds_per_rk_stage_amortized":total/(measured*STAGES[method]),
             "advance_seconds":total, "batch_seconds":batches, "mesh_and_cfl":mesh,
-            "end_time":steps[args.steps][0], "stages_per_step":STAGES[method], "hydro_counters":counters,
+            "end_time":steps[nsteps][0], "steps":nsteps, "measured_steps":measured,
+            "first_dt":steps[1][1], "max_dt":max(dt for t,dt in steps.values()), "peak_reported_courant":max(courant),
+            "timed_physical_interval":steps[nsteps][0] - start_time,
+            "stages_per_step":STAGES[method], "hydro_counters":counters,
             "worker_os_cpus":{worker:record[0] for worker,record in workers.items()},
             "mean_gpu_batch":aggregation, "final_L1_deviation_from_force_free_wave":physical,
             "gravity_check":{"off":"gravity off; zero FMM work and potential",
@@ -209,16 +237,29 @@ def main():
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--executors", type=int, default=1)
-    parser.add_argument("--steps", type=int, default=8, help="total steps including warmup")
-    parser.add_argument("--warmup", type=int, default=2)
-    parser.add_argument("--dt", type=float, default=.001)
+    parser.add_argument("--steps", type=int, help="fixed-timestep mode: total steps including warmup (default 8)")
+    parser.add_argument("--warmup", type=int, help="discard full steps ending at a batch boundary (fixed-step default 2, adaptive default 0)")
+    parser.add_argument("--dt", type=float, help="size of each fixed timestep (default .001)")
+    parser.add_argument("--cfl", type=float, help="base Courant factor (adaptive default .4, fixed-step default 1)")
+    parser.add_argument("--end-time", type=float, help="measure adaptive steps through this time using the solver CFL")
     parser.add_argument("--trials", type=int, default=3)
     args = parser.parse_args()
     args.hm_executable = args.hm_executable or args.executable
+    if args.end_time is None:
+        args.cfl = 1. if args.cfl is None else args.cfl
+        args.steps = 8 if args.steps is None else args.steps
+        args.dt = .001 if args.dt is None else args.dt
+        args.warmup = 2 if args.warmup is None else args.warmup
+        if args.steps < 2 or args.steps <= args.warmup or not 0 < args.dt < math.inf:
+            parser.error("fixed stepping requires a positive dt, at least two steps and more steps than warmup")
+    else:
+        args.cfl = .4 if args.cfl is None else args.cfl
+        if not 0 < args.end_time < math.inf or args.steps is not None or args.dt is not None:
+            parser.error("--end-time requires a positive end time and is incompatible with --steps and --dt")
+        args.warmup = 0 if args.warmup is None else args.warmup
     if (len(set(args.methods)) != len(args.methods) or min(args.levels)<0 or len(set(args.levels))!=len(args.levels) or
-            args.warmup<0 or args.warmup%2 or args.steps<=args.warmup or args.steps%2 or
-            min(args.threads,args.trials,args.batch,args.executors)<1 or not (0<args.dt<math.inf)):
-        parser.error("invalid mesh, run count, timestep or two-step batch boundaries")
+            args.warmup<0 or not 0<args.cfl<math.inf or min(args.threads,args.trials,args.batch,args.executors)<1):
+        parser.error("invalid mesh, run count, warmup or base CFL")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True,exist_ok=True)
     if any(args.output.iterdir()):
@@ -252,12 +293,12 @@ def main():
                 (run/"metrics.json").write_text(json.dumps(metrics,indent=2)+"\n")
                 trials.append(metrics)
                 print(f"{args.backend} {method} {8*2**level}^3 trial {trial+1}: "
-                      f"{metrics['seconds_per_step']:.6g} s/step",flush=True)
+                      f"{metrics['seconds_per_step']:.6g} s/step, {metrics['steps']} steps, {metrics['advance_seconds']:.6g} s timed",flush=True)
     with (args.output/"summary.csv").open("w",newline="") as stream:
         writer=csv.writer(stream)
         writer.writerow(("backend","cells_per_axis","method","trials","min_s_step","median_s_step",
                          "max_s_step","median_amortized_s_rk_stage","median_gpu_batch","hm_over_legacy_step_time",
-                         "gravity"))
+                         "gravity","median_advance_s","median_measured_steps","median_peak_courant"))
         for level in args.levels:
             medians = {m:statistics.median(t["seconds_per_step"] for t in trials if t["level"]==level and t["method"]==m)
                        for m in args.methods}
@@ -269,7 +310,9 @@ def main():
                 ratio = medians[comparison]/medians["legacy"] if comparison in medians and "legacy" in medians else ""
                 writer.writerow((args.backend,8*2**level,method,len(values),min(values),medians[method],
                                  max(values),medians[method]/STAGES[method],statistics.median(batches) if batches else "",
-                                 ratio,gravity_backend(args,method)))
+                                 ratio,gravity_backend(args,method),statistics.median(t["advance_seconds"] for t in subset),
+                                 statistics.median(t["measured_steps"] for t in subset),
+                                 statistics.median(t["peak_reported_courant"] for t in subset)))
 
 
 if __name__=="__main__":
