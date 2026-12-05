@@ -39,6 +39,12 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
         $<TARGET_FILE:octotiger> --levels 1 2)
     set_tests_properties(test_problems.ppm4_evolution PROPERTIES
       PROCESSORS 2 TIMEOUT 300 LABELS hydro)
+    if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
+      add_test(NAME test_problems.hanawa_coupled_step
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hanawa_coupled.py $<TARGET_FILE:octotiger>)
+      set_tests_properties(test_problems.hanawa_coupled_step PROPERTIES
+        PROCESSORS 2 TIMEOUT 120 LABELS "hydro;gravity")
+    endif()
   endif()
 endif()
 
