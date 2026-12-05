@@ -283,7 +283,11 @@ void FourthOrderHalo::volume_operator() {
         }
     } else
 #endif
+#ifdef OCTOTIGER_MG_KOKKOS_SIMD
+        hanawa_kokkos(volume_blocks_.data(), volume_blocks_.size(), !uniform_);
+#else
         hanawa_cpu(volume_blocks_.data(), volume_blocks_.size(), !uniform_);
+#endif
     if (uniform_) {
         for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
             auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));

@@ -23,7 +23,7 @@ namespace mg = octotiger::multigrid::detail;
 using Clock = std::chrono::steady_clock;
 constexpr int n = OCTOTIGER_GRIDDIM, wide = n + 4, narrow = n + 2;
 constexpr int cells = n * n * n, face_count = (n + 1) * n * n;
-constexpr int variants = 4;
+constexpr int native_variants = 4;
 
 struct Fields
 {
@@ -150,9 +150,10 @@ double quantile(const std::vector<double>& sorted, double fraction) {
 
 // measure(v, r) returns seconds per complete pass through the given blocks.
 // Rotate the order so clock, cache, and thermal drift are shared across variants.
-template <class Measure>
+template <std::size_t Count, class Measure>
 void report(const char* backend, const Fixture& data, int samples, int target_ms,
-    const std::array<double, variants>& errors, Measure measure) {
+    const std::array<double, Count>& errors, Measure measure) {
+    constexpr int variants = int(Count);
     int repeats = 1;
     double per_pass;
     do {
@@ -186,24 +187,9 @@ void report(const char* backend, const Fixture& data, int samples, int target_ms
     }
 }
 
-void run(bool cuda, bool faces, int count, int samples, int target_ms) {
-    Fixture data(count, faces);
-#ifdef OCTOTIGER_MG_CUDA
-    std::array<std::unique_ptr<mg::HanawaCuda>, variants> gpu;
-    if (cuda)
-        for (int v = 0; v < variants; ++v)
-            gpu[v] = std::make_unique<mg::HanawaCuda>(data.blocks.size(), faces, 0, v);
-#endif
-    auto apply = [&](int v) {
-#ifdef OCTOTIGER_MG_CUDA
-        if (cuda) {
-            gpu[v]->apply(data.blocks.data(), data.blocks.size());
-            return;
-        }
-#endif
-        for (const auto& b : data.blocks)
-            mg::hanawa_cpu_variant(b, faces, v);
-    };
+template <int variants, class Apply>
+std::array<double, variants> check_and_time(
+    const char* backend, Fixture& data, int samples, int target_ms, Apply apply) {
     std::array<double, variants> errors{};
     for (const double offset : {1.e12, 0.}) {
         data.fill(offset);
@@ -214,19 +200,47 @@ void run(bool cuda, bool faces, int count, int samples, int target_ms) {
         }
     }
     if (samples == 0)
-        return;
-    report(cuda ? "cuda_full" : "cpu", data, samples, target_ms, errors, [&](int v, int repeats) {
+        return errors;
+    report(backend, data, samples, target_ms, errors, [&](int v, int repeats) {
         const auto begin = Clock::now();
         for (int i = 0; i < repeats; ++i)
             apply(v);
         return std::chrono::duration<double>(Clock::now() - begin).count() / repeats;
     });
-#ifdef OCTOTIGER_MG_CUDA
-    if (cuda)
-        report("cuda_device", data, samples, target_ms, errors, [&](int v, int repeats) {
-            return gpu[v]->benchmark_device(data.blocks.data(), data.blocks.size(), repeats);
+    return errors;
+}
+
+void run(const std::string& backend, bool faces, int count, int samples, int target_ms) {
+    Fixture data(count, faces);
+#ifdef OCTOTIGER_MG_KOKKOS_SIMD
+    if (backend == "kokkos") {
+        check_and_time<2>("kokkos", data, samples, target_ms, [&](int v) {
+            if (v == 0)
+                mg::hanawa_cpu(data.blocks.data(), data.blocks.size(), faces);
+            else
+                mg::hanawa_kokkos(data.blocks.data(), data.blocks.size(), faces);
         });
+        return;
+    }
 #endif
+#ifdef OCTOTIGER_MG_CUDA
+    if (backend == "cuda") {
+        std::array<std::unique_ptr<mg::HanawaCuda>, native_variants> gpu;
+        for (int v = 0; v < native_variants; ++v)
+            gpu[v] = std::make_unique<mg::HanawaCuda>(data.blocks.size(), faces, 0, v);
+        const auto errors = check_and_time<native_variants>("cuda_full", data, samples, target_ms,
+            [&](int v) { gpu[v]->apply(data.blocks.data(), data.blocks.size()); });
+        if (samples)
+            report("cuda_device", data, samples, target_ms, errors, [&](int v, int repeats) {
+                return gpu[v]->benchmark_device(data.blocks.data(), data.blocks.size(), repeats);
+            });
+        return;
+    }
+#endif
+    check_and_time<native_variants>(backend.c_str(), data, samples, target_ms, [&](int v) {
+        for (const auto& b : data.blocks)
+            mg::hanawa_cpu_variant(b, faces, v);
+    });
 }
 
 int positive(const char* text) {
@@ -240,15 +254,23 @@ int positive(const char* text) {
 
 int main(int argc, char** argv) {
     try {
-        if (argc < 2 || argc > 5 ||
-            (std::string(argv[1]) != "cuda" && std::string(argv[1]) != "cpu"))
-            throw std::invalid_argument("usage: multigrid_gravity_hanawa_bench cpu|cuda [blocks "
-                                        "[samples|check [target_ms]]]");
-        const bool cuda = std::string(argv[1]) == "cuda";
+        const std::string backend = argc >= 2 ? argv[1] : "";
+        if (argc > 5 || (backend != "cuda" && backend != "cpu" && backend != "kokkos"))
+            throw std::invalid_argument(
+                "usage: multigrid_gravity_hanawa_bench cpu|cuda|kokkos [blocks "
+                "[samples|check [target_ms]]]");
 #ifndef OCTOTIGER_MG_CUDA
-        if (cuda)
+        if (backend == "cuda")
             throw std::invalid_argument("CUDA benchmark requires OCTOTIGER_WITH_CUDA=ON");
 #endif
+        if (backend == "kokkos") {
+#ifdef OCTOTIGER_MG_KOKKOS_SIMD
+            std::cerr << "Kokkos SIMD lanes=" << mg::hanawa_kokkos_lanes()
+                      << ", variant 0=native CPU, variant 1=Kokkos SIMD\n";
+#else
+            throw std::invalid_argument("Kokkos benchmark requires the Kokkos SIMD CPU build");
+#endif
+        }
         const int blocks = argc > 2 ? positive(argv[2]) : 64;
         const int samples =
             argc > 3 ? (std::string(argv[3]) == "check" ? 0 : positive(argv[3])) : 12;
@@ -257,10 +279,11 @@ int main(int argc, char** argv) {
             std::cout << std::setprecision(9)
                       << "backend,operator,variant,width,blocks,samples,repeats,median_us,p25_us,"
                          "p75_us,speedup,max_abs_error\n";
-        run(cuda, false, blocks, samples, target_ms);
-        run(cuda, true, blocks, samples, target_ms);
+        run(backend, false, blocks, samples, target_ms);
+        run(backend, true, blocks, samples, target_ms);
         if (!samples)
-            std::cout << "All four Laplacian and face variants passed both offset checks.\n";
+            std::cout << (backend == "kokkos" ? "Both" : "All four")
+                      << " Laplacian and face variants passed both offset checks.\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -12,6 +12,10 @@ struct HanawaBlock {
     double inverse_h;
 };
 void hanawa_cpu(const HanawaBlock*, std::size_t blocks, bool faces);
+#ifdef OCTOTIGER_MG_KOKKOS_SIMD
+void hanawa_kokkos(const HanawaBlock*, std::size_t blocks, bool faces);
+int hanawa_kokkos_lanes();
+#endif
 #ifdef OCTOTIGER_MG_BENCHMARK
 // 0 selects the original row-vectorized operator; 1 through 3 select alternatives.
 void hanawa_cpu_variant(const HanawaBlock&, bool faces, int variant);
