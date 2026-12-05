@@ -111,6 +111,8 @@ private:
 	std::array<unordered_channel<sibling_hydro_type>, geo::direction::count()> sibling_hydro_channels;
 	std::array<channel<multipole_pass_type>, NCHILD> child_gravity_channels;
 	std::array<std::array<channel<std::vector<real>>, 4>, NFACE> niece_hydro_channels;
+	using mass_channels = std::array<unordered_channel<std::vector<double>>, NFACE>;
+	std::unique_ptr<mass_channels> hanawa_mass_channels;
 	channel<timestep_t> global_timestep_channel;
 	std::array<channel<timestep_t>, NCHILD + 1> local_timestep_channels;
 
@@ -141,10 +143,11 @@ private:
 	static std::atomic<integer> static_initializing;
 	void initialize(real, real);
 	void send_hydro_amr_boundaries(bool energy_only=false);
-	void collect_hydro_boundaries(bool energy_only=false);
+	void collect_hydro_boundaries(bool energy_only, real time_offset);
 	static void static_initialize();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
+	grid::hanawa_mass_halo exchange_hanawa_mass_flux();
 
 	// A multigrid stage waits for every local RK update and the distributed solve.
 	struct gravity_stage {
@@ -168,8 +171,8 @@ public:
 		return step_num;
 	}
 	void exchange_interlevel_hydro_data();
-	void all_hydro_bounds();
-	void energy_hydro_bounds();
+	void all_hydro_bounds(real time_offset = 0.0);
+	void energy_hydro_bounds(real time_offset = 0.0);
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));
 	}
@@ -224,6 +227,10 @@ public:
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hydro_children, send_hydro_children_action);
 
 	void recv_hydro_flux_correct(std::vector<real>&&, const geo::face& face, const geo::octant& ci);
+	void recv_hanawa_mass_flux(std::vector<double>&& data, int face, std::size_t cycle) {
+		(*hanawa_mass_channels)[face].set_value(std::move(data), cycle);
+	}
+	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hanawa_mass_flux, hanawa_mass_flux_action);
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hydro_flux_correct, send_hydro_flux_correct_action);
 
 	void recv_gravity_boundary(gravity_boundary_type&&, const geo::direction&, bool monopole, std::size_t cycle);
@@ -381,6 +388,7 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::set_aunt_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::set_child_aunt_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_hydro_children_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_hydro_flux_correct_action);
+HPX_REGISTER_ACTION_DECLARATION(node_server::hanawa_mass_flux_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::regrid_gather_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::regrid_scatter_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_flux_check_action);

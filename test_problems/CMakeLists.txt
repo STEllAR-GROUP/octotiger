@@ -6,6 +6,41 @@
 add_subdirectory(eos)
 add_subdirectory(fmm)
 add_subdirectory(silo_ghosts)
+if(OCTOTIGER_WITH_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
+  target_include_directories(ppm4_hydro_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
+  target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST)
+  target_link_libraries(ppm4_hydro_cuda_test PRIVATE hydrolib CUDA::cudart)
+  add_test(NAME test_problems.ppm4_hydro_cuda COMMAND ppm4_hydro_cuda_test)
+  set_tests_properties(test_problems.ppm4_hydro_cuda PROPERTIES LABELS CUDA
+    RESOURCE_LOCK gravity_gpu SKIP_RETURN_CODE 77 TIMEOUT 120)
+  add_executable(hanawa_sources_cuda_test hanawa_sources_cuda.cu ../src/hanawa_sources_cuda.cu)
+  target_include_directories(hanawa_sources_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
+  target_compile_definitions(hanawa_sources_cuda_test PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
+  set_target_properties(hanawa_sources_cuda_test PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  add_test(NAME hanawa_sources_cuda_parity COMMAND hanawa_sources_cuda_test)
+  set_tests_properties(hanawa_sources_cuda_parity PROPERTIES LABELS CUDA RESOURCE_LOCK gravity_gpu)
+endif()
+
+foreach(check ppm4_hydro hanawa_sources)
+  add_executable(${check}_test ${check}.cpp)
+  target_include_directories(${check}_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_features(${check}_test PRIVATE cxx_std_17)
+  add_test(NAME test_problems.${check} COMMAND ${check}_test)
+  set_tests_properties(test_problems.${check} PROPERTIES PROCESSORS 1 TIMEOUT 120)
+endforeach()
+
+if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME test_problems.ppm4_evolution
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
+        $<TARGET_FILE:octotiger> --levels 1 2)
+    set_tests_properties(test_problems.ppm4_evolution PROPERTIES
+      PROCESSORS 2 TIMEOUT 300 LABELS hydro)
+  endif()
+endif()
 
 # Reject field differences and mismatched meshes/object inventories.
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")

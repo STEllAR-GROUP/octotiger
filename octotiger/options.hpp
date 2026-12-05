@@ -25,11 +25,14 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING);
+COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING, HYDRO_MMS);
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
+namespace hydro_scheme {
+	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4);
+}
 
-enum class gravity_solver : unsigned char { fmm, multigrid };
+enum class gravity_solver : unsigned char { fmm, multigrid, hanawa_mullen };
 
 class options {
 public:
@@ -48,7 +51,10 @@ public:
 	bool multigrid_gravity_only = false;
 	int boundary_multipole_degree = octotiger::multigrid::default_boundary_multipole_degree;
 	int multigrid_order = 2;
+	bool multigrid_cuda = false;
 	bool hydro;
+	hydro_scheme::reconstruction hydro_reconstruction = hydro_scheme::legacy;
+	int hydro_rk_stages() const { return hydro_reconstruction == hydro_scheme::ppm4 ? 4 : NRK; }
 	bool radiation;
 	real grad_rho_refine;
 	real clight_retard;
@@ -233,11 +239,13 @@ public:
 		arc & input_file;
 		arc & config_file;
 		arc & hydro;
+		arc & hydro_reconstruction;
 		arc & gravity;
 		arc & gravity_backend;
 		arc & multigrid_gravity_only;
 		arc & boundary_multipole_degree;
 		arc & multigrid_order;
+		arc & multigrid_cuda;
 		arc & bench;
 		arc & radiation;
 		arc & multipole_host_kernel_type;
@@ -302,7 +310,10 @@ public:
 	}
 
 	bool use_multigrid_gravity() const {
-		return gravity && gravity_backend == gravity_solver::multigrid && !multigrid_gravity_only;
+		return gravity && gravity_backend != gravity_solver::fmm && !multigrid_gravity_only;
+	}
+	bool use_hanawa_mullen_gravity() const {
+		return gravity && gravity_backend == gravity_solver::hanawa_mullen && !multigrid_gravity_only;
 	}
 
 	bool use_fmm_gravity() const {

@@ -9,6 +9,8 @@
 #define SILO_UNITS
 
 #include <functional>
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -161,6 +163,8 @@ private:
 	std::vector<std::vector<real>> Ushad;
 	std::vector<std::vector<safe_real>> U;
 	std::vector<std::vector<safe_real>> U0;
+	// Classical RK4's weighted stage increments, one interior field plus its outflow per component.
+	std::unique_ptr<real[]> rk4_sum;
 	std::vector<std::vector<safe_real>> dUdt;
 	std::vector<hydro_state_t<std::vector<safe_real>>> F;
 	std::vector<std::vector<safe_real>> X;
@@ -174,6 +178,7 @@ private:
 	std::vector<expansion> L;
 	std::vector<space_vector> L_c;
 	boost::container::vector<real> dphi_dt;
+	std::unique_ptr<double[]> hanawa_phi;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -274,6 +279,20 @@ public:
 	}
 	real get_density(integer i, integer j, integer k) const {
 		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)];
+	}
+	static constexpr integer hanawa_potential_index(integer i, integer j, integer k) {
+		return ((i + 3) * (INX + 6) + j + 3) * (INX + 6) + k + 3;
+	}
+	const double* hanawa_potential() const { return hanawa_phi.get(); }
+	double* allocate_hanawa_potential() {
+		if (!hanawa_phi) {
+			constexpr integer count = (INX+6)*(INX+6)*(INX+6);
+			hanawa_phi.reset(new double[count]);
+#ifndef NDEBUG
+			std::fill_n(hanawa_phi.get(), count, std::numeric_limits<double>::signaling_NaN());
+#endif
+		}
+		return hanawa_phi.get();
 	}
 	real get_source(integer i, integer j, integer k) const {
 		return get_density(i, j, k) * dx * dx * dx;
@@ -398,6 +417,12 @@ public:
 	timestep_t compute_fluxes();
 	real compute_positivity_speed_limit() const;
 	void compute_sources(real t, real);
+	using hanawa_mass_halo = std::array<std::vector<double>, NFACE>;
+	std::vector<double> hanawa_mass_plane(int face) const;
+	void add_hanawa_sources(const hanawa_mass_halo&);
+#ifdef OCTOTIGER_HAVE_CUDA
+	void add_hanawa_sources_cuda(const hanawa_mass_halo&);
+#endif
 	void set_physical_boundaries(const geo::face&, real t);
 	void next_u(integer rk, real t, real dt);
 	template<class Archive>

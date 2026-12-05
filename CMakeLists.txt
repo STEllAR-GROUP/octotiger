@@ -219,6 +219,7 @@ set(source_files
     src/eos.cpp
     src/geometry.cpp
     src/grid_amr.cpp
+    src/hanawa_sources.cpp
     src/grid.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
@@ -409,6 +410,7 @@ set(hydro_header_files
 
 set(hydro_source_files
    src/unitiger/hydro.cpp
+   src/unitiger/ppm4_cpu.cpp
    src/unitiger/hydro_impl/hydro_kernel_interface.cpp
    src/unitiger/hydro_impl/flux_cuda_kernel.cpp
    src/unitiger/hydro_impl/reconstruct_cuda_kernel.cpp
@@ -438,6 +440,8 @@ endif()
 # TODO(daissgr) Rework to get flags from CXX_FLAGS - setting them manually overwrites any other flags...
 # needs some reworking in general
 if(OCTOTIGER_WITH_CUDA)
+  list(APPEND hydro_source_files src/unitiger/hydro_impl/ppm4_cuda_interface.cpp src/unitiger/hydro_impl/ppm4_cuda_kernel.cpp)
+  list(APPEND hydro_cu_source_files src/unitiger/hydro_impl/ppm4_cuda_kernel.cpp)
   if(OCTOTIGER_WITH_KOKKOS)
     if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
       # Using different branches for the fp_contract setting as just setting the flags within the strings below did not work.
@@ -547,6 +551,9 @@ octotiger_require_strict_fp(
   src/grid.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  set_property(SOURCE src/hanawa_sources.cpp APPEND PROPERTY COMPILE_OPTIONS -fopenmp-simd ${OCTOTIGER_ARCH_FLAG})
+endif()
 
 # Hydro library
 add_hpx_library(
@@ -603,6 +610,7 @@ if(OCTOTIGER_WITH_KOKKOS)
     #misc
     src/cuda_util/cuda_scheduler.cpp
     src/unitiger/hydro_impl/hydro_cuda_interface.cpp
+    src/unitiger/hydro_impl/ppm4_cuda_interface.cpp
   )
   set(host_only_header_files
     octotiger/simd_legacy.hpp
@@ -662,6 +670,7 @@ set_property(TARGET octotiger PROPERTY FOLDER "Octo-Tiger")
 
 if(OCTOTIGER_WITH_CUDA)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_CUDA)
+  target_sources(octolib PRIVATE src/hanawa_sources_cuda.cu src/hanawa_cuda_interface.cpp)
 endif()
 if(OCTOTIGER_WITH_HIP)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_HIP)

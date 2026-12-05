@@ -452,6 +452,11 @@ void init_problem(void) {
         //		grid::set_analytic_func(moving_star_analytic);
         set_problem(moving_star);
         set_refine_test(refine_test_moving_star);
+    } else if (opts().problem == HYDRO_MMS) {
+        grid::set_fgamma(5.0 / 3.0);
+        set_analytic([](real x, real y, real z, real t) { return hydro_mms_average(x, y, z, t, 0.0); });
+        set_problem([](real x, real y, real z, real dx) { return hydro_mms_average(x, y, z, 0.0, dx); });
+        set_refine_test(refine_test);
     } else if (opts().problem == ADVECTION) {
         grid::set_fgamma(5.0 / 3.0);
         set_analytic(advection_test_analytic);

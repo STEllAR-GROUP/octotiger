@@ -78,7 +78,7 @@ void grid::static_init() {
 	energy_bw.resize(opts().n_fields, 0);
 	energy_bw[egas_i] = 1;
 	for (int dim = 0; dim < NDIM; dim++) {
-		field_bw[lx_i + dim] = 2;
+		field_bw[lx_i + dim] = opts().hydro_reconstruction == hydro_scheme::ppm4 ? H_BW : 2;
 	}
 
 	str_to_index_hydro[std::string("egas")] = egas_i;
@@ -1798,13 +1798,15 @@ analytic_t grid::compute_analytic(real t) {
 	}
 	const auto func = get_analytic();
 	const real dv = dx * dx * dx;
+	const bool exact_average = opts().problem == HYDRO_MMS;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i)
 		for (integer j = H_BW; j != H_NX - H_BW; ++j)
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
-				auto A = func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t);
+				auto A = exact_average ? hydro_mms_average(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t, dx) :
+					func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t);
 				const auto nrho = U[rho_i][iii];
-				for (int M = 2; M <= INX; M *= 2) {
+				for (int M = 2; !exact_average && M <= INX; M *= 2) {
 					auto last_rho = A[rho_i];
 					if (last_rho == nrho) {
 						break;
@@ -2000,17 +2002,14 @@ timestep_t grid::compute_fluxes() {
 		physics<NDIM>::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
 	});
 
-	/******************************/
-//	hydro.set_low_order();
-	/******************************/
-	hydro.use_experiment(opts().experiment);
-	if (opts().cdisc_detect) {
-		hydro.use_disc_detect(rho_i);
-		for (int i = spc_i; i < spc_i + opts().n_species; i++) {
-			hydro.use_disc_detect(i);
+	if (opts().hydro_reconstruction == hydro_scheme::legacy) {
+		hydro.use_experiment(opts().experiment);
+		if (opts().cdisc_detect) {
+			hydro.use_disc_detect(rho_i);
+			for (int i = spc_i; i < spc_i + opts().n_species; i++) hydro.use_disc_detect(i);
 		}
+		hydro.use_smooth_recon(pot_i);
 	}
-	hydro.use_smooth_recon(pot_i);
     
   const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
   const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
@@ -2093,7 +2092,17 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 	const integer jlb = 0;
 	const integer jub = H_NX;
 
-	if (opts().problem == AMR_TEST) {
+	if (opts().problem == HYDRO_MMS) {
+		for (integer k = klb; k < kub; ++k) {
+			for (integer j = jlb; j < jub; ++j) {
+				for (integer i = ilb; i < iub; ++i) {
+					const auto cell = i * dni + j * dnj + k * dnk;
+					const auto state = hydro_mms_average(X[XDIM][cell], X[YDIM][cell], X[ZDIM][cell], t, dx);
+					for (integer f = 0; f < opts().n_fields; ++f) U[f][cell] = state[f];
+				}
+			}
+		}
+	} else if (opts().problem == AMR_TEST) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
@@ -2217,6 +2226,7 @@ void grid::compute_sources(real t, real rotational_time) {
   hpx::annotated_function([&]() {
 	auto &src = dUdt;
 	const bool direct_gravity = opts().use_multigrid_gravity();
+	const bool point_gravity = opts().gravity && !opts().use_hanawa_mullen_gravity();
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
@@ -2229,7 +2239,7 @@ void grid::compute_sources(real t, real rotational_time) {
 					src[field][iii0] = ZERO;
 				}
 				const real rho = U[rho_i][iii];
-				if (opts().gravity) {
+				if (point_gravity) {
 					src[sx_i][iii0] += rho * G[iiig][gx_i];
 					src[sy_i][iii0] += rho * G[iiig][gy_i];
 					src[sz_i][iii0] += rho * G[iiig][gz_i];
@@ -2403,22 +2413,6 @@ void grid::next_u(integer rk, real t, real dt) {
 
 	std::vector<real> du_out(opts().n_fields, ZERO);
 
-	std::vector<real> ds(NDIM, ZERO);
-	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
-#pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii = hindex(i, j, k);
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				for (integer field = 0; field != opts().n_fields; ++field) {
-					const real u1 = U[field][iii] + dUdt[field][iii0] * dt;
-					const real u0 = U0[field][h0index(i - H_BW, j - H_BW, k - H_BW)];
-					U[field][iii] = (ONE - rk_beta[rk]) * u0 + rk_beta[rk] * u1;
-				}
-			}
-		}
-	}
-
 	du_out[sx_i] += omega * U_out[sy_i] * dt;
 	du_out[sy_i] -= omega * U_out[sx_i] * dt;
 
@@ -2465,11 +2459,52 @@ void grid::next_u(integer rk, real t, real dt) {
 			}
 		}
 	}
-//#pragma GCC ivdep
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		const real out1 = U_out[field] + du_out[field];
-		const real out0 = U_out0[field];
-		U_out[field] = (ONE - rk_beta[rk]) * out0 + rk_beta[rk] * out1;
+	constexpr integer cells = INX * INX * INX;
+	const auto advance = [&](auto stage) {
+		for (integer field = 0; field < opts().n_fields; ++field) {
+			const auto start = field * (cells + 1);
+			for (int i = 0; i < INX; ++i) {
+				for (int j = 0; j < INX; ++j) {
+#pragma GCC ivdep
+					for (int k = 0; k < INX; ++k) {
+						const auto cell = h0index(i, j, k);
+						auto& u = U[field][hindex(i + H_BW, j + H_BW, k + H_BW)];
+						u = stage(U0[field][cell], u, dt * dUdt[field][cell], start + cell);
+					}
+				}
+			}
+			U_out[field] = stage(U_out0[field], U_out[field], du_out[field], start + cells);
+		}
+	};
+	if (opts().hydro_reconstruction == hydro_scheme::ppm4) {
+		if (rk == 0) {
+			if (!rk4_sum) {
+				const auto n = opts().n_fields * (cells + 1);
+				rk4_sum.reset(new real[n]);
+#ifndef NDEBUG
+				std::fill_n(rk4_sum.get(), n, std::numeric_limits<real>::signaling_NaN());
+#endif
+			}
+			advance([&](real initial, real, real delta, integer index) {
+				rk4_sum[index] = delta;
+				return initial + 0.5 * delta;
+			});
+		} else if (rk < 3) {
+			const real a = rk == 1 ? 0.5 : 1.0;
+			advance([&](real initial, real, real delta, integer index) {
+				rk4_sum[index] += 2.0 * delta;
+				return initial + a * delta;
+			});
+		} else {
+			advance([&](real initial, real, real delta, integer index) {
+				return initial + (rk4_sum[index] + delta) * (1.0 / 6.0);
+			});
+		}
+	} else {
+		const real beta = rk_beta[rk];
+		advance([beta](real initial, real current, real delta, integer) {
+			return (1.0 - beta) * initial + beta * (current + delta);
+		});
 	}
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {

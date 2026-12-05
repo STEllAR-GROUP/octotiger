@@ -35,6 +35,8 @@
 #include "octotiger/unitiger/hydro_impl/hydro_boundary_exchange.hpp"
 
 HPX_REGISTER_COMPONENT(hpx::components::managed_component<node_server>, node_server);
+using hanawa_mass_flux_action = node_server::hanawa_mass_flux_action;
+HPX_REGISTER_ACTION(hanawa_mass_flux_action);
 
 hpx::mutex node_server::node_count_mtx;
 node_count_type node_server::cumulative_node_count;
@@ -76,6 +78,21 @@ real node_server::get_rotation_count() const {
 		return rotational_time / (2.0 * M_PI);
 	}
 	return current_time;
+}
+
+grid::hanawa_mass_halo node_server::exchange_hanawa_mass_flux() {
+	grid::hanawa_mass_halo halo;
+	for (const auto f : geo::face::full_set()) {
+		const auto& neighbor = neighbors[f.to_direction()];
+		if (neighbor.empty() || nieces[f] == 1) continue;
+		hpx::apply<hanawa_mass_flux_action>(neighbor.get_unmanaged_gid(),
+			grid_ptr->hanawa_mass_plane(f), int(f.flip()), hcycle);
+	}
+	for (const auto f : geo::face::full_set()) {
+		if (!neighbors[f.to_direction()].empty() && nieces[f] != 1)
+			halo[f] = (*hanawa_mass_channels)[f].get_future(hcycle).get();
+	}
+	return halo;
 }
 
 future<void> node_server::exchange_flux_corrections() {
@@ -154,16 +171,16 @@ future<void> node_server::exchange_flux_corrections() {
 	}, "node_server::set_flux_restrict")();
 }
 
-void node_server::all_hydro_bounds() {
+void node_server::all_hydro_bounds(real time_offset) {
 	exchange_interlevel_hydro_data(); // bottom up step
-	collect_hydro_boundaries(); // interlevel step
+	collect_hydro_boundaries(false, time_offset); // interlevel step
 	send_hydro_amr_boundaries(); // up-down step
 	++hcycle;
 }
 
-void node_server::energy_hydro_bounds() {
+void node_server::energy_hydro_bounds(real time_offset) {
 	exchange_interlevel_hydro_data();
-	collect_hydro_boundaries(true);
+	collect_hydro_boundaries(true, time_offset);
 	send_hydro_amr_boundaries(true);
 	++hcycle;
 }
@@ -191,7 +208,7 @@ void node_server::exchange_interlevel_hydro_data() {
   }, "all_hydro_bounds::exchange_interlevel_hydro_data")();
 }
 
-void node_server::collect_hydro_boundaries(bool energy_only) {
+void node_server::collect_hydro_boundaries(bool energy_only, real time_offset) {
   hpx::annotated_function([&]() {
 	grid_ptr->clear_amr();
   const bool use_local_optimization = opts().optimize_local_communication;
@@ -386,7 +403,7 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
   }, "collect_hydro_boundaries::complete_hydro_amr_boundary")();
 	for (auto &face : geo::face::full_set()) {
 		if (my_location.is_physical_boundary(face)) {
-			grid_ptr->set_physical_boundaries(face, current_time);
+			grid_ptr->set_physical_boundaries(face, current_time + time_offset);
 		}
 	}
   }, "all_hydro_bounds::collect_hydro_boundaries")();
@@ -480,6 +497,8 @@ void node_server::initialize(real t, real rt) {
 	is_refined = false;
 	neighbors.resize(geo::direction::count());
 	nieces.resize(NFACE);
+	if (opts().use_hanawa_mullen_gravity())
+		hanawa_mass_channels = std::make_unique<mass_channels>();
 	current_time = t;
 	rotational_time = rt;
 	dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
@@ -504,7 +523,7 @@ void node_server::initialize(real t, real rt) {
 
   number_hydro_exchange_promises = 0;
   if (opts().optimize_local_communication) {
-    number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + static_cast<int>(opts().radiation)) + 1;
+    number_hydro_exchange_promises = (refinement_freq() + 1) * (opts().hydro_rk_stages() + 1 + static_cast<int>(opts().radiation)) + 1;
     // Cycle zero must wait for the very first publisher. Migrated nodes
     // resume with their original hcycle, which can advance by any amount.
     ready_for_hydro_exchange.emplace(0, -1);

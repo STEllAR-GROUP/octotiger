@@ -68,9 +68,15 @@ octotiger::multigrid::solve_result node_server::local_multigrid(unsigned localit
         parameters.gravitational_constant = grid_gravity_constant();
         parameters.boundary_multipole_degree = opts().boundary_multipole_degree;
         parameters.spatial_order = opts().multigrid_order;
+        parameters.hanawa_mullen = opts().gravity_backend == gravity_solver::hanawa_mullen;
+        parameters.cuda = opts().multigrid_cuda;
         // Density and G can span very different code units between checkpoints.
         parameters.absolute_tolerance = 0.0;
         mesh_fields fields;
+        if (parameters.hanawa_mullen)
+            fields.stage_potential = [&](std::size_t n) {
+                return nodes[n]->get_hydro_grid().allocate_hanawa_potential();
+            };
         fields.density = [&](std::size_t n, int i, int j, int k) {
             return nodes[n]->get_hydro_grid().get_density(i, j, k);
         };
@@ -111,11 +117,11 @@ octotiger::multigrid::solve_result node_server::local_multigrid(unsigned localit
         hydro.push_back(node->local_step(steps, &synchronize));
     }
     for (integer s = 0; s < steps && !stage_error; ++s) {
-        for (int rk = 0; rk < NRK; ++rk) {
+        for (int rk = 0; rk < opts().hydro_rk_stages(); ++rk) {
             density_ready.arrive_and_wait();
             try {
                 // The MPI cycle can block while HPX workers service hydro parcels.
-                const bool last = s + 1 == steps && rk + 1 == NRK;
+                const bool last = s + 1 == steps && rk + 1 == opts().hydro_rk_stages();
                 result = hpx::threads::run_as_os_thread(solve, last).get();
                 if (!result.converged)
                     throw std::runtime_error("Multigrid hydro stage did not converge");

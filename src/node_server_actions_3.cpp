@@ -565,6 +565,11 @@ future<real> node_client::step(integer steps) const {
 	return hpx::async<typename node_server::step_action>(get_unmanaged_gid(), steps);
 }
 
+namespace {
+// Fractions for both the RHS evaluation and the boundaries of the resulting stage.
+constexpr real rk4_time[] = {0.0, 0.5, 0.5, 1.0, 1.0};
+}
+
 void node_server::refined_step(const gravity_stage* multigrid) {
 
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
@@ -583,23 +588,27 @@ void node_server::refined_step(const gravity_stage* multigrid) {
 	local_timestep_channels[NCHILD].set_value(tstep);
 	auto dt_fut = global_timestep_channel.get_future();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	const bool rk4 = opts().hydro_reconstruction == hydro_scheme::ppm4;
+	const int stages = opts().hydro_rk_stages();
+	for (integer rk = 0; rk < stages; ++rk) {
 
 		{
 			timings::scope ts(timings_, timings::time_fmm);
 			if (multigrid) {
 				if (multigrid->wait_for_readers) multigrid->wait_for_readers();
-				if (rk + 1 < NRK) multigrid->solve();
+				if (rk + 1 < stages) multigrid->solve();
 			} else {
 				compute_fmm(DRHODT, false);
 				compute_fmm(RHO, true);
 			}
 		}
-		rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+		if (rk4 && rk == 0) dt_ = GET(dt_fut);
+		const real time_offset = rk4 ? rk4_time[rk + 1] * dt_.dt : 0.0;
+		rk + 1 == stages ? energy_hydro_bounds(time_offset) : all_hydro_bounds(time_offset);
 
 	}
 
-	dt_ = GET(dt_fut);
+	if (!rk4) dt_ = GET(dt_fut);
 	update();
 	if (multigrid) multigrid->solve();
 	if (opts().radiation) {
@@ -628,16 +637,19 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 
 	hpx::shared_future<timestep_t> dt_fut = global_timestep_channel.get_future();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	const bool rk4 = opts().hydro_reconstruction == hydro_scheme::ppm4;
+	const int stages = opts().hydro_rk_stages();
+	for (integer rk = 0; rk < stages; ++rk) {
 
 		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost),
 		hpx::annotated_function(
-				[rk, cfl0, this, dt_fut, multigrid](future<void> f) {
+				[rk, rk4, stages, cfl0, this, dt_fut, multigrid](future<void> f) {
 					GET(f);
-          size_t current_hydro_promise = hcycle % (NRK + 1);
 					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
+					grid::hanawa_mass_halo mass_halo;
+					if (opts().use_hanawa_mullen_gravity()) mass_halo = exchange_hanawa_mass_flux();
 //					a = std::max(a, grid_ptr->compute_positivity_speed_limit());
 					if (rk == 0) {
 						const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
@@ -654,7 +666,10 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 						local_timestep_channels[NCHILD].set_value(dt_);
 					}
 					hpx::annotated_function([&]() {
-					grid_ptr->compute_sources(current_time, rotational_time);
+					const real offset = rk4 && rk != 0 ? rk4_time[rk] * dt_.dt : 0.0;
+					const real omega = grid::get_omega();
+					grid_ptr->compute_sources(current_time + offset, rotational_time + (omega == 0.0 ? offset : omega * offset));
+					if (opts().use_hanawa_mullen_gravity()) grid_ptr->add_hanawa_sources(mass_halo);
 					grid_ptr->compute_dudt();
 					if (!multigrid) compute_fmm(DRHODT, false);
 					if (rk == 0) {
@@ -668,11 +683,12 @@ future<void> node_server::nonrefined_step(const gravity_stage* multigrid) {
 					}
 					grid_ptr->next_u(rk, current_time, dt_.dt);
 					if (multigrid) {
-						if (rk + 1 < NRK) multigrid->solve();
+						if (rk + 1 < stages) multigrid->solve();
 					} else {
 						compute_fmm(RHO, true);
 					}
-					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+					const real next_offset = rk4 ? rk4_time[rk + 1] * dt_.dt : 0.0;
+					rk + 1 == stages ? energy_hydro_bounds(next_offset) : all_hydro_bounds(next_offset);
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
