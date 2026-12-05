@@ -266,6 +266,14 @@ The Slurm script builds the native SM 8.0 benchmark and disables PTX JIT.
 [Queen Bee timing data](../../test_problems/multigrid_gravity/hanawa_queenbee_timings.csv) ·
 [Slurm job](../../test_problems/multigrid_gravity/hanawa_queenbee.slurm)
 
+Queen Bee job 1236485 on qbd488 verified the selected CUDA kernel in the
+multigrid solver with the project's Open MPI 5.0.11 build. The uniform and
+2:1 AMR manufactured solutions passed, including all three potential ghost
+layers. On the isolated `n=3` polytrope, refining from 64³ to 128³ cells
+gave relative L2 orders of 3.9485 for potential, 3.9055 for acceleration
+and 3.9419 for boundary-face flux. The two solves took 38 and 65 V-cycles,
+respectively, with integrated residuals below 1.6 × 10⁻¹².
+
 The H&M polytrope test integrates the independent radial potential and
 acceleration over each cell and compares the flux on each exterior face.
 The manufactured test checks the entire hydro stage cube against
