@@ -11,7 +11,7 @@ if(OCTOTIGER_WITH_CUDA)
   add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
   target_include_directories(ppm4_hydro_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
   target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST
-    OCTOTIGER_PPM4_CUDA_KERNEL=${OCTOTIGER_PPM4_CUDA_KERNEL})
+    OCTOTIGER_PPM4_CUDA_KERNEL=${ppm4_cuda_kernel})
   target_link_libraries(ppm4_hydro_cuda_test PRIVATE hydrolib CUDA::cudart)
   add_test(NAME test_problems.ppm4_hydro_cuda COMMAND ppm4_hydro_cuda_test)
   set_tests_properties(test_problems.ppm4_hydro_cuda PROPERTIES LABELS CUDA

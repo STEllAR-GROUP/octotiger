@@ -97,17 +97,26 @@ endif()
 set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel})
 
-set(OCTOTIGER_PPM4_CUDA_KERNEL "specialized" CACHE STRING "PPM4 native CUDA kernel")
-set(ppm4_cuda_choices baseline directions tiled specialized)
+set(OCTOTIGER_CUDA_ARCH "sm_50"
+  CACHE STRING "Compile for this CUDA arch" )
+set(OCTOTIGER_PPM4_CUDA_KERNEL "auto" CACHE STRING "PPM4 native CUDA kernel")
+set(ppm4_cuda_choices auto baseline directions tiled specialized)
 set_property(CACHE OCTOTIGER_PPM4_CUDA_KERNEL PROPERTY STRINGS ${ppm4_cuda_choices})
 if(NOT OCTOTIGER_PPM4_CUDA_KERNEL IN_LIST ppm4_cuda_choices)
   message(FATAL_ERROR "Unknown PPM4 CUDA kernel '${OCTOTIGER_PPM4_CUDA_KERNEL}'. Choose from ${ppm4_cuda_choices}")
 endif()
+set(ppm4_cuda_kernel "${OCTOTIGER_PPM4_CUDA_KERNEL}")
+if(ppm4_cuda_kernel STREQUAL "auto")
+  # The A100 tile uses about half the directional scratch and led the coupled benchmark.
+  # Other architectures retain the fixed-size launch schedule.
+  set(ppm4_cuda_kernel specialized)
+  if("${CMAKE_CUDA_ARCHITECTURES}" MATCHES "^80(-real|-virtual)?$" OR
+      (NOT CMAKE_CUDA_ARCHITECTURES AND OCTOTIGER_CUDA_ARCH STREQUAL "sm_80"))
+    set(ppm4_cuda_kernel tiled)
+  endif()
+endif()
 set_property(SOURCE src/unitiger/hydro_impl/ppm4_cuda_interface.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-  OCTOTIGER_PPM4_CUDA_KERNEL=${OCTOTIGER_PPM4_CUDA_KERNEL})
-
-set(OCTOTIGER_CUDA_ARCH "sm_50"
-  CACHE STRING "Compile for this CUDA arch" )
+  OCTOTIGER_PPM4_CUDA_KERNEL=${ppm4_cuda_kernel})
 
 set(OCTOTIGER_KOKKOS_SIMD_LIBRARY "KOKKOS" CACHE STRING "Choose either KOKKOS (for kokkos simd types) or STD (for std::experimental::simd.") 
 set(OCTOTIGER_KOKKOS_SIMD_EXTENSION "DISCOVER" CACHE STRING "Choose either AVX512 AVX2 VSX NEON SVE SCALAR or DISCOVER (automatic discovery)") 

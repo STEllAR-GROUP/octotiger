@@ -30,7 +30,7 @@ Median throughput is in thousands of cell updates per second on the Quadro P400.
 
 The directions kernel processes all three orientations together. The tiled kernel keeps both Riemann solves and transverse face integration within a shared-memory tile. It requires 24.9% less global scratch than the original and had the lowest throughput on the P400. At 15 fields its fused kernel used 137 registers per thread and 39,136 bytes of shared memory per thread block. The specialized kernel fixes the configured leaf width and common field counts at compile time. Its final face kernel used 126 registers per thread, down from 178 in the original. Other field counts and leaf widths have a general path.
 
-The production default is `specialized`. It led at batch eight with the original scratch size and was within 0.7% of the fastest transfer-inclusive kernel at batch one. The directions kernel uses 44.3% more scratch.
+The SM61 production default is `specialized`. It led at batch eight with the original scratch size and was within 0.7% of the fastest transfer-inclusive kernel at batch one. The directions kernel uses 44.3% more scratch.
 
 ## Measurement and verification
 
