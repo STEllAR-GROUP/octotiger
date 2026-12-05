@@ -28,6 +28,7 @@ void verify(const State& u,const X& x,double omega,Flux& flux,const Step& step) 
     // exercise distinct interleaved EOS states, rotating faces and donor fallback.
     static bool first=true;
     const int count=first ? 2 : 1, nf=static_cast<int>(u.size());
+    constexpr variant kernel=variant::OCTOTIGER_PPM4_CUDA_KERNEL;
     const layout b{N,nf};
     auto input=octotiger::ppm4::workspace(std::size_t(count)*b.input());
     auto output=octotiger::ppm4::workspace(std::size_t(count)*b.output());
@@ -74,10 +75,10 @@ void verify(const State& u,const X& x,double omega,Flux& flux,const Step& step) 
     }
     auto di=allocate<double>(std::size_t(count)*b.input());
     auto dout=allocate<double>(std::size_t(count)*b.output());
-    auto work=allocate<double>(std::size_t(count)*b.work());
+    auto work=allocate<double>(std::size_t(count)*b.work(kernel));
     auto status=allocate<int>(count);
     check(cudaMemcpy(di.get(),input.get(),std::size_t(count)*b.input()*sizeof(double),cudaMemcpyHostToDevice));
-    check(launch(b,count,di.get(),dout.get(),work.get(),status.get(),nullptr));
+    check(launch(kernel,b,count,di.get(),dout.get(),work.get(),status.get(),nullptr));
     check(cudaMemcpy(output.get(),dout.get(),std::size_t(count)*b.output()*sizeof(double),cudaMemcpyDeviceToHost));
     const auto read=[&](int slice,Flux& f,const Step& ts) {
         const double* data=output.get()+slice*b.output();

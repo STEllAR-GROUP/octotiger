@@ -334,6 +334,8 @@ cudaError_t launch(layout b,int slices,const double* in,double* out,double* tmp,
 }
 } // namespace octotiger::ppm4::gpu
 
+#include "ppm4_cuda_variants.cuh"
+
 #ifdef __NVCC__
 #pragma nv_diag_pop
 #endif

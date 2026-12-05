@@ -1,5 +1,8 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/unitiger/ppm4_block.hpp"
+#if OCTOTIGER_PPM4_CPU_KERNEL > 0
+#include "octotiger/unitiger/ppm4_cpu_candidates.hpp"
+#endif
 #ifdef PPM4_CUDA_TEST
 #include "ppm4_cuda_parity.hpp"
 #endif
@@ -87,7 +90,11 @@ std::array<double,5> errors(int n,const modes& um,const modes& fm) {
             x[0].push_back((block+i+.5)/n);x[1].push_back((j+.5)/n);x[2].push_back((k+.5)/n);
         }
         timestep step;
+#if OCTOTIGER_PPM4_CPU_KERNEL > 0
+        octotiger::ppm4::block_flux_candidate<OCTOTIGER_PPM4_CPU_KERNEL,N,BW,gas>(u,x,0.,flux,step);
+#else
         octotiger::ppm4::block_flux<N,BW,gas>(u,x,0.,flux,step);
+#endif
 #ifdef PPM4_CUDA_TEST
         ppm4_test::verify<N,gas>(u,x,0.,flux,step);
 #endif

@@ -86,6 +86,26 @@ set(OCTOTIGER_WITH_KOKKOS_HYDRO_TASKS "1" CACHE STRING "Tasks per hydro kernel l
 
 set(OCTOTIGER_ARCH_FLAG "-march=native"
   CACHE STRING "Arch flag for compilations" )
+# Choose once per build so the face loops have no runtime dispatch.
+set(OCTOTIGER_PPM4_CPU_KERNEL "paired" CACHE STRING "PPM4 host kernel")
+set(ppm4_cpu_choices baseline cached streaming paired)
+set_property(CACHE OCTOTIGER_PPM4_CPU_KERNEL PROPERTY STRINGS ${ppm4_cpu_choices})
+list(FIND ppm4_cpu_choices "${OCTOTIGER_PPM4_CPU_KERNEL}" ppm4_cpu_kernel)
+if(ppm4_cpu_kernel EQUAL -1)
+  message(FATAL_ERROR "Unknown PPM4 CPU kernel '${OCTOTIGER_PPM4_CPU_KERNEL}'. Choose from ${ppm4_cpu_choices}")
+endif()
+set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel})
+
+set(OCTOTIGER_PPM4_CUDA_KERNEL "specialized" CACHE STRING "PPM4 native CUDA kernel")
+set(ppm4_cuda_choices baseline directions tiled specialized)
+set_property(CACHE OCTOTIGER_PPM4_CUDA_KERNEL PROPERTY STRINGS ${ppm4_cuda_choices})
+if(NOT OCTOTIGER_PPM4_CUDA_KERNEL IN_LIST ppm4_cuda_choices)
+  message(FATAL_ERROR "Unknown PPM4 CUDA kernel '${OCTOTIGER_PPM4_CUDA_KERNEL}'. Choose from ${ppm4_cuda_choices}")
+endif()
+set_property(SOURCE src/unitiger/hydro_impl/ppm4_cuda_interface.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  OCTOTIGER_PPM4_CUDA_KERNEL=${OCTOTIGER_PPM4_CUDA_KERNEL})
+
 set(OCTOTIGER_CUDA_ARCH "sm_50"
   CACHE STRING "Compile for this CUDA arch" )
 
@@ -702,10 +722,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endforeach()
 endif()
 
+# Select the host ISA for the packed PPM Riemann solver even in CPU-only builds.
+separate_arguments(octotiger_host_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+if(NOT OCTOTIGER_WITH_KOKKOS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_OPTIONS ${octotiger_host_arch_options})
+endif()
+
 # Kokkos consumers need the requested host architecture flags too.
 # Clang CUDA and SYCL use CXX sources for both their host and device passes.
 if(OCTOTIGER_WITH_KOKKOS)
-  separate_arguments(octotiger_host_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
   foreach(target optionslib octolib hydrolib octotiger unitiger)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:${octotiger_host_arch_options}>")
@@ -715,16 +740,21 @@ endif()
 # Use the same arithmetic policy throughout CPU-only solver builds. Fast math
 # can reassociate cold-EOS and gravity-energy subtractions and discard finite
 # checks. Keep accelerator kernel policies separate; FMA is an explicit choice.
+if(OCTOTIGER_WITH_FAST_FP_CONTRACT)
+  set(octotiger_host_fp_contract fast)
+else()
+  set(octotiger_host_fp_contract off)
+endif()
+# The host PPM4 kernel is also callable in accelerator-enabled builds.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -fno-fast-math -ffp-contract=${octotiger_host_fp_contract})
+endif()
 set(octotiger_strict_cpu_fp OFF)
 if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
    NOT Kokkos_ENABLE_CUDA AND NOT Kokkos_ENABLE_HIP AND NOT Kokkos_ENABLE_SYCL AND
    CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
   set(octotiger_strict_cpu_fp ON)
-  if(OCTOTIGER_WITH_FAST_FP_CONTRACT)
-    set(octotiger_host_fp_contract fast)
-  else()
-    set(octotiger_host_fp_contract off)
-  endif()
   foreach(target octolib hydrolib)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math;-ffp-contract=${octotiger_host_fp_contract}>")

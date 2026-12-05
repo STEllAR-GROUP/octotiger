@@ -15,6 +15,7 @@
 
 namespace {
 using namespace octotiger::ppm4::gpu;
+constexpr auto kernel = variant::OCTOTIGER_PPM4_CUDA_KERNEL;
 using exec_type=hpx::cuda::experimental::cuda_executor;
 static const char pool_name[]="ppm4_cuda";
 using batch_pool=aggregation_pool<pool_name,exec_type,pool_strategy>;
@@ -23,7 +24,7 @@ void submit(layout b,int count,const double* host_input,double* host_output,
         double* input,double* output,double* work,int* invalid,int* status,cudaStream_t stream) {
     *status=cudaMemcpyAsync(input,host_input,std::size_t(count)*b.input()*sizeof(double),
         cudaMemcpyHostToDevice,stream);
-    if (*status==cudaSuccess) *status=launch(b,count,input,output,work,invalid,stream);
+    if (*status==cudaSuccess) *status=launch(kernel,b,count,input,output,work,invalid,stream);
     if (*status==cudaSuccess)
         *status=cudaMemcpyAsync(host_output,output,std::size_t(count)*b.output()*sizeof(double),
             cudaMemcpyDeviceToHost,stream);
@@ -73,7 +74,7 @@ timestep_t launch_ppm4_cuda(const hydro::state_type& u,const hydro::x_type& x,do
     std::vector<int,decltype(pinned_int)> error(1,pinned_int);
     recycler::cuda_aggregated_device_buffer<double,decltype(gpu)> input(count*b.input(),gpu);
     recycler::cuda_aggregated_device_buffer<double,decltype(gpu)> output(count*b.output(),gpu);
-    recycler::cuda_aggregated_device_buffer<double,decltype(gpu)> work(count*b.work(),gpu);
+    recycler::cuda_aggregated_device_buffer<double,decltype(gpu)> work(count*b.work(kernel),gpu);
     recycler::cuda_aggregated_device_buffer<int,decltype(gpu_int)> invalid(count,gpu_int);
     double* packed=host_input.data()+slice.id*b.input();
     const double* result=host_output.data()+slice.id*b.output();

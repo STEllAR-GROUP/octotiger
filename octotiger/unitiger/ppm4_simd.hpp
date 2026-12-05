@@ -13,38 +13,39 @@ using unitiger_math::max;
 using unitiger_math::min;
 using unitiger_math::sqrt;
 using pack4 = std::experimental::fixed_size_simd<double,4>;
-inline pack4 load(const double* p) {return pack4(p,std::experimental::element_aligned);}
-inline pack4 load_field(const double* p,int f) {return load(p+4*f);}
+template<class Pack>
+inline Pack load(const double* p) { return Pack(p,std::experimental::element_aligned); }
+template<class Pack>
+inline Pack load_field(const double* p,int f) { return load<Pack>(p+Pack::size()*f); }
 template<class Pack>
 struct side {
     Pack rho, inv_rho, energy, velocity, pressure, sound, transverse;
     typename unitiger_eos::lanes<Pack>::mask valid;
 };
 
-template<bool ideal, class Phys>
-side<pack4> primitive(const double* u, int nf, int dim, const pack4& face_speed) {
-    using pack = pack4;
+template<bool ideal, class Phys, class pack>
+side<pack> primitive(const double* u, int nf, int dim, const pack& face_speed) {
     using mask = typename unitiger_eos::lanes<pack>::mask;
-    const pack rho = load_field(u,Phys::rho_i);
+    const pack rho = load_field<pack>(u,Phys::rho_i);
     const pack inv = 1.0 / rho;
-    const pack m = load_field(u,Phys::sx_i+dim);
+    const pack m = load_field<pack>(u,Phys::sx_i+dim);
     const pack normal = m*inv;
     pack transverse(0.0);
     for (int d = 0; d < 3; ++d) {
         if (d == dim) continue;
-        const pack mt = load_field(u,Phys::sx_i+d);
+        const pack mt = load_field<pack>(u,Phys::sx_i+d);
         transverse += (0.5*mt)*(mt*inv);
     }
     const pack kinetic = (0.5*m)*normal + transverse;
-    const pack energy = load_field(u,Phys::egas_i);
+    const pack energy = load_field<pack>(u,Phys::egas_i);
     pack internal = energy - kinetic;
     pack pressure, sound;
     if constexpr (ideal) {
         const mask entropy = internal <= Phys::de_switch_1*energy;
-        if (std::experimental::any_of(entropy)) {
-            for (std::size_t q = 0; q < 4; ++q) {
+        if (any_of(entropy)) {
+            for (std::size_t q = 0; q < pack::size(); ++q) {
                 if (!entropy[q]) continue;
-                internal[q] = std::pow(u[4*Phys::tau_i+q], Phys::fgamma_);
+                internal[q] = std::pow(u[pack::size()*Phys::tau_i+q], Phys::fgamma_);
             }
         }
         pressure = (Phys::fgamma_-1.0)*internal;
@@ -53,11 +54,11 @@ side<pack4> primitive(const double* u, int nf, int dim, const pack4& face_speed)
         pack q(0.0);
         if (Phys::IPR_RC_ != 0.0) {
             for (int f = Phys::spc_i; f < nf; ++f)
-                q += load_field(u,f) / Phys::mu_[f-Phys::spc_i];
+                q += load_field<pack>(u,f) / Phys::mu_[f-Phys::spc_i];
             q *= Phys::IPR_IC_;
         }
         const auto thermo = unitiger_eos::recover<Phys>(rho, internal, energy,
-            load_field(u,Phys::tau_i), q);
+            load_field<pack>(u,Phys::tau_i), q);
         pressure = thermo.p;
         sound = sqrt(thermo.sound2);
     }
@@ -96,14 +97,14 @@ inline star_state<Pack> star(const side<Pack>& a, const Pack& face_speed, const 
     return {rho, energy, p, valid};
 }
 
-template<bool ideal, class Phys>
+template<bool ideal, class Phys, class pack = pack4>
 unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
-        const std::array<std::array<double,4>,3>& point, const std::array<double,4>& face_speed,
-        double* flux, std::array<double,4>& speed) {
-    using pack = pack4;
+        const std::array<std::array<double,pack::size()>,3>& point,
+        const std::array<double,pack::size()>& face_speed,
+        double* flux, std::array<double,pack::size()>& speed) {
     using mask = typename unitiger_eos::lanes<pack>::mask;
     constexpr auto choose = unitiger_eos::lanes<pack>::choose;
-    const pack w = load(face_speed.data());
+    const pack w = load<pack>(face_speed.data());
     const auto l = primitive<ideal,Phys>(left,nf,dim,w);
     const auto r = primitive<ideal,Phys>(right,nf,dim,w);
     const pack davis_l = min(l.velocity-l.sound, r.velocity-r.sound);
@@ -142,11 +143,11 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
     const mask donor = mass >= 0.0;
     pack transport = mass/choose(donor, l.rho, r.rho);
     const auto advected = [&](int f) {
-        return transport*choose(donor, load_field(left,f), load_field(right,f));
+        return transport*choose(donor, load_field<pack>(left,f), load_field<pack>(right,f));
     };
     const auto store = [&](int f, const pack& v) {
         valid &= isfinite(v);
-        v.copy_to(flux+4*f,std::experimental::element_aligned);
+        v.copy_to(flux+pack::size()*f,std::experimental::element_aligned);
     };
     pack density_flux = mass;
     if (nf > Phys::spc_i) {
@@ -162,8 +163,8 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
     }
     store(Phys::rho_i, density_flux);
     store(Phys::tau_i, advected(Phys::tau_i));
-    const pack phi = unitiger_riemann::face_potential(load_field(left,Phys::pot_i), l.inv_rho,
-                                    load_field(right,Phys::pot_i), r.inv_rho);
+    const pack phi = unitiger_riemann::face_potential(load_field<pack>(left,Phys::pot_i), l.inv_rho,
+                                    load_field<pack>(right,Phys::pot_i), r.inv_rho);
     const pack potential = density_flux*phi;
     store(Phys::pot_i, potential);
     store(Phys::egas_i, gas_flux);
@@ -173,7 +174,7 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
 #endif
     for (int d = 0; d < 3; ++d) {
         const int f = Phys::sx_i+d;
-        const pack ml = load_field(left,f), mr = load_field(right,f);
+        const pack ml = load_field<pack>(left,f), mr = load_field<pack>(right,f);
         pack momentum = advect*choose(from_left, ml, mr);
         if (d == dim) momentum = choose(upwind, momentum, mass*normal) + pressure;
         store(f, momentum);
@@ -182,11 +183,11 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
     for (int d = 0; d < 3; ++d) {
         const int j = (d+1)%3, k = (d+2)%3;
         store(Phys::lx_i+d, advected(Phys::lx_i+d)
-              + load(point[j].data())*stress[k] - load(point[k].data())*stress[j]);
+              + load<pack>(point[j].data())*stress[k] - load<pack>(point[k].data())*stress[j]);
     }
     if (unitiger_eos::lanes<pack>::all(valid)) return 0;
     unsigned failed = 0;
-    for (std::size_t lane = 0; lane < 4; ++lane)
+    for (std::size_t lane = 0; lane < pack::size(); ++lane)
         if (!valid[lane]) failed |= 1u << lane;
     return failed;
 }

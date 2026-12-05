@@ -10,7 +10,8 @@ if(OCTOTIGER_WITH_CUDA)
   find_package(CUDAToolkit REQUIRED)
   add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
   target_include_directories(ppm4_hydro_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
-  target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST)
+  target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST
+    OCTOTIGER_PPM4_CUDA_KERNEL=${OCTOTIGER_PPM4_CUDA_KERNEL})
   target_link_libraries(ppm4_hydro_cuda_test PRIVATE hydrolib CUDA::cudart)
   add_test(NAME test_problems.ppm4_hydro_cuda COMMAND ppm4_hydro_cuda_test)
   set_tests_properties(test_problems.ppm4_hydro_cuda PROPERTIES LABELS CUDA
@@ -30,6 +31,12 @@ foreach(check ppm4_hydro hanawa_sources)
   add_test(NAME test_problems.${check} COMMAND ${check}_test)
   set_tests_properties(test_problems.${check} PROPERTIES PROCESSORS 1 TIMEOUT 120)
 endforeach()
+
+target_compile_definitions(ppm4_hydro_test PRIVATE OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel}
+  "$<$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>:OCTOTIGER_HAVE_FAST_FP>")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  target_compile_options(ppm4_hydro_test PRIVATE ${octotiger_host_arch_options} -fno-fast-math -ffp-contract=${octotiger_host_fp_contract})
+endif()
 
 if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   find_package(Python3 QUIET COMPONENTS Interpreter)
