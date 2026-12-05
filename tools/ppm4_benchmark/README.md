@@ -44,7 +44,7 @@ The measured kernel choices, throughput, scratch requirements and test results a
 
 ## Coupled production timesteps
 
-Run the production Octo-Tiger build on a single allocated node. The CPU run requires Kokkos with SIMD enabled. The CUDA run requires native hydro, FMM and fourth-order multigrid CUDA support. To use a separately optimized H&M build, pass its path with `--hm-executable`.
+Run the production Octo-Tiger build on a single allocated node. The CPU run requires Kokkos with SIMD enabled. To reproduce the concurrent CPU baseline, build Kokkos with HPX enabled and configure Octo-Tiger with `-DOCTOTIGER_WITH_HYDRO_HOST_HPX_EXECUTOR=ON`, `-DOCTOTIGER_WITH_MONOPOLE_HOST_HPX_EXECUTOR=ON` and `-DOCTOTIGER_WITH_MULTIPOLE_HOST_HPX_EXECUTOR=ON`. Use one task per kernel and `-DOCTOTIGER_PPM4_CPU_KERNEL=cached` as in the measured configuration. The CUDA run requires native hydro, FMM and fourth-order multigrid CUDA support. To use a separately optimized H&M build, pass its path with `--hm-executable`.
 
 ```sh
 python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --backend cpu --output cpu-results

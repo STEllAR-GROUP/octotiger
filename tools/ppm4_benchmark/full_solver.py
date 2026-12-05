@@ -51,7 +51,8 @@ def build_info(path):
     if cache.is_file():
         for line in cache.read_text(errors="replace").splitlines():
             match = re.match(r"((?:CMAKE_(?:BUILD_TYPE|CUDA_ARCHITECTURES|(?:CXX|CUDA)_COMPILER))|"
-                             r"OCTOTIGER_(?:PPM4_\w+|WITH_(?:CUDA|KOKKOS|MULTIGRID_GRAVITY|GRIDDIM|MAX_NUMBER_FIELDS)|ARCH_FLAG))"
+                             r"OCTOTIGER_(?:PPM4_\w+|WITH_(?:CUDA|KOKKOS|MULTIGRID_GRAVITY|GRIDDIM|MAX_NUMBER_FIELDS|"
+                             r"(?:HYDRO|MONOPOLE|MULTIPOLE)_HOST_HPX_EXECUTOR)|ARCH_FLAG))"
                              r":[^=]+=(.+)$", line)
             if match:
                 settings[match[1]] = match[2]

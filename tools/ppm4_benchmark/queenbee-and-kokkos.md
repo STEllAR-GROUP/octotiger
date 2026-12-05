@@ -1,14 +1,23 @@
 # Hanawa–Mullen versus legacy PPM+FMM on MrCharlie and Queen Bee
 
-For a complete self-gravitating step on a 32³ mesh, H&M took 15.2% less time than legacy PPM+FMM on eight MrCharlie cores. On Queen Bee’s A100, the fastest measured H&M configuration took 28.2 times as long as legacy. Each row compares one H&M hydro kernel against interleaved legacy trials on the same hardware.
+With concurrent Kokkos SIMD on eight MrCharlie cores, legacy PPM+FMM took 0.273 s per step on a 32³ mesh. The same solver took 0.0640 s using native CUDA on Queen Bee’s A100, a 4.27× speedup. The original 42.2× cross-machine ratio used a serialized Kokkos CPU configuration. For the complete H&M hydro and gravity solver, the eight-core time was 2.289 s and the A100 time was 1.805 s.
 
 | Backend and H&M hydro kernel | Legacy PPM+FMM, seconds/step | H&M hydro+Poisson, seconds/step | H&M time / legacy time |
 |---|---:|---:|---:|
-| MrCharlie, Kokkos SIMD, cached primitives | 2.7001 [2.6872–2.7229] | **2.2900** [2.2507–2.3318] | 0.848× |
+| MrCharlie, Kokkos SIMD with HPX executors, cached primitives | **0.2734** [0.2701–0.2772] | 2.2887 [2.2531–2.3426] | 8.37× |
+| MrCharlie, Kokkos SIMD with shared Serial executor, cached primitives | 2.7001 [2.6872–2.7229] | **2.2900** [2.2507–2.3318] | 0.848× |
 | Queen Bee A100, native CUDA, shared tile | 0.06400 [0.06311–0.06496] | **1.80498** [1.74104–1.83342] | 28.20× |
 | Queen Bee A100, native CUDA, parallel directions | 0.06326 [0.06303–0.06396] | 1.83340 [1.80991–1.87025] | 28.98× |
 
-Values are medians with the minimum and maximum in brackets, from four trials per solver in each row. The A100 finalists ran within a single allocation on qbd496, in the order parallel directions, tiled, tiled, parallel directions. Each group ran two trials of each solver in alternating order. The median of the actual mean H&M launch sizes was 4.78 leaves for tiled and 4.79 for parallel directions, with a maximum batch size of eight. The tiled median step time was 1.55% lower, although the trial ranges overlapped. It used 47.9% less global scratch per leaf. A production build targeting only SM80 now selects tiled with the default `OCTOTIGER_PPM4_CUDA_KERNEL=auto`. An explicit setting such as `directions` overrides it. [All 24 full-step trials](full-step-trials.csv)
+Values are medians with the minimum and maximum in brackets, from four trials per solver in each row. The A100 finalists ran within a single allocation on qbd496, in the order parallel directions, tiled, tiled, parallel directions. Each group ran two trials of each solver in alternating order. The median of the actual mean H&M launch sizes was 4.78 leaves for tiled and 4.79 for parallel directions, with a maximum batch size of eight. The tiled median step time was 1.55% lower, although the trial ranges overlapped. It used 47.9% less global scratch per leaf. A production build targeting only SM80 now selects tiled with the default `OCTOTIGER_PPM4_CUDA_KERNEL=auto`. An explicit setting such as `directions` overrides it. [All 32 full-step trials](full-step-trials.csv)
+
+## Why the original CPU baseline was slow
+
+The original eight-worker run selected the Kokkos Serial backend for legacy hydro and both FMM kernels. In HPX-Kokkos 0.4.1, an independent Serial executor default-constructs the Kokkos execution space. In Kokkos 4.5.1 those objects use the same underlying instance, whose mutex covers the parallel loop. The measured legacy rate therefore included workers contending for the same execution space. With one, two, four and eight pinned workers, legacy took 1.269, 1.713, 2.592 and 2.705 s per step, respectively. These shorter diagnostic runs used four steps with the last two timed, two trials per worker count.
+
+As a control, we changed only the execution space passed to the legacy hydro and FMM loop policies and repeated the original eight-step experiment. Using the shared instance took 2.687 s per step. Giving each worker its own Serial instance yielded 0.272 and 0.269 s in two runs. FMM and hydro block counts and all 15 printed field norms matched. The **HPX executor** row above uses Octo-Tiger’s supported build options and the production kernels, with four independent trials for each solver. [Reproduction settings](README.md)
+
+H&M has a separate bottleneck. In an eight-worker CPU replay, 2.159 s of its 2.294 s step was inside the Poisson solves, including 1.778 s evaluating isolated physical boundaries. There were nine Poisson solves per two timed steps. The degree-eight multipole boundary evaluation runs on the host even when the high-order stencil runs on the GPU. The original A100 pilot also recorded a fixed-mesh regrid plus gravity solve with a median of 0.442 s for H&M versus 0.0124 s for legacy FMM over the last four passes. Those outer passes are outside the step timer. The archived A100 data do not resolve individual Poisson phases.
 
 ## What a step includes
 
