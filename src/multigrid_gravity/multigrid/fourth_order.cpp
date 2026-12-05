@@ -283,8 +283,7 @@ void FourthOrderHalo::volume_operator() {
         }
     } else
 #endif
-        for (const auto& b : volume_blocks_)
-            hanawa_cpu(b, !uniform_);
+        hanawa_cpu(volume_blocks_.data(), volume_blocks_.size(), !uniform_);
     if (uniform_) {
         for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
             auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));

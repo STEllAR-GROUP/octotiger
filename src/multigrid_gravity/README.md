@@ -164,6 +164,78 @@ mpiexec -n 2 ./build-mg/multigrid_gravity_hanawa
 mpiexec -n 2 ./build-mg/multigrid_gravity_hanawa --cuda
 ```
 
+#### Comparing the H&M stencil kernels
+
+The standalone benchmark times a full pass over leaf blocks for two operators.
+The uniform operator writes one Laplacian per cell. The adaptive operator writes
+the three normal acceleration face arrays that feed flux matching. It reports
+median and quartile times in microseconds. CUDA full-pass timing includes host
+packing, both PCIe transfers, execution and unpacking. The separate CUDA event
+measurement repeats kernels on device-resident chunks in a single stream.
+
+| Variant | SIMD implementation | CUDA implementation |
+| --- | --- | --- |
+| 0 | Original vectorized rows, one pass per face orientation | Original axial halo packing and shared-memory tile at block width 8 |
+| 1 | Contiguous SIMD rows, grouping near and far neighbors for the Laplacian and writing faces one slab at a time | Direct cached reads from contiguous x rows with compact axial ghosts |
+| 2 | A rolling five-plane window of x vectors | Warp shuffles for x neighbors, with one thread writing a cell's lower faces |
+| 3 | Three directional sweeps reusing first differences | Four successive z cells per thread, with a five-value register window |
+
+The three new CUDA kernels share a compact layout with the same transfer
+volume as the original. At block width 8 each block uploads 10,248 bytes.
+The Laplacian downloads 4,096 bytes and the faces download 13,824 bytes.
+Buffer capacity and stream count are the same for every variant.
+
+MrCharlie medians for 2,048 leaves of 8³ cells each are in milliseconds per
+pass. The host was pinned to one Xeon Gold 5118 core on the Quadro P400's NUMA
+node. The SIMD numbers use GCC 13.3 and `-march=native`. The device build
+used CUDA 12.0 and SM 6.1. Each measurement used 16 samples with rotated
+variant order after warmup, under the host benchmark lock. CUDA runs also
+held the GPU lock.
+
+| Variant | SIMD Laplacian | SIMD faces | CUDA full Laplacian | CUDA full faces |
+| --- | ---: | ---: | ---: | ---: |
+| 0 (original) | 3.248 | 4.658 | 8.242 | 11.988 |
+| 1 | 2.922 | 4.692 | 6.203 | 9.953 |
+| 2 | 3.430 | 6.151 | 6.308 | 9.287 |
+| 3 | 3.176 | 5.602 | 5.987 | 8.862 |
+
+At 64 leaves, first-difference SIMD sweeps took 43.1 µs for the Laplacian
+versus 56.9 µs for the original. At 512 leaves, contiguous SIMD rows took
+424 µs versus 497 µs. For batched faces, the original CPU row pass and the
+slab implementation were within about 1% at 512 and 2,048 leaves.
+The CSV includes all six batch sizes, AVX2-only builds, device-resident times,
+quartiles and maximum absolute errors. [MrCharlie timings](../../test_problems/multigrid_gravity/hanawa_mrcharlie_timings.csv)
+
+As an end-to-end comparison, the 64³ `n=3` polytrope sphere test used one
+MPI rank on the same core and converged in 38 cycles with both executables.
+Four interleaved runs after one warmup per executable gave wall-time medians
+of 6.41 s for both CPU versions and 6.68 s versus 6.58 s for the original
+and selected CUDA versions. These times include process startup, density
+quadrature, the complete multigrid solve, and evaluation of the reference.
+
+The production selection for 8³ blocks uses first-difference sweeps on AVX-512
+for up to 64 local blocks of a uniform mesh and contiguous SIMD rows above that.
+For a single block the CPU face operator uses rolling planes, as does the AVX2
+Laplacian. Larger AVX2 batches and batched CPU face operators use the original
+rows. CUDA uses direct reads for a single block and the z sweep for larger
+batches. Other block widths use the original stencil. The benchmark target
+builds all alternatives independently of the application.
+
+To reproduce on a CUDA-capable machine, configure a Release build with
+`-DOCTOTIGER_WITH_CUDA=ON`, the desired `CMAKE_CUDA_ARCHITECTURES` and
+`-DOCTOTIGER_ARCH_FLAG=-march=native`. Choose an idle physical core on the
+GPU's NUMA node. Each executable invocation checks every output against the
+long-double stencil on ordinary potentials and potentials offset by 10¹².
+NaNs in unused diagonal ghosts expose accidental reads outside the axial stencil.
+
+```sh
+cmake --build build-mg --target multigrid_gravity_hanawa_bench
+for blocks in 1 4 16 64 512 2048; do
+    taskset -c 4 build-mg/multigrid_gravity_hanawa_bench cpu "$blocks" 16 25
+    taskset -c 4 build-mg/multigrid_gravity_hanawa_bench cuda "$blocks" 16 25
+done
+```
+
 The H&M polytrope test integrates the independent radial potential and
 acceleration over each cell and compares the flux on each exterior face.
 The manufactured test checks the entire hydro stage cube against

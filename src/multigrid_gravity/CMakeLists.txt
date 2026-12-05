@@ -17,7 +17,6 @@ add_library(octotiger_multigrid_gravity
   oct_node/oct_node.cpp
   multigrid/multigrid.cpp
   multigrid/fourth_order.cpp
-  multigrid/hanawa_kernel.cpp
   multigrid/multigrid_static.cpp
   poisson/poisson.cpp
   solve.cpp)
@@ -26,9 +25,14 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # The native application embeds this archive in its shared HPX component.
   set_target_properties(octotiger_multigrid_gravity PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
-target_compile_definitions(octotiger_multigrid_gravity PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
 target_include_directories(octotiger_multigrid_gravity PUBLIC "${octotiger_root}")
 target_link_libraries(octotiger_multigrid_gravity PUBLIC MPI::MPI_CXX)
+
+set(multigrid_examples "${octotiger_root}/test_problems/multigrid_gravity")
+add_executable(multigrid_gravity_hanawa_bench EXCLUDE_FROM_ALL "${multigrid_examples}/hanawa_bench.cpp")
+target_compile_features(multigrid_gravity_hanawa_bench PRIVATE cxx_std_17)
+target_include_directories(multigrid_gravity_hanawa_bench PRIVATE "${octotiger_root}")
+target_compile_definitions(multigrid_gravity_hanawa_bench PRIVATE OCTOTIGER_MG_BENCHMARK)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
   separate_arguments(mg_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
@@ -36,12 +40,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
 endif()
 if(OCTOTIGER_WITH_CUDA)
   enable_language(CUDA)
-  target_sources(octotiger_multigrid_gravity PRIVATE multigrid/hanawa_cuda.cu)
-  target_compile_definitions(octotiger_multigrid_gravity PRIVATE OCTOTIGER_MG_CUDA)
-  set_target_properties(octotiger_multigrid_gravity PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 endif()
+foreach(target IN ITEMS octotiger_multigrid_gravity multigrid_gravity_hanawa_bench)
+  target_sources(${target} PRIVATE multigrid/hanawa_kernel.cpp)
+  target_compile_definitions(${target} PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
+  if(OCTOTIGER_WITH_CUDA)
+    target_sources(${target} PRIVATE multigrid/hanawa_cuda.cu)
+    target_compile_definitions(${target} PRIVATE OCTOTIGER_MG_CUDA)
+    set_target_properties(${target} PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  endif()
+endforeach()
 
-set(multigrid_examples "${octotiger_root}/test_problems/multigrid_gravity")
 add_executable(multigrid_gravity_sphere "${multigrid_examples}/sphere.cpp")
 target_compile_definitions(multigrid_gravity_sphere PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
 target_link_libraries(multigrid_gravity_sphere PRIVATE octotiger_multigrid_gravity)

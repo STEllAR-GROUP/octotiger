@@ -28,7 +28,7 @@ __host__ __device__ inline void halo_coordinates(int q, int& i, int& j, int& k) 
     j = axis == 1 ? normal : axis == 0 ? u : v;
     k = axis == 2 ? normal : v;
 }
-__device__ inline double get(const double* a, int i, int j, int k) {
+[[maybe_unused]] __device__ inline double get(const double* a, int i, int j, int k) {
     if constexpr (shared_tile)
         return a[wide_index(i, j, k)];
     int axis, normal, u, v;
@@ -107,6 +107,34 @@ void pack(const HanawaBlock& b, double* output) {
         output[cells + q] = b.phi[wide_index(i, j, k)];
     }
 }
+#include "hanawa_cuda_pencils.cuh"
+
+enum Kernel { tiled, direct, shuffle, z_sweep };
+#ifdef OCTOTIGER_MG_BENCHMARK
+constexpr bool compare_kernels = true;
+#else
+constexpr bool compare_kernels = false;
+#endif
+
+template <bool Faces, Kernel kernel>
+void launch(int size, const double* input, double* output, cudaStream_t stream) {
+    constexpr int count = Faces ? 3 * faces : cells;
+    constexpr int threads = 128;
+    constexpr int sweep_threads = plane >= threads ? threads : (plane + 31) / 32 * 32;
+    if constexpr (kernel == tiled) {
+        const dim3 grid(size, shared_tile ? 1 : (count + 255) / 256);
+        constexpr int shared = shared_tile ? w * w * w * sizeof(double) : 0;
+        evaluate<Faces><<<grid, 256, shared, stream>>>(input, output);
+    } else if constexpr (kernel == direct) {
+        evaluate_direct<Faces><<<dim3(size, (count + threads - 1) / threads), threads, 0, stream>>>(input, output);
+    } else if constexpr (kernel == shuffle) {
+        evaluate_shuffle<Faces><<<dim3(size, (cells + threads - 1) / threads), threads, 0, stream>>>(input, output);
+    } else {
+        const dim3 grid(size, (plane + sweep_threads - 1) / sweep_threads, (n + sweep_depth - 1) / sweep_depth);
+        evaluate_z_sweep<Faces><<<grid, sweep_threads, 0, stream>>>(input, output);
+    }
+    checked(cudaGetLastError());
+}
 void unpack(const HanawaBlock& b, const double* input, bool fluxes) {
     if (!fluxes) {
         std::copy_n(input, cells, b.fz);
@@ -143,9 +171,12 @@ struct Slot {
 
 struct HanawaCuda::Impl {
     std::array<Slot, 2> slot;
-    int capacity, count, device;
+    int capacity, count, device, variant;
     bool fluxes;
-    Impl(std::size_t blocks, bool f, int rank) : count(f ? 3 * faces : cells), fluxes(f) {
+    Impl(std::size_t blocks, bool f, int rank, int v)
+        : count(f ? 3 * faces : cells), variant(v), fluxes(f) {
+        if (v < 0 || v > 3)
+            throw std::invalid_argument("Unknown Hanawa-Mullen CUDA kernel variant");
         int devices;
         checked(cudaGetDeviceCount(&devices));
         if (!devices)
@@ -172,6 +203,45 @@ struct HanawaCuda::Impl {
         }
     }
     ~Impl() { cudaSetDevice(device); }
+    void upload(Slot& s, const HanawaBlock* blocks, int size) const {
+        auto fill = [&](auto pack_block) {
+            for (int j = 0; j < size; ++j) {
+                pack_block(blocks[j], s.hi + j * packed);
+                s.hi[size * packed + j] = blocks[j].inverse_h;
+            }
+        };
+        if constexpr (!compare_kernels && n == 8)
+            fill(pack_pencils);
+        else if constexpr (!compare_kernels)
+            fill(pack);
+        else if (variant == tiled)
+            fill(pack);
+        else
+            fill(pack_pencils);
+        checked(cudaMemcpyAsync(s.di, s.hi, std::size_t(size) * (packed + 1) * sizeof(double),
+                                cudaMemcpyHostToDevice, s.stream));
+    }
+    template <bool Faces> void evaluate(Slot& s, int size) const {
+        if constexpr (!compare_kernels && n != 8) {
+            return launch<Faces, tiled>(size, s.di, s.dout, s.stream);
+        } else {
+            if constexpr (compare_kernels) {
+                if (variant == tiled)
+                    return launch<Faces, tiled>(size, s.di, s.dout, s.stream);
+                if (variant == shuffle)
+                    return launch<Faces, shuffle>(size, s.di, s.dout, s.stream);
+            }
+            if (variant == direct)
+                return launch<Faces, direct>(size, s.di, s.dout, s.stream);
+            launch<Faces, z_sweep>(size, s.di, s.dout, s.stream);
+        }
+    }
+    void evaluate_batch(Slot& s, int size) const {
+        if (fluxes)
+            evaluate<true>(s, size);
+        else
+            evaluate<false>(s, size);
+    }
     void finish(Slot& s) {
         if (!s.active)
             return;
@@ -182,8 +252,13 @@ struct HanawaCuda::Impl {
     }
 };
 
+// A single 8³ block favors parallelism across outputs; batched blocks reuse z neighbors.
 HanawaCuda::HanawaCuda(std::size_t blocks, bool faces, int rank)
-    : impl_(std::make_unique<Impl>(blocks, faces, rank)) {}
+    : impl_(std::make_unique<Impl>(blocks, faces, rank, n != 8 ? tiled : blocks == 1 ? direct : z_sweep)) {}
+#ifdef OCTOTIGER_MG_BENCHMARK
+HanawaCuda::HanawaCuda(std::size_t blocks, bool faces, int rank, int variant)
+    : impl_(std::make_unique<Impl>(blocks, faces, rank, variant)) {}
+#endif
 HanawaCuda::~HanawaCuda() = default;
 void HanawaCuda::apply(const HanawaBlock* blocks, std::size_t total) {
     auto& impl = *impl_;
@@ -192,19 +267,8 @@ void HanawaCuda::apply(const HanawaBlock* blocks, std::size_t total) {
         auto& s = impl.slot[batch % 2];
         impl.finish(s);
         const int size = std::min<std::size_t>(total - base, impl.capacity);
-        for (int j = 0; j < size; ++j) {
-            pack(blocks[base + j], s.hi + j * packed);
-            s.hi[size * packed + j] = blocks[base + j].inverse_h;
-        }
-        checked(cudaMemcpyAsync(s.di, s.hi, std::size_t(size) * (packed + 1) * sizeof(double),
-                                cudaMemcpyHostToDevice, s.stream));
-        const dim3 grid(size, shared_tile ? 1 : (impl.count + 255) / 256);
-        const std::size_t shared = shared_tile ? w * w * w * sizeof(double) : 0;
-        if (impl.fluxes)
-            evaluate<true><<<grid, 256, shared, s.stream>>>(s.di, s.dout);
-        else
-            evaluate<false><<<grid, 256, shared, s.stream>>>(s.di, s.dout);
-        checked(cudaGetLastError());
+        impl.upload(s, blocks + base, size);
+        impl.evaluate_batch(s, size);
         checked(cudaMemcpyAsync(s.ho, s.dout, std::size_t(size) * impl.count * sizeof(double),
                                 cudaMemcpyDeviceToHost, s.stream));
         s.blocks = blocks + base;
@@ -213,4 +277,34 @@ void HanawaCuda::apply(const HanawaBlock* blocks, std::size_t total) {
     for (auto& s : impl.slot)
         impl.finish(s);
 }
+
+#ifdef OCTOTIGER_MG_BENCHMARK
+double HanawaCuda::benchmark_device(const HanawaBlock* blocks, std::size_t total, int repeats) {
+    if (repeats < 1)
+        throw std::invalid_argument("CUDA kernel benchmark needs at least one repetition");
+    auto& impl = *impl_;
+    checked(cudaSetDevice(impl.device));
+    struct Event {
+        cudaEvent_t id;
+        Event() { checked(cudaEventCreate(&id)); }
+        ~Event() { cudaEventDestroy(id); }
+    } start, stop;
+    double elapsed = 0.;
+    auto& s = impl.slot.front();
+    for (std::size_t base = 0; base < total; base += impl.capacity) {
+        const int size = std::min<std::size_t>(total - base, impl.capacity);
+        impl.upload(s, blocks + base, size);
+        impl.evaluate_batch(s, size);
+        checked(cudaEventRecord(start.id, s.stream));
+        for (int iter = 0; iter < repeats; ++iter)
+            impl.evaluate_batch(s, size);
+        checked(cudaEventRecord(stop.id, s.stream));
+        checked(cudaEventSynchronize(stop.id));
+        float milliseconds;
+        checked(cudaEventElapsedTime(&milliseconds, start.id, stop.id));
+        elapsed += milliseconds;
+    }
+    return elapsed * 1.e-3 / repeats;
+}
+#endif
 }

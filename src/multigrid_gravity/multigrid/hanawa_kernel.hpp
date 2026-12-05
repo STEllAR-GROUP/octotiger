@@ -11,7 +11,11 @@ struct HanawaBlock {
     double* fz;        // dense N x N x (N+1), or N^3 Laplacian
     double inverse_h;
 };
-void hanawa_cpu(const HanawaBlock&, bool faces);
+void hanawa_cpu(const HanawaBlock*, std::size_t blocks, bool faces);
+#ifdef OCTOTIGER_MG_BENCHMARK
+// 0 selects the original row-vectorized operator; 1 through 3 select alternatives.
+void hanawa_cpu_variant(const HanawaBlock&, bool faces, int variant);
+#endif
 double hanawa_face(const double* positive, int stride, double inverse_h);
 
 #ifdef OCTOTIGER_MG_CUDA
@@ -23,6 +27,10 @@ public:
     HanawaCuda(std::size_t blocks, bool faces, int local_rank);
     ~HanawaCuda();
     void apply(const HanawaBlock*, std::size_t blocks);
+#ifdef OCTOTIGER_MG_BENCHMARK
+    HanawaCuda(std::size_t blocks, bool faces, int local_rank, int variant);
+    double benchmark_device(const HanawaBlock*, std::size_t blocks, int repeats);
+#endif
 };
 #endif
 }
