@@ -10,6 +10,7 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=lambda arg: Path(arg).resolve())
+    parser.add_argument("--hydro-reconstruction", choices=("ppm4", "ppm4_ssprk104"), default="ppm4")
     parser.add_argument("--levels", nargs="+", type=int, default=[1, 2, 3])
     parser.add_argument("--time", type=float, default=0.08)
     parser.add_argument("--threads", type=int, default=2)
@@ -27,7 +28,8 @@ def main():
             run.mkdir()
             command = [
                 str(args.executable), f"--hpx:threads={args.threads}", "--hpx:bind=none",
-                "--hpx:localities=1", "--problem=HYDRO_MMS", "--hydro_reconstruction=ppm4",
+                "--hpx:localities=1", "--problem=HYDRO_MMS",
+                f"--hydro_reconstruction={args.hydro_reconstruction}",
                 "--hydro_device_kernel_type=OFF", "--gravity=off", "--unigrid=on",
                 "--disable_output=on", "--disable_diagnostics=on", "--n_species=1",
                 f"--min_level={level}", f"--max_level={level}", f"--stop_time={args.time}",

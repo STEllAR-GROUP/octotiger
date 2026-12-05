@@ -62,7 +62,13 @@ In this mode each timed step includes reconstruction, fluxes, state updates, hyd
 
 The default workload evolves a 32³ self-gravitating domain on 64 uniform leaves. The initial density is a diagonal sinusoid of amplitude 0.2 on a background of one, with pressure one and initial velocity (0.35, 0.35, 0.35). Both methods use the same analytic cell-average hydro boundary values of the force-free translating wave. The 15 evolved fields include five species, with all mass initially in the first. Each trial advances eight steps of 0.001 using eight HPX workers. Three independently started trials alternate the launch order. The CUDA configuration uses one GPU, one executor, a maximum of eight hydro blocks per launch and GPU root handling for both methods.
 
-Root wall-clock timings bracket each two-step advance. The summary discards the first two steps and divides the remaining elapsed time by six. This includes hydro and gravity, halo exchanges, stage synchronization, and the initial multigrid solve of each group. Startup, outer-loop regrids, diagnostics and file output are outside the interval. The amortized stage time divides the advance cost by three for legacy PPM/SSPRK3 plus FMM or four for PPM4/classical RK4 plus H&M multigrid.
+To compare the ten-stage SSPRK(10,4) with classical RK4 and legacy SSPRK3, add
+`--methods legacy hanawa_mullen ssprk104` to a hydro-only run. The benchmark
+rotates their launch order across trials. In Octo-Tiger itself, select
+`--hydro_reconstruction=ppm4_ssprk104`. The `ppm4` setting selects classical RK4.
+[Ten-stage timings and convergence](ssprk104.md)
+
+Root wall-clock timings bracket each two-step advance. The summary discards the first two steps and divides the remaining elapsed time by six. This includes hydro and gravity, halo exchanges, stage synchronization, and the initial multigrid solve of each group. Startup, outer-loop regrids, diagnostics and file output are outside the interval. The amortized stage time divides the advance cost by the number of stages. Legacy SSPRK3 uses three, classical RK4 uses four, and SSPRK(10,4) uses ten.
 
 The runner checks every timestep, final time, leaf count, finite CFL speeds, finite field deviations, and material density consistency. The final field values in `metrics.json` are volume-averaged absolute deviations from the force-free analytic wave. In this self-gravitating run they measure the evolved physical signal. The production H&M solver requires a residual at most 10⁻¹⁰ times the source norm for each solve. Legacy FMM uses opening angle 0.5. HPX counters verify the hydro backend, number of block-stage updates and the FMM compute backend. GPU counters give the achieved mean blocks per hydro launch.
 

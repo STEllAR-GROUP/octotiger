@@ -14,8 +14,8 @@ import subprocess
 import time
 
 
-METHODS = ("legacy", "hanawa_mullen")
-STAGES = {"legacy": 3, "hanawa_mullen": 4}
+RECONSTRUCTION = {"legacy": "legacy", "hanawa_mullen": "ppm4", "ssprk104": "ppm4_ssprk104"}
+STAGES = {"legacy": 3, "hanawa_mullen": 4, "ssprk104": 10}
 STEP = re.compile(r"^(\d+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)\s+([-+\d.eE]+)$")
 BATCH = re.compile(r"^advance_batch first=(\d+) last=(\d+) seconds=(\S+)$")
 COUNTER = re.compile(r"^/octotiger\{locality#0/total\}/compute/(?:gpu|cpu)/(\w+),"
@@ -60,11 +60,13 @@ def build_info(path):
 
 
 def gravity_backend(args, method):
-    return "off" if args.hydro_only else {"legacy": "fmm", "hanawa_mullen": "hanawa_mullen"}[method]
+    if args.hydro_only:
+        return "off"
+    return "fmm" if method == "legacy" else "hanawa_mullen"
 
 
 def command(args, method, level):
-    exe = args.hm_executable if method == "hanawa_mullen" else args.executable
+    exe = args.executable if method == "legacy" else args.hm_executable
     cuda = args.backend == "cuda"
     gravity = gravity_backend(args, method)
     flags = [
@@ -75,7 +77,7 @@ def command(args, method, level):
         f"--stop_step={args.steps-1}", f"--stop_time={args.steps*args.dt:.16g}",
         f"--hard_dt={args.dt:.16g}", "--disable_diagnostics=on", "--disable_output=on",
         "--disable_analytic=off", "--print_times_per_timestep=on",
-        "--hydro_reconstruction=" + ("ppm4" if method == "hanawa_mullen" else "legacy"),
+        "--hydro_reconstruction=" + RECONSTRUCTION[method],
         "--gravity=" + gravity,
     ]
     for family in ("hydro", "monopole", "multipole"):
@@ -144,7 +146,7 @@ def read_metrics(run, args, method, level):
                 f"expected {args.threads} distinct physical worker cores; saw {workers}")
     cuda = args.backend == "cuda"
     gravity = gravity_backend(args, method)
-    expected = {"hydro_reconstruction": "ppm4" if method == "hanawa_mullen" else "legacy",
+    expected = {"hydro_reconstruction": RECONSTRUCTION[method],
                 "gravity": gravity,
                 "problem": "HYDRO_MMS", "n_species": "5"}
     for family in ("hydro", "monopole", "multipole"):
@@ -200,6 +202,8 @@ def main():
     parser.add_argument("--hm-executable", type=lambda arg: Path(arg).resolve())
     parser.add_argument("--backend", required=True, choices=("cpu","cuda"))
     parser.add_argument("--hydro-only", action="store_true", help="disable self-gravity for both methods")
+    parser.add_argument("--methods", nargs="+", choices=RECONSTRUCTION,
+                        default=["legacy","hanawa_mullen"], help="methods in the first trial's launch order")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--levels", nargs="+", type=int, default=[2])
     parser.add_argument("--threads", type=int, default=8)
@@ -211,7 +215,7 @@ def main():
     parser.add_argument("--trials", type=int, default=3)
     args = parser.parse_args()
     args.hm_executable = args.hm_executable or args.executable
-    if (min(args.levels)<0 or len(set(args.levels))!=len(args.levels) or
+    if (len(set(args.methods)) != len(args.methods) or min(args.levels)<0 or len(set(args.levels))!=len(args.levels) or
             args.warmup<0 or args.warmup%2 or args.steps<=args.warmup or args.steps%2 or
             min(args.threads,args.trials,args.batch,args.executors)<1 or not (0<args.dt<math.inf)):
         parser.error("invalid mesh, run count, timestep or two-step batch boundaries")
@@ -226,7 +230,8 @@ def main():
     trials = []
     for level in args.levels:
         for trial in range(args.trials):
-            for method in (METHODS if trial%2==0 else reversed(METHODS)):
+            first = trial % len(args.methods)
+            for method in args.methods[first:] + args.methods[:first]:
                 run = args.output / f"level{level}-trial{trial+1}-{method}"
                 run.mkdir()
                 cmd = command(args,method,level)
@@ -255,14 +260,16 @@ def main():
                          "gravity"))
         for level in args.levels:
             medians = {m:statistics.median(t["seconds_per_step"] for t in trials if t["level"]==level and t["method"]==m)
-                       for m in METHODS}
-            for method in METHODS:
+                       for m in args.methods}
+            for method in args.methods:
                 subset=[t for t in trials if t["method"]==method and t["level"]==level]
                 values=[t["seconds_per_step"] for t in subset]
                 batches=[t["mean_gpu_batch"] for t in subset if t["mean_gpu_batch"] is not None]
+                comparison = "hanawa_mullen" if method == "legacy" else method
+                ratio = medians[comparison]/medians["legacy"] if comparison in medians and "legacy" in medians else ""
                 writer.writerow((args.backend,8*2**level,method,len(values),min(values),medians[method],
                                  max(values),medians[method]/STAGES[method],statistics.median(batches) if batches else "",
-                                 medians["hanawa_mullen"]/medians["legacy"],gravity_backend(args,method)))
+                                 ratio,gravity_backend(args,method)))
 
 
 if __name__=="__main__":

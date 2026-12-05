@@ -128,7 +128,7 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
-	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy or ppm4 with classical RK4")
+	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), or ppm4_ssprk104 (SSPRK(10,4))")
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
 	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
@@ -266,7 +266,7 @@ bool options::process_options(int argc, char *argv[]) {
 			vm["hydro_reconstruction"].defaulted());
 	}
 	n_fields = n_species + spc_i;
-	if (hydro_reconstruction == hydro_scheme::ppm4 && hydro_device_kernel_type != OFF && hydro_device_kernel_type != CUDA)
+	if (use_ppm4() && hydro_device_kernel_type != OFF && hydro_device_kernel_type != CUDA)
 		throw std::invalid_argument("PPM4 hydro supports --hydro_device_kernel_type=OFF or CUDA");
 	if (gravity_backend == gravity_solver::hanawa_mullen) {
 		if (!vm["multigrid_order"].defaulted() && multigrid_order != 4)

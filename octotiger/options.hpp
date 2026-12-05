@@ -12,6 +12,7 @@
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/options_enum.hpp"
 #include "octotiger/real.hpp"
+#include "octotiger/unitiger/ssprk104.hpp"
 
 #include <hpx/include/naming.hpp>
 
@@ -29,7 +30,7 @@ COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVIN
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
 namespace hydro_scheme {
-	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4);
+	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4, ppm4_ssprk104);
 }
 
 enum class gravity_solver : unsigned char { fmm, multigrid, hanawa_mullen };
@@ -54,7 +55,11 @@ public:
 	bool multigrid_cuda = false;
 	bool hydro;
 	hydro_scheme::reconstruction hydro_reconstruction = hydro_scheme::legacy;
-	int hydro_rk_stages() const { return hydro_reconstruction == hydro_scheme::ppm4 ? 4 : NRK; }
+	bool use_ppm4() const { return hydro_reconstruction != hydro_scheme::legacy; }
+	int hydro_rk_stages() const {
+		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ? hydro_scheme::ssprk104::stages :
+			use_ppm4() ? 4 : NRK;
+	}
 	bool radiation;
 	real grad_rho_refine;
 	real clight_retard;

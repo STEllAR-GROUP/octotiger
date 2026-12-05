@@ -123,10 +123,16 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 			if (read_hydro_reconstruction) {
 				constexpr char key[] = "hydro_reconstruction";
 				integer scheme = hydro_scheme::legacy;
-				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != db_type<integer>::d ||
-					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &scheme) != 0 ||
-					(scheme != hydro_scheme::legacy && scheme != hydro_scheme::ppm4)))
-					throw std::runtime_error("Invalid hydro reconstruction in " + fname);
+				if (DBInqVarExists(db, key)) {
+					// The HDF5 driver can report a stored DB_LONG_LONG as DB_LONG on LP64.
+					const auto type = DBGetVarType(db, key);
+					const bool valid_type = type == db_type<integer>::d ||
+						(type == DB_LONG && sizeof(long) == sizeof(integer));
+					if (!valid_type || DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &scheme) != 0 ||
+						(scheme != hydro_scheme::legacy && scheme != hydro_scheme::ppm4 &&
+						 scheme != hydro_scheme::ppm4_ssprk104))
+						throw std::runtime_error("Invalid hydro reconstruction in " + fname);
+				}
 				opts().hydro_reconstruction = static_cast<hydro_scheme::reconstruction>(scheme);
 			}
 			if (read_multigrid_order) {

@@ -78,7 +78,7 @@ void grid::static_init() {
 	energy_bw.resize(opts().n_fields, 0);
 	energy_bw[egas_i] = 1;
 	for (int dim = 0; dim < NDIM; dim++) {
-		field_bw[lx_i + dim] = opts().hydro_reconstruction == hydro_scheme::ppm4 ? H_BW : 2;
+		field_bw[lx_i + dim] = opts().use_ppm4() ? H_BW : 2;
 	}
 
 	str_to_index_hydro[std::string("egas")] = egas_i;
@@ -2476,7 +2476,13 @@ void grid::next_u(integer rk, real t, real dt) {
 			U_out[field] = stage(U_out0[field], U_out[field], du_out[field], start + cells);
 		}
 	};
-	if (opts().hydro_reconstruction == hydro_scheme::ppm4) {
+	if (opts().hydro_reconstruction == hydro_scheme::ppm4_ssprk104) {
+		hydro_scheme::ssprk104::with_stage(rk, [&](auto combine) {
+			advance([&](auto& saved, real current, real delta, integer) {
+				return combine(saved, current, delta);
+			});
+		});
+	} else if (opts().hydro_reconstruction == hydro_scheme::ppm4) {
 		if (rk == 0) {
 			if (!rk4_sum) {
 				const auto n = opts().n_fields * (cells + 1);

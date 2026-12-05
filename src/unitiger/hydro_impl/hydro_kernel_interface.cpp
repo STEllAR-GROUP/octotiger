@@ -90,7 +90,7 @@ timestep_t launch_hydro_kernels(hydro_computer<NDIM, INX, physics<NDIM>>& hydro,
     const double omega, std::vector<hydro_state_t<std::vector<safe_real>>>& F,
     const interaction_host_kernel_type host_type, const interaction_device_kernel_type device_type,
     const size_t max_gpu_executor_queue_length) {
-    if (opts().hydro_reconstruction == hydro_scheme::ppm4) {
+    if (opts().use_ppm4()) {
         if (device_type == interaction_device_kernel_type::CUDA) {
 #ifdef OCTOTIGER_HAVE_CUDA
             if (opts().number_gpus && opts().executors_per_gpu) {

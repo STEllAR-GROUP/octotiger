@@ -24,7 +24,7 @@ if(OCTOTIGER_WITH_CUDA)
   set_tests_properties(hanawa_sources_cuda_parity PROPERTIES LABELS CUDA RESOURCE_LOCK gravity_gpu)
 endif()
 
-foreach(check ppm4_hydro hanawa_sources)
+foreach(check ppm4_hydro hanawa_sources ssprk104)
   add_executable(${check}_test ${check}.cpp)
   target_include_directories(${check}_test PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_features(${check}_test PRIVATE cxx_std_17)
@@ -51,6 +51,11 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
         $<TARGET_FILE:octotiger> --levels 1 2)
     set_tests_properties(test_problems.ppm4_evolution PROPERTIES
+      PROCESSORS 2 TIMEOUT 300 LABELS hydro)
+    add_test(NAME test_problems.ppm4_ssprk104_evolution
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
+        $<TARGET_FILE:octotiger> --hydro-reconstruction ppm4_ssprk104 --levels 1 2)
+    set_tests_properties(test_problems.ppm4_ssprk104_evolution PROPERTIES
       PROCESSORS 2 TIMEOUT 300 LABELS hydro)
     if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
       add_test(NAME test_problems.hanawa_coupled_step
