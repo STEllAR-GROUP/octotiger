@@ -10,6 +10,7 @@
 
 namespace octotiger::multigrid::detail {
 class MultiGrid;
+class HanawaBoundaryPlan;
 
 // Tensor Gauss mean of the spatial potential over a cube. The point scheme
 // deconvolves harmonic multipole data; H&M uses the raw volume mean.
@@ -82,6 +83,7 @@ public:
     void exchange();
     static void restore_interiors();
     static Real interpolate(const MultiGrid&, Real x, Real y, Real z, Real target_width = 0.);
+    static HanawaBoundaryPlan isolated_boundary_plan(FourthOrderHalo* stage);
     void cache_walls(const std::function<double(double, double, double)>& potential);
 };
 

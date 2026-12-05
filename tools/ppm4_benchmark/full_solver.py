@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare complete Octo-Tiger production timesteps for PPM/FMM and PPM4/Hanawa–Mullen."""
+"""Compare complete Octo-Tiger production timesteps for legacy PPM and Hanawa–Mullen PPM4."""
 import argparse
 import csv
 import hashlib
@@ -59,9 +59,14 @@ def build_info(path):
     return {"sha256": binaries, "cache": settings}
 
 
+def gravity_backend(args, method):
+    return "off" if args.hydro_only else {"legacy": "fmm", "hanawa_mullen": "hanawa_mullen"}[method]
+
+
 def command(args, method, level):
     exe = args.hm_executable if method == "hanawa_mullen" else args.executable
     cuda = args.backend == "cuda"
+    gravity = gravity_backend(args, method)
     flags = [
         str(exe), f"--hpx:threads={args.threads}", "--hpx:use-process-mask",
         "--hpx:bind=balanced", "--hpx:print-bind", "--hpx:localities=1",
@@ -71,7 +76,7 @@ def command(args, method, level):
         f"--hard_dt={args.dt:.16g}", "--disable_diagnostics=on", "--disable_output=on",
         "--disable_analytic=off", "--print_times_per_timestep=on",
         "--hydro_reconstruction=" + ("ppm4" if method == "hanawa_mullen" else "legacy"),
-        "--gravity=" + ("hanawa_mullen" if method == "hanawa_mullen" else "fmm"),
+        "--gravity=" + gravity,
     ]
     for family in ("hydro", "monopole", "multipole"):
         flags += [f"--{family}_host_kernel_type=" + ("DEVICE_ONLY" if cuda else "KOKKOS"),
@@ -81,11 +86,11 @@ def command(args, method, level):
                   f"--max_kernels_fused={args.batch}", "--root_node_on_device=on",
                   "--hpx:print-counter=/octotiger/compute/gpu/hydro_cuda",
                   "--hpx:print-counter=/octotiger/compute/gpu/hydro_cuda_aggregated"]
-        if method == "hanawa_mullen":
+        if gravity == "hanawa_mullen":
             flags += ["--multigrid_cuda=on"]
     else:
         flags += ["--hpx:print-counter=/octotiger/compute/cpu/hydro_kokkos"]
-    if method == "legacy":
+    if gravity in ("fmm", "off"):
         location, engine = ("gpu", "cuda") if cuda else ("cpu", "kokkos")
         flags.extend(f"--hpx:print-counter=/octotiger/compute/{location}/{kind}_{engine}"
                      for kind in ("p2p", "multipole"))
@@ -138,17 +143,19 @@ def read_metrics(run, args, method, level):
                 len({(core,socket) for pu,core,socket in workers.values()}) == args.threads,
                 f"expected {args.threads} distinct physical worker cores; saw {workers}")
     cuda = args.backend == "cuda"
+    gravity = gravity_backend(args, method)
     expected = {"hydro_reconstruction": "ppm4" if method == "hanawa_mullen" else "legacy",
-                "gravity": "hanawa_mullen" if method == "hanawa_mullen" else "fmm",
+                "gravity": gravity,
                 "problem": "HYDRO_MMS", "n_species": "5"}
     for family in ("hydro", "monopole", "multipole"):
         expected[family+"_host_kernel_type"] = "DEVICE_ONLY" if cuda else "KOKKOS"
         expected[family+"_device_kernel_type"] = "CUDA" if cuda else "OFF"
     for key, value in expected.items():
         require(options.get(key,"").lower() == value.lower(), f"expected option {key}={value}; saw {options.get(key)}")
-    if method == "hanawa_mullen":
+    if gravity == "hanawa_mullen":
         require(options.get("multigrid_order") == "4", "fourth-order MG was not selected")
-        require(("--multigrid_cuda=on" in flags) == cuda, "MG CUDA selection mismatch")
+    require(("--multigrid_cuda=on" in flags) == (cuda and gravity == "hanawa_mullen"),
+            "MG CUDA selection mismatch")
     total = sum(t for end,t in batches.items() if end > args.warmup)
     fields = ["rho","egas","tau","pot","sx","sy","sz","lx","ly","lz"] + [f"species{i+1}" for i in range(5)]
     row = (run / "L1.dat").read_text().splitlines()[-1].split()
@@ -168,9 +175,13 @@ def read_metrics(run, args, method, level):
     else:
         require(counters.get("hydro_kokkos")==counted,
                 f"expected {counted} Kokkos SIMD hydro blocks, saw {counters}")
-    if method == "legacy" and level > 0:
-        engine = "cuda" if cuda else "kokkos"
-        require(all(counters.get(f"{kind}_{engine}",0) > 0 for kind in ("p2p","multipole")),
+    engine = "cuda" if cuda else "kokkos"
+    fmm_work = [counters.get(f"{kind}_{engine}") for kind in ("p2p", "multipole")]
+    if gravity == "off":
+        require(fmm_work == [0, 0] and physical["pot"] == 0,
+                f"expected zero FMM work and zero potential: {counters}, pot={physical['pot']}")
+    elif gravity == "fmm" and level > 0:
+        require(all(count is not None and count > 0 for count in fmm_work),
                 f"FMM did not report the requested compute backend: {counters}")
     measured = args.steps-args.warmup
     return {"seconds_per_step": total/measured, "seconds_per_rk_stage_amortized":total/(measured*STAGES[method]),
@@ -178,7 +189,9 @@ def read_metrics(run, args, method, level):
             "end_time":steps[args.steps][0], "stages_per_step":STAGES[method], "hydro_counters":counters,
             "worker_os_cpus":{worker:record[0] for worker,record in workers.items()},
             "mean_gpu_batch":aggregation, "final_L1_deviation_from_force_free_wave":physical,
-            "gravity_check":"all hydro-stage solves converged" if method=="hanawa_mullen" else "FMM theta=0.5"}
+            "gravity_check":{"off":"gravity off; zero FMM work and potential",
+                             "hanawa_mullen":"all hydro-stage solves converged",
+                             "fmm":"FMM theta=0.5"}[gravity]}
 
 
 def main():
@@ -186,6 +199,7 @@ def main():
     parser.add_argument("executable", type=lambda arg: Path(arg).resolve())
     parser.add_argument("--hm-executable", type=lambda arg: Path(arg).resolve())
     parser.add_argument("--backend", required=True, choices=("cpu","cuda"))
+    parser.add_argument("--hydro-only", action="store_true", help="disable self-gravity for both methods")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--levels", nargs="+", type=int, default=[2])
     parser.add_argument("--threads", type=int, default=8)
@@ -237,7 +251,8 @@ def main():
     with (args.output/"summary.csv").open("w",newline="") as stream:
         writer=csv.writer(stream)
         writer.writerow(("backend","cells_per_axis","method","trials","min_s_step","median_s_step",
-                         "max_s_step","median_amortized_s_rk_stage","median_gpu_batch","hm_over_legacy_step_time"))
+                         "max_s_step","median_amortized_s_rk_stage","median_gpu_batch","hm_over_legacy_step_time",
+                         "gravity"))
         for level in args.levels:
             medians = {m:statistics.median(t["seconds_per_step"] for t in trials if t["level"]==level and t["method"]==m)
                        for m in METHODS}
@@ -247,7 +262,7 @@ def main():
                 batches=[t["mean_gpu_batch"] for t in subset if t["mean_gpu_batch"] is not None]
                 writer.writerow((args.backend,8*2**level,method,len(values),min(values),medians[method],
                                  max(values),medians[method]/STAGES[method],statistics.median(batches) if batches else "",
-                                 medians["hanawa_mullen"]/medians["legacy"]))
+                                 medians["hanawa_mullen"]/medians["legacy"],gravity_backend(args,method)))
 
 
 if __name__=="__main__":

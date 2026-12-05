@@ -1,6 +1,8 @@
 // Isolated Poisson boundaries, adapted from Dominic Marcello's AstroHydro.
 #include "poisson.h"
 #include "spherical_harmonics.hpp"
+#include "hanawa_boundary_rows.hpp"
+#include "hanawa_boundary_plan.hpp"
 #include "../comm.h"
 
 #include <array>
@@ -39,7 +41,7 @@ void Poisson::for_each_source(Visit const& visit) {
 
 template <int Degree>
 void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_center, double inverse_width,
-                                     FourthOrderHalo* stage) {
+                                     const HanawaBoundaryPlan* rows) {
     const double gm = mass_and_center[0], cx = mass_and_center[1];
     const double cy = mass_and_center[2], cz = mass_and_center[3];
     // The first reduction supplies the monopole and the dipole vanishes
@@ -65,6 +67,12 @@ void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_cente
             }
         }
     }
+    if (rows) {
+        rows->fill(mass_and_center, inverse_width, [&](double h) {
+            return hanawa_boundary_rows<Degree>(gm, moments.data(), h);
+        });
+        return;
+    }
     set_physical_boundaries<true>(
         [&](double x, double y, double z) {
             double higher = 0;
@@ -72,8 +80,7 @@ void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_cente
                 x * inverse_width - cx, y * inverse_width - cy, z * inverse_width - cz,
                 [&](int index, double term) { higher += moments[index - 4] * term; });
             return -(gm * inverse_r + higher) * inverse_width;
-        },
-        stage);
+        });
 }
 
 template<int... Degrees>
@@ -82,10 +89,13 @@ constexpr auto Poisson::boundary_kernels(std::integer_sequence<int, Degrees...>)
 }
 
 void Poisson::compute_physical_boundaries(const std::array<double, 4>& source_moments, int degree,
-                                          FourthOrderHalo* stage) {
+                                          const HanawaBoundaryPlan* rows) {
     const double source_integral = source_moments[0];
     if (source_integral == 0.0) {
-        set_physical_boundaries([](double, double, double) { return 0.0; }, stage);
+        if (rows)
+            rows->clear();
+        else
+            set_physical_boundaries([](double, double, double) { return 0.0; });
         return;
     }
     // All harmonic coordinates are in units of the domain width, including
@@ -96,7 +106,7 @@ void Poisson::compute_physical_boundaries(const std::array<double, 4>& source_mo
         source_moments[3] / source_integral};
     static constexpr auto kernels = boundary_kernels(
         std::make_integer_sequence<int, max_boundary_multipole_degree + 1>{});
-    kernels[degree](mass_and_center, inverse_width, stage);
+    kernels[degree](mass_and_center, inverse_width, rows);
 }
 
 } // namespace octotiger::multigrid::detail

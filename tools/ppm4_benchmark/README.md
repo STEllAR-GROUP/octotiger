@@ -42,7 +42,7 @@ The CSV output contains per-variant validation records, raw sample times, the 25
 
 The measured kernel choices, throughput, scratch requirements and test results are recorded in the [MrCharlie benchmark report](mrcharlie.md).
 
-## Coupled production timesteps
+## Production timesteps
 
 Run the production Octo-Tiger build on a single allocated node. The CPU run requires Kokkos with SIMD enabled. To reproduce the concurrent CPU baseline, build Kokkos with HPX enabled and configure Octo-Tiger with `-DOCTOTIGER_WITH_HYDRO_HOST_HPX_EXECUTOR=ON`, `-DOCTOTIGER_WITH_MONOPOLE_HOST_HPX_EXECUTOR=ON` and `-DOCTOTIGER_WITH_MULTIPOLE_HOST_HPX_EXECUTOR=ON`. Use one task per kernel and `-DOCTOTIGER_PPM4_CPU_KERNEL=cached` as in the measured configuration. The CUDA run requires native hydro, FMM and fourth-order multigrid CUDA support. To use a separately optimized H&M build, pass its path with `--hm-executable`.
 
@@ -50,6 +50,15 @@ Run the production Octo-Tiger build on a single allocated node. The CPU run requ
 python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --backend cpu --output cpu-results
 python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --backend cuda --output cuda-results
 ```
+
+Pass `--hydro-only` to time the same production integrators with gravity disabled. For example, the following commands run four trials per method and backend.
+
+```sh
+python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --hydro-only --backend cpu --trials 4 --output cpu-hydro
+python3 tools/ppm4_benchmark/full_solver.py /path/to/octotiger --hydro-only --backend cuda --trials 4 --output cuda-hydro
+```
+
+In this mode each timed step includes reconstruction, fluxes, state updates, hydro halo exchanges and stage synchronization. Each run checks zero FMM work and zero gravitational potential. The analytic density wave is the exact force-free solution, so the final field deviations measure numerical error. The amortized stage time is the measured step time divided by the number of Runge–Kutta stages.
 
 The default workload evolves a 32³ self-gravitating domain on 64 uniform leaves. The initial density is a diagonal sinusoid of amplitude 0.2 on a background of one, with pressure one and initial velocity (0.35, 0.35, 0.35). Both methods use the same analytic cell-average hydro boundary values of the force-free translating wave. The 15 evolved fields include five species, with all mass initially in the first. Each trial advances eight steps of 0.001 using eight HPX workers. Three independently started trials alternate the launch order. The CUDA configuration uses one GPU, one executor, a maximum of eight hydro blocks per launch and GPU root handling for both methods.
 

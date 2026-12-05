@@ -1,5 +1,6 @@
 #include "fourth_order.hpp"
 #include "multigrid.h"
+#include "../poisson/hanawa_boundary_plan.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -313,6 +314,87 @@ void FourthOrderHalo::restore_interiors() {
                 for (int j = 1; j <= n; ++j)
                     std::copy_n(&block.local->phi(1, j, k), n, &field->point(1, j, k));
     }
+}
+
+void HanawaBoundaryPlan::Builder::add_box(int level, const std::array<int, 3>& first,
+        const std::array<int, 3>& size, Real* dest, const std::array<int, 3>& stride) {
+    // Each incoming box stays within one block-aligned tile on every axis.
+    // Assign edges and corners to their first exterior face, identically on
+    // all recipients. This keeps the polynomial sweep tangent to that face.
+    const int extent = n << level;
+    int w = 0;
+    while (w < 3 && first[w] >= 0 && first[w] < extent)
+        ++w;
+    assert(w < 3);
+    const int u = (w + 1) % 3, v = (w + 2) % 3;
+    for (int k = 0; k < size[w]; ++k)
+        for (int j = 0; j < size[v]; ++j) {
+            const std::array<int, 4> key{level, u, first[w] + k, first[v] + j};
+            rows_[key].push_back({dest + k * stride[w] + j * stride[v],
+                                  first[u], first[u] + size[u], stride[u]});
+        }
+}
+
+HanawaBoundaryPlan HanawaBoundaryPlan::Builder::finish() {
+    HanawaBoundaryPlan plan;
+    std::size_t spans = 0;
+    for (const auto& entry : rows_)
+        spans += entry.second.size();
+    plan.spans_.reserve(spans);
+    plan.rows_.reserve(rows_.size());
+    for (auto& [key, pieces] : rows_) {
+        auto& planes = plan.planes_;
+        if (planes.empty() || planes.back().level != key[0] || planes.back().axis != key[1] ||
+            planes.back().w != key[2])
+            planes.push_back({key[0], key[1], key[2], 0});
+        std::sort(pieces.begin(), pieces.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
+        });
+        plan.spans_.insert(plan.spans_.end(), pieces.begin(), pieces.end());
+        plan.rows_.push_back({key[3], plan.spans_.size()});
+        planes.back().row_end = plan.rows_.size();
+    }
+    return plan;
+}
+
+HanawaBoundaryPlan FourthOrderHalo::isolated_boundary_plan(FourthOrderHalo* stage) {
+    HanawaBoundaryPlan::Builder builder;
+    auto add = [&](const MultiGrid& b, const std::array<int,3>& lo, const std::array<int,3>& size,
+                   Real* out, const std::array<int,3>& strides) {
+        std::array<int, 3> first;
+        for (int d = 0; d < 3; ++d)
+            first[d] = b.get_location()[d] * n + lo[d] - 1;
+        builder.add_box(b.get_level(), first, size, out, strides);
+    };
+    // Two face layers feed the axial Poisson stencil. Stage exchange also
+    // copies them from the converged wide field to hydro's transposed layout.
+    for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
+        const auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));
+        if (!b.wide())
+            continue;
+        for (int face = 0; face < 6; ++face) {
+            if (!b.is_phys_bound(face))
+                continue;
+            const int axis = face / 2;
+            std::array<int, 3> lo{1, 1, 1}, size{n, n, n};
+            lo[axis] = (face & 1) ? n + 1 : -1;
+            size[axis] = 2;
+            add(b, lo, size, &b.wide()->point(lo[0], lo[1], lo[2]), stride);
+        }
+    }
+    // The other stage ghosts stay private until a converged solve publishes
+    // them. Build their spans against the existing x-contiguous wall cache.
+    if (stage) {
+        Real* out = stage->wall_values_.get();
+        for (const auto& patch : stage->physical_) {
+            std::array<int, 3> size;
+            for (int d = 0; d < 3; ++d)
+                size[d] = patch.hi[d] - patch.lo[d] + 1;
+            add(*patch.dest, patch.lo, size, out, {1, size[0], size[0] * size[1]});
+            out += patch.size();
+        }
+    }
+    return builder.finish();
 }
 
 void FourthOrderHalo::cache_walls(const std::function<double(double, double, double)>& potential) {

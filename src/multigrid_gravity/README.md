@@ -136,12 +136,28 @@ the Newtonian potential using cell-averaged density. This selects fourth
 order automatically. In each axis the face-averaged acceleration is
 `(φ[i+2] − 15φ[i+1] + 15φ[i] − φ[i−1])/(12h)` at face i+½.
 Its negative divergence gives the axial 13-point Poisson operator. Each
-axis contributes coefficients `(−1,16,−30,16,−1)/(12h²)`. The multipole
-boundary supplies Gauss averages over the ghost volumes. Covered parents
+axis contributes coefficients `(−1,16,−30,16,−1)/(12h²)`. Covered parents
 receive the mean of their eight children. Fine ghost reconstruction integrates
 the coarse-cell polynomial over the target volume. Coarse–fine interfaces
 use the same area-matched acceleration flux on both sides.
 [Hanawa and Mullen, §III](https://arxiv.org/html/2502.18794v1#S3)
+
+At an isolated boundary the exterior multipole is harmonic. Its average over a
+cubic ghost cell of width $h$ is
+
+$$
+\bar\phi = \phi - \frac{h^4}{2880}
+(\partial_x^4 + \partial_y^4 + \partial_z^4)\phi + O(h^6).
+$$
+
+The solver folds the derivative correction into the multipole coefficients for
+each cell width. For the default source degree 8, this raises the target degree
+to 12. On each plane parallel to a boundary face, it builds a common polynomial
+numerator, restricts it to each tangent row, and evaluates the resulting
+polynomial along the row by Horner's rule. Each rank computes a physical ghost
+value once per level and supplies all local copies from one block-width scratch
+row. The geometric plan lasts for the lifetime of the mesh solver.
+A supplied boundary callback still uses tensor Gauss integration.
 
 Each converged stage publishes a contiguous cube of volume potentials on
 each native leaf, including three ghost layers on faces, edges and corners.

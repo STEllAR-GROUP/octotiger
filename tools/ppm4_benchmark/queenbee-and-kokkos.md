@@ -11,6 +11,21 @@ With concurrent Kokkos SIMD on eight MrCharlie cores, legacy PPM+FMM took 0.273 
 
 Values are medians with the minimum and maximum in brackets, from four trials per solver in each row. The A100 finalists ran within a single allocation on qbd496, in the order parallel directions, tiled, tiled, parallel directions. Each group ran two trials of each solver in alternating order. The median of the actual mean H&M launch sizes was 4.78 leaves for tiled and 4.79 for parallel directions, with a maximum batch size of eight. The tiled median step time was 1.55% lower, although the trial ranges overlapped. It used 47.9% less global scratch per leaf. A production build targeting only SM80 now selects tiled with the default `OCTOTIGER_PPM4_CUDA_KERNEL=auto`. An explicit setting such as `directions` overrides it. [All 32 full-step trials](full-step-trials.csv)
 
+## Hydro-only timesteps
+
+With self-gravity off, H&M advanced a full timestep 1.61× faster than legacy PPM on eight MrCharlie cores. On a Queen Bee A100, H&M took 1.7% longer per full timestep. Each H&M step uses four RK stages and each legacy step uses three.
+
+| Backend | Legacy ms/step | H&M ms/step | Legacy ms/stage | H&M ms/stage |
+|---|---:|---:|---:|---:|
+| MrCharlie, concurrent Kokkos SIMD | 185.90 | 115.21 | 61.97 | 28.80 |
+| Queen Bee A100, native CUDA | 39.85 | 40.52 | 13.28 | 10.13 |
+
+Entries are medians. Each method ran four times on MrCharlie, and eight times on qbd487 across Slurm jobs 1238479 and 1238481. One A100 H&M trial took 149.26 ms/step. The other seven were 40.19–40.97 ms/step. The table retains all trials. Both GPU allocations used the same A100. H&M used the cached host and tiled CUDA kernels. [All rerun trials](hydro-only-rerun.csv) · [Prior hydro-only trials](hydro-only-trials.csv)
+
+The translating density wave used 32³ cells, 64 leaves and five species. Each process advanced eight steps of 0.001. The timer discarded the first two steps and included reconstruction, fluxes, halo exchange, cell updates and RK synchronization. The per-stage column divides the measured full-step time by the method’s stage count. Each process reported 1,536 legacy or 2,048 H&M hydro leaf updates, zero FMM evaluations and zero gravitational potential. At time 0.008 the mean absolute density error was 2.0583 × 10⁻⁴ for legacy and 1.6512 × 10⁻⁷ for H&M on both machines.
+
+The coupled results after replacing the isolated multipole quadrature with the corrected row sweep are in the [full hydro and gravity comparison](boundary-rows.md).
+
 ## Why the original CPU baseline was slow
 
 The original eight-worker run selected the Kokkos Serial backend for legacy hydro and both FMM kernels. In HPX-Kokkos 0.4.1, an independent Serial executor default-constructs the Kokkos execution space. In Kokkos 4.5.1 those objects use the same underlying instance, whose mutex covers the parallel loop. The measured legacy rate therefore included workers contending for the same execution space. With one, two, four and eight pinned workers, legacy took 1.269, 1.713, 2.592 and 2.705 s per step, respectively. These shorter diagnostic runs used four steps with the last two timed, two trials per worker count.

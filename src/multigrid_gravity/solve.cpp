@@ -4,6 +4,8 @@
 #include "octotiger/gravity/multigrid_mesh.hpp"
 #include "comm.h"
 #include "poisson/poisson.h"
+#include "poisson/hanawa_boundary_plan.hpp"
+#include <optional>
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +29,7 @@ struct solve_state {
     bool converged_potential = false;
     std::unique_ptr<detail::FourthOrderHalo> fourth_halo{};
     std::unique_ptr<detail::FourthOrderHalo> stage_halo{};
+    std::optional<detail::HanawaBoundaryPlan> boundary_rows{};
 };
 
 class gravity_block final : public detail::Poisson {
@@ -77,6 +80,8 @@ public:
                 throw std::runtime_error("Cannot allocate stage gravity potentials");
             state_.stage_halo = std::make_unique<detail::FourthOrderHalo>(true);
         }
+        if (volume_potential && !state_.input.boundary_potential)
+            state_.boundary_rows.emplace(detail::FourthOrderHalo::isolated_boundary_plan(state_.stage_halo.get()));
     }
 
     solve_result run(const solve_options& o, const cell_visitor& visit) {
@@ -129,7 +134,8 @@ public:
                     static_cast<gravity_block&>(*get_local_node(n)).clear_potential();
                 }
             }
-            compute_physical_boundaries(moments, o.boundary_multipole_degree, state_.stage_halo.get());
+            compute_physical_boundaries(moments, o.boundary_multipole_degree,
+                state_.boundary_rows ? &*state_.boundary_rows : nullptr);
         }
         if (fourth_order)
             fourth_residual(*state_.fourth_halo);

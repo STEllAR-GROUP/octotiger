@@ -12,7 +12,7 @@ class Poisson : public MultiGrid {
 public:
     // Integrals of S and S times each coordinate normalized to the domain width.
     static void compute_physical_boundaries(const std::array<double, 4>& source_moments, int degree,
-                                            FourthOrderHalo* stage);
+                                            const HanawaBoundaryPlan* rows);
 
 protected:
     template <class Visit> void moment_surface(int i, int j, int k, Visit visit) const {
@@ -120,7 +120,7 @@ private:
 
   template <int Degree>
   static void fill_isolated_boundary(const std::array<double, 4>& mass_and_center, double inverse_width,
-                                     FourthOrderHalo* stage);
+                                     const HanawaBoundaryPlan* rows);
   template <int... Degrees>
   static constexpr auto boundary_kernels(std::integer_sequence<int, Degrees...>);
   template <class Visit> static void for_each_source(Visit const& visit);
