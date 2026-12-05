@@ -303,8 +303,9 @@ void MultiGrid::wait_octets() {
 
 void MultiGrid::phi_children_send(int) {
     send_octets(TAG_CHILD, [&](int i, int j, int k) {
-        return fourth_order ? FourthOrderHalo::interpolate(*this, i + 0.5, j + 0.5, k + 0.5)
-                            : local->phi.oct_avg(i, j, k);
+        return fourth_order && !volume_potential
+                   ? FourthOrderHalo::interpolate(*this, i + 0.5, j + 0.5, k + 0.5)
+                   : local->phi.oct_avg(i, j, k);
     });
 }
 
@@ -533,7 +534,7 @@ void MultiGrid::vdown_init_compute(int) {
     const Real dx2 = dx * dx;
     for_each_uncovered_cell([&](int i, int j, int k) {
         local->correction_rhs(i, j, k) =
-            (fourth_order ? dx2 * wide()->point(i, j, k)
+            (fourth_order ? dx2 * (direct_defect ? local->fz(i, j, k) : wide()->point(i, j, k))
                           : local->phi.divergence(i, j, k) - dx2 * local->S(i, j, k)) *
             (1.0 / 6.0);
     });

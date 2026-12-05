@@ -26,6 +26,7 @@ struct solve_state {
     bool invalid_input = false;
     bool converged_potential = false;
     std::unique_ptr<detail::FourthOrderHalo> fourth_halo{};
+    std::unique_ptr<detail::FourthOrderHalo> stage_halo{};
 };
 
 class gravity_block final : public detail::Poisson {
@@ -51,9 +52,31 @@ public:
             find_local_nodes();
         }
         prepare_blocks();
-        fourth_order = o.spatial_order == 4;
+        volume_potential = o.hanawa_mullen;
+        fourth_order = volume_potential || o.spatial_order == 4;
         if (fourth_order)
-            state_.fourth_halo = std::make_unique<detail::FourthOrderHalo>();
+            state_.fourth_halo = std::make_unique<detail::FourthOrderHalo>(false, o.cuda);
+        direct_defect = volume_potential && state_.fourth_halo->uniform();
+        if (volume_potential && state_.mesh && state_.mesh->stage_potential) {
+            int failed = 0;
+            for (int n = 0; n < get_local_node_cnt(); ++n) {
+                auto& block = static_cast<gravity_block&>(*get_local_node(n));
+                if (!block.wide())
+                    continue;
+                try {
+                    auto* buffer = state_.mesh->stage_potential(n);
+                    if (!buffer)
+                        failed = 1;
+                    block.set_stage_output(buffer);
+                } catch (...) {
+                    failed = 1;
+                }
+            }
+            MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, detail::mpi_comm());
+            if (failed)
+                throw std::runtime_error("Cannot allocate stage gravity potentials");
+            state_.stage_halo = std::make_unique<detail::FourthOrderHalo>(true);
+        }
     }
 
     solve_result run(const solve_options& o, const cell_visitor& visit) {
@@ -73,16 +96,19 @@ public:
         }
 
         if (state_.input.boundary_potential) {
-            set_physical_boundaries([this](double x, double y, double z) {
-                try {
-                    const double value = state_.input.boundary_potential(x, y, z);
-                    if (std::isfinite(value)) return value;
-                } catch (...) {
-                    // Propagate failures collectively before starting the cycle.
-                }
-                state_.invalid_input = true;
-                return 0.0;
-            });
+            set_physical_boundaries(
+                [this](double x, double y, double z) {
+                    try {
+                        const double value = state_.input.boundary_potential(x, y, z);
+                        if (std::isfinite(value))
+                            return value;
+                    } catch (...) {
+                        // Propagate failures collectively before starting the cycle.
+                    }
+                    state_.invalid_input = true;
+                    return 0.0;
+                },
+                state_.stage_halo.get());
         }
         auto& moments = state_.source_moments;
         if (state_.invalid_input) {
@@ -103,7 +129,7 @@ public:
                     static_cast<gravity_block&>(*get_local_node(n)).clear_potential();
                 }
             }
-            compute_physical_boundaries(moments, o.boundary_multipole_degree);
+            compute_physical_boundaries(moments, o.boundary_multipole_degree, state_.stage_halo.get());
         }
         if (fourth_order)
             fourth_residual(*state_.fourth_halo);
@@ -116,6 +142,9 @@ public:
             result.residual = vcycle(state_.fourth_halo.get());
             ++result.cycles;
             if (!std::isfinite(result.residual)) {
+                if (state_.fourth_halo && !state_.fourth_halo->cuda_error().empty())
+                    throw std::runtime_error("CUDA Poisson operator failed: " +
+                                             state_.fourth_halo->cuda_error());
                 throw std::runtime_error("Nonfinite multigrid Poisson residual");
             }
             result.converged = result.residual <= threshold;
@@ -124,6 +153,8 @@ public:
         state_.converged_potential = result.converged;
         if (fourth_order)
             detail::FourthOrderHalo::restore_interiors();
+        if (result.converged && state_.stage_halo)
+            state_.stage_halo->exchange();
         if (state_.input.boundary_flux) {
             for (int n = 0; n < get_local_node_cnt(); ++n)
                 static_cast<gravity_block&>(*get_local_node(n)).visit_boundary_flux();
@@ -253,6 +284,8 @@ struct mpi_types {
 
 solve_state make_state(const solve_options& options, const problem& input,
     const mesh_fields* fields, bool supplied_mesh) {
+    if (options.cuda && !options.hanawa_mullen)
+        throw std::invalid_argument("CUDA Poisson requires the Hanawa-Mullen discretization");
     if (options.spatial_order != 2 && options.spatial_order != 4)
         throw std::invalid_argument("multigrid_order must be 2 or 4");
     if (options.boundary_multipole_degree < 0 || options.boundary_multipole_degree > max_boundary_multipole_degree)
@@ -286,14 +319,13 @@ struct hierarchy {
 struct mesh_solver::implementation {
     solve_options options;
     mesh_fields fields;
+    problem input;
     hierarchy tree;
 
-    implementation(MPI_Comm comm, const solve_options& o,
-        const std::vector<mesh_block>& local, const mesh_fields& callbacks)
-      : options(o), fields(callbacks), tree(comm, options, isolated, &fields, &local) {}
-
-private:
-    inline static const problem isolated{};
+    implementation(MPI_Comm comm, const solve_options& o, const std::vector<mesh_block>& local,
+                   const mesh_fields& callbacks)
+        : options(o), fields(callbacks), input{{}, {}, fields.boundary_potential, {}},
+          tree(comm, options, input, &fields, &local) {}
 };
 
 mesh_solver::mesh_solver(MPI_Comm comm, const solve_options& options,
@@ -314,8 +346,8 @@ solve_result solve(MPI_Comm comm, const solve_options& options, const problem& i
 
 solve_result solve_mesh(MPI_Comm comm, const solve_options& options,
     const std::vector<mesh_block>& local, const mesh_fields& fields) {
-    const problem isolated;
-    hierarchy tree(comm, options, isolated, &fields, &local);
+    const problem input{{}, {}, fields.boundary_potential, {}};
+    hierarchy tree(comm, options, input, &fields, &local);
     return tree.root.run(options, {});
 }
 

@@ -17,13 +17,29 @@ add_library(octotiger_multigrid_gravity
   oct_node/oct_node.cpp
   multigrid/multigrid.cpp
   multigrid/fourth_order.cpp
+  multigrid/hanawa_kernel.cpp
   multigrid/multigrid_static.cpp
   poisson/poisson.cpp
   solve.cpp)
 target_compile_features(octotiger_multigrid_gravity PUBLIC cxx_std_17)
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  # The native application embeds this archive in its shared HPX component.
+  set_target_properties(octotiger_multigrid_gravity PROPERTIES POSITION_INDEPENDENT_CODE ON)
+endif()
 target_compile_definitions(octotiger_multigrid_gravity PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
 target_include_directories(octotiger_multigrid_gravity PUBLIC "${octotiger_root}")
 target_link_libraries(octotiger_multigrid_gravity PUBLIC MPI::MPI_CXX)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  separate_arguments(mg_arch NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+  set_source_files_properties(multigrid/hanawa_kernel.cpp PROPERTIES COMPILE_OPTIONS "-fopenmp-simd;${mg_arch}")
+endif()
+if(OCTOTIGER_WITH_CUDA)
+  enable_language(CUDA)
+  target_sources(octotiger_multigrid_gravity PRIVATE multigrid/hanawa_cuda.cu)
+  target_compile_definitions(octotiger_multigrid_gravity PRIVATE OCTOTIGER_MG_CUDA)
+  set_target_properties(octotiger_multigrid_gravity PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+endif()
 
 set(multigrid_examples "${octotiger_root}/test_problems/multigrid_gravity")
 add_executable(multigrid_gravity_sphere "${multigrid_examples}/sphere.cpp")
@@ -31,6 +47,14 @@ target_compile_definitions(multigrid_gravity_sphere PRIVATE OCTOTIGER_GRIDDIM=${
 target_link_libraries(multigrid_gravity_sphere PRIVATE octotiger_multigrid_gravity)
 
 if(OCTOTIGER_WITH_TESTS)
+  add_executable(multigrid_gravity_hanawa "${multigrid_examples}/hanawa.cpp")
+  target_compile_definitions(multigrid_gravity_hanawa PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
+  target_link_libraries(multigrid_gravity_hanawa PRIVATE octotiger_multigrid_gravity)
+  add_test(NAME multigrid_gravity_hanawa COMMAND multigrid_gravity_hanawa)
+  if(OCTOTIGER_WITH_CUDA)
+    add_test(NAME multigrid_gravity_hanawa_cuda COMMAND multigrid_gravity_hanawa --cuda)
+    set_tests_properties(multigrid_gravity_hanawa_cuda PROPERTIES LABELS "CUDA" RESOURCE_LOCK gravity_gpu)
+  endif()
   add_executable(multigrid_gravity_polytrope_gradients "${multigrid_examples}/polytrope_gradients.cpp")
   target_compile_features(multigrid_gravity_polytrope_gradients PRIVATE cxx_std_17)
   add_test(NAME multigrid_gravity_polytrope_gradients COMMAND multigrid_gravity_polytrope_gradients 256)
@@ -58,6 +82,9 @@ if(OCTOTIGER_WITH_TESTS)
     endif()
   endif()
   if(MPIEXEC_EXECUTABLE AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2)
+    add_test(NAME multigrid_gravity_hanawa_mpi COMMAND "${MPIEXEC_EXECUTABLE}"
+      "${MPIEXEC_NUMPROC_FLAG}" 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:multigrid_gravity_hanawa> ${MPIEXEC_POSTFLAGS})
+    set_tests_properties(multigrid_gravity_hanawa_mpi PROPERTIES PROCESSORS 2)
     add_test(NAME multigrid_gravity_mpi COMMAND "${MPIEXEC_EXECUTABLE}"
       "${MPIEXEC_NUMPROC_FLAG}" 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:multigrid_gravity_test> ${MPIEXEC_POSTFLAGS})
     set_tests_properties(multigrid_gravity_mpi PROPERTIES PROCESSORS 2 TIMEOUT 120)
@@ -66,6 +93,10 @@ if(OCTOTIGER_WITH_TESTS)
       if(MPIEXEC_MAX_NUMPROCS LESS sphere_ranks)
         set(sphere_ranks ${MPIEXEC_MAX_NUMPROCS})
       endif()
+      add_test(NAME multigrid_gravity_hanawa_order COMMAND "${MPIEXEC_EXECUTABLE}"
+        "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
+        $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --hanawa_mullen --polytrope=3 --check-order)
+      set_tests_properties(multigrid_gravity_hanawa_order PROPERTIES PROCESSORS ${sphere_ranks})
       add_test(NAME multigrid_gravity_sphere_order COMMAND "${MPIEXEC_EXECUTABLE}"
         "${MPIEXEC_NUMPROC_FLAG}" ${sphere_ranks} ${MPIEXEC_PREFLAGS}
         $<TARGET_FILE:multigrid_gravity_sphere> ${MPIEXEC_POSTFLAGS} --check-order)

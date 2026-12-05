@@ -1,0 +1,28 @@
+// Hanawa & Mullen fourth-order finite-volume Poisson operator.
+#pragma once
+#include <cstddef>
+#include <memory>
+
+namespace octotiger::multigrid::detail {
+struct HanawaBlock {
+    const double* phi; // x contiguous, two ghosts per side
+    double* fx;        // x faces alias a one-ghost correction grid
+    double* fy;        // dense N x (N+1) x N
+    double* fz;        // dense N x N x (N+1), or N^3 Laplacian
+    double inverse_h;
+};
+void hanawa_cpu(const HanawaBlock&, bool faces);
+double hanawa_face(const double* positive, int stride, double inverse_h);
+
+#ifdef OCTOTIGER_MG_CUDA
+class HanawaCuda {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+public:
+    HanawaCuda(std::size_t blocks, bool faces, int local_rank);
+    ~HanawaCuda();
+    void apply(const HanawaBlock*, std::size_t blocks);
+};
+#endif
+}

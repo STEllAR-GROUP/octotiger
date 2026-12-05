@@ -19,6 +19,12 @@ struct mesh_block {
 struct mesh_fields {
     std::function<double(std::size_t, int, int, int)> density;
     std::function<void(std::size_t, int, int, int, double, const std::array<double, 3>&)> store;
+    // Optional H&M stage output. Return writable (N+6)^3 doubles for this
+    // local leaf, k fastest. Includes three halo layers in all directions.
+    std::function<double*(std::size_t)> stage_potential{};
+    // Optional physical Dirichlet reference, evaluated at points. H&M
+    // integrates it over each ghost volume. Empty selects isolated gravity.
+    std::function<double(double,double,double)> boundary_potential{};
 };
 
 // Collective isolated-gravity solve on a supplied, 2:1-balanced octree. Each rank

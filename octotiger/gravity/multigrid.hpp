@@ -26,7 +26,8 @@ struct problem {
     // coordinates. An empty callback requests uniform refinement to max_level.
     std::function<bool(int level, std::array<int, 3> block)> refine;
 
-    // Optional Dirichlet point values at physical ghost-cell centers. The
+    // Optional spatial Dirichlet potential. H&M integrates this function over
+    // each ghost cell. Point-potential methods sample ghost-cell centers. The
     // fourth-order stencil samples two layers.
     // An empty callback uses isolated gravity with boundary_multipole_degree.
     std::function<double(double x, double y, double z)> boundary_potential;
@@ -37,7 +38,8 @@ struct problem {
 
 // Receives each uncovered cell once, on its owning rank, after the final cycle.
 // Order two averages adjacent face accelerations. Order four uses the
-// fourth-order centered negative gradient of the point potential.
+// fourth-order centered negative gradient. The H&M potential and acceleration
+// are both cell-volume averages.
 using cell_visitor = std::function<void(const cell&, double potential,
     const std::array<double, 3>& acceleration)>;
 

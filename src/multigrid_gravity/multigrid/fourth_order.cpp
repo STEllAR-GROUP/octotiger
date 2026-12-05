@@ -34,9 +34,26 @@ constexpr int taps = std::min(n, 6);
 struct Weights {
     int first;
     std::array<double, taps> w;
-    explicit Weights(double x) {
+    Weights(double x, double target_width) {
         first = std::clamp(int(std::floor(x)) - (taps / 2 - 1), 1, n - taps + 1);
         const double t = x - first;
+        if (target_width > 0.) {
+            // Interpolate the primitive on coarse faces, then difference it
+            // across the fine cell. This reconstructs coarse volume averages.
+            const double left = t + (1 - target_width) / 2, right = left + target_width;
+            double sum = 0;
+            for (int i = taps; i > 0; --i) {
+                double a = 1., b = 1.;
+                for (int j = 0; j <= taps; ++j)
+                    if (j != i) {
+                        a *= (left - j) / (i - j);
+                        b *= (right - j) / (i - j);
+                    }
+                sum += (b - a) / target_width;
+                w[i - 1] = sum;
+            }
+            return;
+        }
         for (int i = 0; i < taps; ++i) {
             double value = 1;
             for (int j = 0; j < taps; ++j)
@@ -68,8 +85,8 @@ Real FourthField::face_acceleration(int axis, int i, int j, int k, Real dx) cons
     return ((p[s] - p[-2 * s]) - 23 * jump(0) - (jump(a) + jump(-a) + jump(b) + jump(-b))) / (24 * dx);
 }
 
-Real FourthOrderHalo::interpolate(const MultiGrid& block, Real x, Real y, Real z) {
-    const Weights wx(x), wy(y), wz(z);
+Real FourthOrderHalo::interpolate(const MultiGrid& block, Real x, Real y, Real z, Real target_width) {
+    const Weights wx(x, target_width), wy(y, target_width), wz(z, target_width);
     double value = 0;
     for (int k = 0; k < taps; ++k) {
         double plane = 0;
@@ -88,7 +105,11 @@ int FourthOrderHalo::Patch::size() const {
     return (hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1);
 }
 
-void FourthOrderHalo::Patch::pack(Real* packet) const {
+namespace {
+int stage_index(int i, int j, int k) { return ((i + 2) * (n + 6) + j + 2) * (n + 6) + k + 2; }
+}
+void FourthOrderHalo::Patch::pack(Real* packet, bool stage) const {
+    std::array<Real, n> scratch;
     const int shift = dest->get_level() - source->get_level();
     const int ratio = 1 << shift;
     std::array<int, 3> delta;
@@ -96,7 +117,7 @@ void FourthOrderHalo::Patch::pack(Real* packet) const {
         delta[d] = (dest->get_location()[d] - ratio * source->get_location()[d]) * n;
     for (int k = lo[2]; k <= hi[2]; ++k)
         for (int j = lo[1]; j <= hi[1]; ++j) {
-            auto* out = packet ? packet : &dest->wide()->point(lo[0], j, k);
+            auto* out = packet ? packet : stage ? scratch.data() : &dest->wide()->point(lo[0], j, k);
             const int count = hi[0] - lo[0] + 1;
             if (!shift) {
                 const auto& field = source->local->phi;
@@ -107,18 +128,26 @@ void FourthOrderHalo::Patch::pack(Real* packet) const {
                 const double y = 0.5 + (j + delta[1] - 0.5) / ratio;
                 const double z = 0.5 + (k + delta[2] - 0.5) / ratio;
                 for (int i = lo[0]; i <= hi[0]; ++i)
-                    *out++ = interpolate(*source, 0.5 + (i + delta[0] - 0.5) / ratio, y, z);
+                    *out++ = interpolate(*source, 0.5 + (i + delta[0] - 0.5) / ratio, y, z,
+                                         MultiGrid::volume_potential ? 1.0 / ratio : 0.);
             }
             if (packet)
                 packet += count;
+            else if (stage)
+                for (int i = lo[0]; i <= hi[0]; ++i)
+                    dest->local->stage[stage_index(i, j, k)] = scratch[i - lo[0]];
         }
 }
 
-void FourthOrderHalo::Patch::unpack(const Real* packet) const {
+void FourthOrderHalo::Patch::unpack(const Real* packet, bool stage) const {
     const int count = hi[0] - lo[0] + 1;
     for (int k = lo[2]; k <= hi[2]; ++k)
         for (int j = lo[1]; j <= hi[1]; ++j) {
-            std::copy_n(packet, count, &dest->wide()->point(lo[0], j, k));
+            if (stage) {
+                for (int i = lo[0]; i <= hi[0]; ++i)
+                    dest->local->stage[stage_index(i, j, k)] = packet[i - lo[0]];
+            } else
+                std::copy_n(packet, count, &dest->wide()->point(lo[0], j, k));
             packet += count;
         }
 }
@@ -128,26 +157,39 @@ void FourthOrderHalo::add_block(MultiGrid& dest) {
     if (active(dest)) {
         if (level < dest.get_max_level())
             uniform_ = false;
-        if (dest.proc() == rank)
+        if (dest.proc() == rank && !stage_)
             dest.local->wide = std::make_unique<FourthField>();
-        for (int z = -1; z <= 1; ++z)
-            for (int y = -1; y <= 1; ++y)
-                for (int x = -1; x <= 1; ++x) {
+        const int reach = stage_ ? (3 + n - 1) / n : 1;
+        for (int z = -reach; z <= reach; ++z)
+            for (int y = -reach; y <= reach; ++y)
+                for (int x = -reach; x <= reach; ++x) {
                     const std::array<int, 3> dir{x, y, z};
-                    const int axes = std::abs(x) + std::abs(y) + std::abs(z);
-                    if (axes == 0 || axes == 3)
+                    const int axes = (x != 0) + (y != 0) + (z != 0);
+                    if (!axes || (!stage_ && (axes == 3 || (MultiGrid::volume_potential && axes > 1))))
                         continue;
                     std::array<int, 3> pos, lo, hi;
-                    bool outside = false;
+                    bool outside = false, empty = false;
                     for (int d = 0; d < 3; ++d) {
                         pos[d] = dest.get_location()[d] + dir[d];
                         outside |= pos[d] < 0 || pos[d] >= (1 << level);
-                        const int depth = axes == 1 ? 2 : 1;
-                        lo[d] = dir[d] < 0 ? 1 - depth : dir[d] > 0 ? n + 1 : 1;
-                        hi[d] = dir[d] < 0 ? 0 : dir[d] > 0 ? n + depth : n;
+                        const int depth = stage_ ? 3 : axes == 1 ? 2 : 1;
+                        lo[d] = std::max(1 - depth, 1 + dir[d] * n);
+                        hi[d] = std::min(n + depth, (dir[d] + 1) * n);
+                        // Converged axial ghosts at depths 1 and 2 already
+                        // reside on the receiver from the last residual.
+                        if (stage_ && axes == 1 && dir[d] < 0)
+                            hi[d] = std::min(hi[d], -2);
+                        if (stage_ && axes == 1 && dir[d] > 0)
+                            lo[d] = std::max(lo[d], n + 3);
+                        empty |= lo[d] > hi[d];
                     }
-                    if (outside)
+                    if (empty)
                         continue;
+                    if (outside) {
+                        if (stage_ && dest.proc() == rank)
+                            physical_.push_back({nullptr, &dest, lo, hi});
+                        continue;
+                    }
                     auto* src = covering_block(level, pos);
                     Patch patch{src, &dest, lo, hi};
                     if (src->proc() == rank && dest.proc() == rank)
@@ -163,7 +205,7 @@ void FourthOrderHalo::add_block(MultiGrid& dest) {
             add_block(*static_cast<MultiGrid*>(child));
 }
 
-FourthOrderHalo::FourthOrderHalo() {
+FourthOrderHalo::FourthOrderHalo(bool stage, bool cuda) : stage_(stage) {
     add_block(*static_cast<MultiGrid*>(MultiGrid::get_root()));
     auto allocate = [](const std::vector<Patch>& patches, int& size) {
         for (const auto& p : patches) {
@@ -178,7 +220,86 @@ FourthOrderHalo::FourthOrderHalo() {
         peer.send = allocate(peer.outgoing, peer.send_size);
         peer.recv = allocate(peer.incoming, peer.recv_size);
     }
+    std::size_t wall_size = 0;
+    for (const auto& p : physical_)
+        wall_size += p.size();
+    if (wall_size)
+        wall_values_.reset(allocate_numeric<Real>(wall_size));
     requests_.reserve(2 * peers_.size());
+    if (!stage_ && MultiGrid::volume_potential) {
+        for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
+            auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));
+            if (b.wide())
+                volume_blocks_.push_back({b.wide()->ptr(), b.local->x_faces().ptr(),
+                                          b.local->y_faces().ptr(), b.local->fz.ptr(), 1. / b.dx});
+        }
+        if (cuda) {
+#ifdef OCTOTIGER_MG_CUDA
+            MPI_Comm node;
+            MPI_Comm_split_type(mpi_comm(), MPI_COMM_TYPE_SHARED, MPI_rank(), MPI_INFO_NULL, &node);
+            int rank;
+            MPI_Comm_rank(node, &rank);
+            MPI_Comm_free(&node);
+            int failed = 0;
+            std::string error;
+            try {
+                if (!volume_blocks_.empty())
+                    cuda_ = std::make_unique<HanawaCuda>(volume_blocks_.size(), !uniform_, rank);
+            } catch (const std::exception& e) {
+                failed = 1;
+                error = e.what();
+            }
+            MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX, mpi_comm());
+            if (failed)
+                throw std::runtime_error("Cannot initialize CUDA Poisson batch: " + error);
+#else
+            throw std::invalid_argument("Hanawa-Mullen CUDA requires OCTOTIGER_WITH_CUDA=ON");
+#endif
+        }
+    }
+}
+
+void FourthOrderHalo::volume_operator() {
+#ifdef OCTOTIGER_MG_CUDA
+    if (cuda_) {
+        try {
+            if (cuda_error_.empty())
+                cuda_->apply(volume_blocks_.data(), volume_blocks_.size());
+        } catch (const std::exception& e) {
+            cuda_error_ = e.what();
+        }
+        if (!cuda_error_.empty()) {
+            // All ranks finish the outstanding reflux and residual collective.
+            // Its nonfinite norm reports the device failure without an extra
+            // all-reduce on every successful CUDA iteration.
+            const Real invalid = std::numeric_limits<Real>::quiet_NaN();
+            for (const auto& b : volume_blocks_) {
+                if (!uniform_) {
+                    std::fill_n(b.fx, PNX * PNX * PNX, invalid);
+                    std::fill_n(b.fy, n * n * (n + 1), invalid);
+                }
+                std::fill_n(b.fz, uniform_ ? n * n * n : n * n * (n + 1), invalid);
+            }
+        }
+    } else
+#endif
+        for (const auto& b : volume_blocks_)
+            hanawa_cpu(b, !uniform_);
+    if (uniform_) {
+        for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
+            auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));
+            Real sum = 0.;
+            if (b.wide()) {
+                Real* r = b.local->fz.ptr();
+                const Real* source = b.local->S.ptr();
+                for (int i = 0; i < n * n * n; ++i) {
+                    r[i] -= source[i];
+                    sum += std::abs(r[i]);
+                }
+            }
+            b.local->residual_sum = sum * b.dx * b.dx * b.dx;
+        }
+    }
 }
 
 void FourthOrderHalo::restore_interiors() {
@@ -188,6 +309,17 @@ void FourthOrderHalo::restore_interiors() {
             for (int k = 1; k <= n; ++k)
                 for (int j = 1; j <= n; ++j)
                     std::copy_n(&block.local->phi(1, j, k), n, &field->point(1, j, k));
+    }
+}
+
+void FourthOrderHalo::cache_walls(const std::function<double(double, double, double)>& potential) {
+    Real* out = wall_values_.get();
+    for (const auto& p : physical_) {
+        const auto& b = *p.dest;
+        for (int k = p.lo[2]; k <= p.hi[2]; ++k)
+            for (int j = p.lo[1]; j <= p.hi[1]; ++j)
+                for (int i = p.lo[0]; i <= p.hi[0]; ++i)
+                    *out++ = gravity_cube_average(potential, b.xc(i), b.yc(j), b.zc(k), b.get_dx());
     }
 }
 
@@ -201,21 +333,42 @@ void FourthOrderHalo::exchange() {
         if (peer.send_size) {
             auto* out = peer.send.get();
             for (const auto& patch : peer.outgoing) {
-                patch.pack(out);
+                patch.pack(out, stage_);
                 out += patch.size();
             }
             MPI_Isend(peer.send.get(), peer.send_size, MPI_DOUBLE, rank, 0, mpi_comm(),
                       &requests_.emplace_back());
         }
-    restore_interiors();
+    if (!stage_)
+        restore_interiors();
+    else {
+        for (int l = 0; l < MultiGrid::get_local_node_cnt(); ++l) {
+            auto& b = *static_cast<MultiGrid*>(MultiGrid::get_local_node(l));
+            if (!b.wide())
+                continue;
+            // Transpose from the x-contiguous solver to k-contiguous hydro.
+            for (int i = -1; i <= n + 2; ++i)
+                for (int j = -1; j <= n + 2; ++j)
+                    for (int k = -1; k <= n + 2; ++k) {
+                        if ((i < 1 || i > n) + (j < 1 || j > n) + (k < 1 || k > n) > 1)
+                            continue;
+                        b.local->stage[stage_index(i, j, k)] = b.wide()->point(i, j, k);
+                    }
+        }
+        const Real* in = wall_values_.get();
+        for (const auto& p : physical_) {
+            p.unpack(in, true);
+            in += p.size();
+        }
+    }
     for (const auto& patch : local_)
-        patch.pack(nullptr);
+        patch.pack(nullptr, stage_);
     MPI_Waitall(requests_.size(), requests_.data(), MPI_STATUSES_IGNORE);
     for (auto& entry : peers_) {
         auto& peer = entry.second;
         const auto* in = peer.recv.get();
         for (const auto& patch : peer.incoming) {
-            patch.unpack(in);
+            patch.unpack(in, stage_);
             in += patch.size();
         }
     }

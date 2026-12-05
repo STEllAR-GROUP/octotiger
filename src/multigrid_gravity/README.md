@@ -129,6 +129,48 @@ smallest gradient errors. The 3D solves use a radial reference step of 1/1024.
 
 ## Solve on the Octo-Tiger tree
 
+### Hanawa–Mullen volume potential
+
+Select `--gravity=hanawa_mullen` to solve for the cell-volume average of
+the Newtonian potential using cell-averaged density. This selects fourth
+order automatically. In each axis the face-averaged acceleration is
+`(φ[i+2] − 15φ[i+1] + 15φ[i] − φ[i−1])/(12h)` at face i+½.
+Its negative divergence gives the axial 13-point Poisson operator. Each
+axis contributes coefficients `(−1,16,−30,16,−1)/(12h²)`. The multipole
+boundary supplies Gauss averages over the ghost volumes. Covered parents
+receive the mean of their eight children. Fine ghost reconstruction integrates
+the coarse-cell polynomial over the target volume. Coarse–fine interfaces
+use the same area-matched acceleration flux on both sides.
+[Hanawa and Mullen, §III](https://arxiv.org/html/2502.18794v1#S3)
+
+Each converged stage publishes a contiguous cube of volume potentials on
+each native leaf, including three ghost layers on faces, edges and corners.
+`grid::hanawa_potential_index(i,j,k)` uses zero-based interior coordinates
+and k-contiguous storage. Bulk iterations exchange only the two axial ghost
+planes. The additional halo is exchanged once for the converged stage.
+
+The CPU high-order operator vectorizes contiguous rows. A CUDA-enabled build
+accepts `--multigrid_cuda=on`. Its native CUDA operator batches local blocks
+on two streams, transfers interiors and axial halos, and reuses device and
+pinned storage across stages. Uniform grids return the 13-point Laplacian
+in a single kernel. Adaptive grids return face averages for MPI reflux.
+Both paths use the host composite multigrid V-cycle for defect correction.
+Local MPI ranks rotate through devices visible to CUDA.
+
+```sh
+mpiexec -n 4 ./build-mg/multigrid_gravity_sphere --hanawa_mullen --polytrope=3 --check-order
+mpiexec -n 2 ./build-mg/multigrid_gravity_hanawa
+# In a standalone build configured with -DOCTOTIGER_WITH_CUDA=ON
+mpiexec -n 2 ./build-mg/multigrid_gravity_hanawa --cuda
+```
+
+The H&M polytrope test integrates the independent radial potential and
+acceleration over each cell and compares the flux on each exterior face.
+The manufactured test checks the entire hydro stage cube against
+polynomial volume averages on uniform and 2:1 meshes after each density change.
+
+### Application setup
+
 Configure the Octo-Tiger build with `-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`.
 Select `--gravity=multigrid` to evolve self-gravitating gas, for example
 

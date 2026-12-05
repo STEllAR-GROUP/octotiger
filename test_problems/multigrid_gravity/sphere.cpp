@@ -105,14 +105,40 @@ struct Errors {
     bool passed;
 };
 
+struct Layout {
+    bool nodal = false, volume = false, cuda = false;
+};
+template <class Profile>
+std::array<double, 4> reference(const Profile& profile, const mg::cell& c, bool volume) {
+    auto sample = [&](double x, double y, double z) {
+        const auto [phi, g] = profile.field(x * x + y * y + z * z);
+        return std::array<double, 4>{phi, g * x, g * y, g * z};
+    };
+    if (!volume)
+        return sample(c.x, c.y, c.z);
+    const double a = c.dx * std::sqrt(3. / 5) / 2;
+    constexpr double w[] = {5. / 18, 4. / 9, 5. / 18};
+    std::array<double, 4> mean{};
+    for (int k = -1; k <= 1; ++k)
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i) {
+                const auto u = sample(c.x + a * i, c.y + a * j, c.z + a * k);
+                for (int d = 0; d < 4; ++d)
+                    mean[d] += w[i + 1] * w[j + 1] * w[k + 1] * u[d];
+            }
+    return mean;
+}
+
 template <class Profile>
 Errors run(int level, int rank, int order, const Profile& profile, int max_cycles, int quadrature_depth,
-           bool nodal) {
+           Layout layout) {
     mg::solve_options options;
     options.max_level = level;
     options.max_cycles = max_cycles;
     options.spatial_order = order;
-    if (nodal) {
+    options.hanawa_mullen = layout.volume;
+    options.cuda = layout.cuda;
+    if (layout.nodal) {
         // N interior vertices at -1+i*h (i=1..N), h=2/(N+1). The outer
         // dual faces lie half a spacing inside the physical boundary nodes.
         const double n = std::ldexp(double(OCTOTIGER_GRIDDIM), level);
@@ -142,13 +168,13 @@ Errors run(int level, int rank, int order, const Profile& profile, int max_cycle
     const auto result =
         mg::solve(MPI_COMM_WORLD, options, sphere, [&](const mg::cell& c, double phi, const point& g) {
             dx = c.dx;
-            const auto [exact, factor] = profile.field(c.x * c.x + c.y * c.y + c.z * c.z);
-            const point pos{c.x, c.y, c.z};
+            const auto ref_field = reference(profile, c, layout.volume);
+            const double exact = ref_field[0];
             const double dv = dx * dx * dx;
             sums[0] += (phi - exact) * (phi - exact) * dv;
             sums[1] += exact * exact * dv;
             for (int d = 0; d < 3; ++d) {
-                const double ref = factor * pos[d], diff = g[d] - ref;
+                const double ref = ref_field[d + 1], diff = g[d] - ref;
                 sums[2] += diff * diff * dv;
                 sums[3] += ref * ref * dv;
             }
@@ -166,21 +192,25 @@ Errors run(int level, int rank, int order, const Profile& profile, int max_cycle
                std::abs(sums[6] + four_pi * profile.mass) < reference_roundoff &&
                balance <= result.residual + reference_roundoff;
     if (rank == 0)
-        std::cout << std::setprecision(9) << (nodal ? "Vertex-centered " : "Cell-centered ") << "dx "
-                  << dx << ", V-cycles " << result.cycles << ", integrated residual " << result.residual
-                  << "\nRelative L2 errors: potential " << e.phi << ", acceleration " << e.g
-                  << ", boundary flux " << e.flux << "\nTotal outward acceleration flux " << sums[7]
-                  << " (analytic " << sums[6] << "), discrete Gauss-law defect " << balance << '\n';
+        std::cout << std::setprecision(9)
+                  << (layout.volume  ? "Cell-volume-average "
+                      : layout.nodal ? "Vertex-centered "
+                                     : "Cell-centered ")
+                  << "dx " << dx << ", V-cycles " << result.cycles << ", integrated residual "
+                  << result.residual << "\nRelative L2 errors: potential " << e.phi << ", acceleration "
+                  << e.g << ", boundary flux " << e.flux << "\nTotal outward acceleration flux "
+                  << sums[7] << " (analytic " << sums[6] << "), discrete Gauss-law defect " << balance
+                  << '\n';
     return e;
 }
 
 template <class Profile>
 bool check(const Profile& profile, bool study, int level, int rank, int order, int depth,
-           double expected_g, bool nodal) {
+           double expected_g, Layout layout) {
     if (!study)
-        return run(level, rank, order, profile, mg::solve_options{}.max_cycles, depth, nodal).passed;
-    const auto a = run(3, rank, order, profile, 150, depth, nodal);
-    const auto b = run(4, rank, order, profile, 150, depth, nodal);
+        return run(level, rank, order, profile, mg::solve_options{}.max_cycles, depth, layout).passed;
+    const auto a = run(3, rank, order, profile, 150, depth, layout);
+    const auto b = run(4, rank, order, profile, 150, depth, layout);
     const double refinement = std::log(a.dx / b.dx);
     const double p = std::log(a.phi / b.phi) / refinement, g = std::log(a.g / b.g) / refinement,
                  f = std::log(a.flux / b.flux) / refinement;
@@ -196,7 +226,8 @@ int main(int argc, char** argv) {
     MPI_Init(&argc, &argv);
     int rank, status = 0, level = 1, order = 2, power = 2;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    bool study = false, have_level = false, polytrope = false, nodal = false;
+    bool study = false, have_level = false, polytrope = false;
+    Layout layout;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
         if (arg == "--check-order") {
@@ -212,7 +243,11 @@ int main(int argc, char** argv) {
         else if (arg == "--polytrope=3")
             polytrope = true;
         else if (arg == "--nodal")
-            nodal = true;
+            layout.nodal = true;
+        else if (arg == "--hanawa_mullen")
+            layout.volume = true;
+        else if (arg == "--cuda")
+            layout.cuda = true;
         else {
             if (study || have_level)
                 status = 2;
@@ -222,22 +257,25 @@ int main(int argc, char** argv) {
                 status = 2;
         }
     }
-    if (polytrope && power == 4)
+    if (layout.volume)
+        order = 4;
+    if ((layout.cuda && !layout.volume) || (layout.volume && layout.nodal) || (polytrope && power == 4))
         status = 2;
     if (status) {
         if (rank == 0)
             std::cerr << "Usage: multigrid_gravity_sphere [level | --check-order] "
-                         "[--multigrid_order=2|4] [--smooth | --polytrope=3] [--nodal]\n";
+                         "[--multigrid_order=2|4] [--smooth | --polytrope=3] [--nodal | "
+                         "--hanawa_mullen [--cuda]]\n";
     } else
         try {
             if (polytrope) {
-                status = !check(Polytrope3(radius), study, level, rank, order, 0, order, nodal);
+                status = !check(Polytrope3(radius), study, level, rank, order, 0, order, layout);
             } else {
                 // The original sphere's O(h^3) gradient error in an O(h) surface layer gives O(h^3.5)
                 // in L2.
                 const double expected_g = (order == 4 && power == 2) ? 3.5 : order;
                 status = !check(Sphere(power), study, level, rank, order,
-                                order == 2 ? -1 : int(power == 2), expected_g, nodal);
+                                order == 2 ? -1 : int(power == 2), expected_g, layout);
             }
         } catch (const std::exception& e) {
             if (rank == 0)

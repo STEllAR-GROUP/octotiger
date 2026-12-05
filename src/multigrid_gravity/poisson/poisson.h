@@ -11,7 +11,8 @@ namespace octotiger::multigrid::detail {
 class Poisson : public MultiGrid {
 public:
     // Integrals of S and S times each coordinate normalized to the domain width.
-    static void compute_physical_boundaries(const std::array<double, 4>& source_moments, int degree);
+    static void compute_physical_boundaries(const std::array<double, 4>& source_moments, int degree,
+                                            FourthOrderHalo* stage);
 
 protected:
     template <class Visit> void moment_surface(int i, int j, int k, Visit visit) const {
@@ -46,7 +47,9 @@ protected:
 public:
     // Dirichlet data are sampled at physical ghost-cell centers.
     template <bool Multipole = false, class Potential>
-    static void set_physical_boundaries(Potential const& potential) {
+    static void set_physical_boundaries(Potential const& potential, FourthOrderHalo* stage = nullptr) {
+        if (stage)
+            stage->cache_walls(potential);
         for (int n = 0; n < get_local_node_cnt(); ++n) {
             auto& block = static_cast<Poisson&>(*get_local_node(n));
             if (fourth_order) {
@@ -101,41 +104,26 @@ private:
                       depth = std::max({depth, 1 - index[d], index[d] - cells});
                       exterior |= is_phys_bound(2 * d + (index[d] > cells));
                   }
-                  if (!exterior || outside == 3 || (outside == 2 && depth > 1))
+                  if (!exterior || outside == 3 || (outside == 2 && (depth > 1 || volume_potential)))
                       continue;
                   const Real x = xc(i), y = yc(j), z = zc(k);
                   Real value;
-                  if constexpr (Multipole) {
-                      // Three-point tensor Gauss volume average. For a harmonic
-                      // field its leading center-to-average term is order h^4.
-                      // The eight outer nodes have 27/5 times that same quartic
-                      // term by cubic symmetry and Laplacian^2(phi)=0. Remove it
-                      // to obtain a point ghost accurate through degree five.
-                      constexpr Real w[] = {5. / 18, 4. / 9, 5. / 18};
-                      const Real a = std::sqrt(3. / 5) * get_dx() / 2;
-                      Real average = 0, outer = 0;
-                      for (int t = -1; t <= 1; ++t)
-                          for (int s = -1; s <= 1; ++s)
-                              for (int r = -1; r <= 1; ++r) {
-                                  const Real q = potential(x + r * a, y + s * a, z + t * a);
-                                  average += w[r + 1] * w[s + 1] * w[t + 1] * q;
-                                  if (r && s && t)
-                                      outer += q;
-                              }
-                      value = average + (5. / 22) * (average - outer / 8);
-                  } else {
+                  if (volume_potential)
+                      value = gravity_cube_average(potential, x, y, z, get_dx());
+                  else if constexpr (Multipole)
+                      value = gravity_cube_average<true>(potential, x, y, z, get_dx());
+                  else
                       value = potential(x, y, z);
-                  }
                   wide()->point(i, j, k) = value;
               }
   }
 
-    template<int Degree>
-    static void fill_isolated_boundary(const std::array<double, 4>& mass_and_center, double inverse_width);
-    template<int... Degrees>
-    static constexpr auto boundary_kernels(std::integer_sequence<int, Degrees...>);
-    template<class Visit>
-    static void for_each_source(Visit const& visit);
+  template <int Degree>
+  static void fill_isolated_boundary(const std::array<double, 4>& mass_and_center, double inverse_width,
+                                     FourthOrderHalo* stage);
+  template <int... Degrees>
+  static constexpr auto boundary_kernels(std::integer_sequence<int, Degrees...>);
+  template <class Visit> static void for_each_source(Visit const& visit);
 };
 
 } // namespace octotiger::multigrid::detail

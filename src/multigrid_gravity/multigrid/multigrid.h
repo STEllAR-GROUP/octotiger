@@ -42,6 +42,7 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
     // Only the owner holds grid cells, outstanding messages or AMR face maps.
     struct Workspace {
         std::unique_ptr<FourthField> wide;
+        Real* stage = nullptr;
         Grid phi{true}, dphi{true};
         InteriorField<N,N,N> S{true};
         InteriorField<N,N+1,N> correction_rhs{true};
@@ -110,9 +111,17 @@ class MultiGrid : public OctNode, public VirtualProcess<MultiGrid> {
 
 protected:
     static bool fourth_order;
+    static bool volume_potential;
+    static bool direct_defect;
+    void set_stage_output(Real* target) { local->stage = target; }
     FourthField* wide() const { return local->wide.get(); }
     static void fourth_residual(FourthOrderHalo&);
     Real face_force(int axis, int i, int j, int k) const {
+        if (direct_defect) {
+            constexpr int w = N + 4;
+            const auto* p = wide()->ptr() + (i + 1) + w * ((j + 1) + w * (k + 1));
+            return hanawa_face(p, axis == 0 ? 1 : axis == 1 ? w : w * w, 1 / dx);
+        }
         return axis == 0 ? get_fx(i,j,k) : axis == 1 ? get_fy(i,j,k) : get_fz(i,j,k);
     }
     // Coarse cells covered by a child are represented on the finer level.

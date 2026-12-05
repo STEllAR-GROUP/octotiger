@@ -17,6 +17,9 @@ struct solve_options {
     // Highest spherical harmonic degree of the isolated boundary potential.
     int boundary_multipole_degree = default_boundary_multipole_degree;
     int spatial_order = 2;
+    // H&M Eq. 13 evolves a cell-volume average of the potential.
+    bool hanawa_mullen = false;
+    bool cuda = false;
 };
 
 } // namespace octotiger::multigrid
