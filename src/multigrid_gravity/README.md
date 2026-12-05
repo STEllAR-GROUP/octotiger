@@ -217,9 +217,19 @@ The production selection for 8³ blocks uses first-difference sweeps on AVX-512
 for up to 64 local blocks of a uniform mesh and contiguous SIMD rows above that.
 For a single block the CPU face operator uses rolling planes, as does the AVX2
 Laplacian. Larger AVX2 batches and batched CPU face operators use the original
-rows. CUDA uses direct reads for a single block and the z sweep for larger
-batches. Other block widths use the original stencil. The benchmark target
+rows. CUDA uses direct reads on SM 8.0 and for single blocks. Larger
+batches on the P400 use the z sweep. Other block widths use the original stencil. The benchmark target
 builds all alternatives independently of the application.
+
+In an application configured with `OCTOTIGER_WITH_KOKKOS=ON` and
+`OCTOTIGER_KOKKOS_SIMD_LIBRARY=KOKKOS`, H&M Poisson uses the same pinned
+`kokkos/simd-math` host ABI as hydro. The Laplacian and all three face
+orientations use the selected pack. Short final packs load and store only the
+valid row elements. In this build, `multigrid_gravity_hanawa_bench kokkos`
+compares the selected native CPU schedule (0) with Kokkos SIMD (1) and prints
+the lane count. In the four-double AVX build used for the coupled comparison,
+the respective 2,048-block medians were 3.277 and 3.391 ms for the Laplacian
+and 4.773 and 4.785 ms for the faces.
 
 To reproduce on a CUDA-capable machine, configure a Release build with
 `-DOCTOTIGER_WITH_CUDA=ON`, the desired `CMAKE_CUDA_ARCHITECTURES` and
@@ -235,6 +245,26 @@ for blocks in 1 4 16 64 512 2048; do
     taskset -c 4 build-mg/multigrid_gravity_hanawa_bench cuda "$blocks" 16 25
 done
 ```
+
+On Queen Bee, two Slurm jobs ran all four CUDA variants from `3adaff8ef`
+at six batch sizes on A100 80 GB PCIe GPUs with GCC 13.2 and CUDA 12.9.41. Job 1236311
+used CPU 8 on NUMA node 0 and a GPU on NUMA node 1. Job 1236347 pinned CPU 28
+on the GPU's NUMA node 1. The table gives medians for that local placement
+at 2,048 blocks. Full passes include packing, transfers and unpacking.
+
+| CUDA implementation | Full Laplacian (ms) | Full faces (ms) | Resident Laplacian (µs) | Resident faces (µs) |
+| --- | ---: | ---: | ---: | ---: |
+| Original shared tile | 5.757 | 10.023 | 131.8 | 234.6 |
+| Direct reads | 3.360 | 7.238 | 110.1 | 160.7 |
+| Warp shuffles | 3.391 | 7.143 | 109.4 | 182.4 |
+| Z sweep | 3.298 | 7.245 | 141.4 | 244.4 |
+
+The three compact implementations finished within 3% of one another on these
+full passes. Direct reads delivered the fastest resident face operator on
+both nodes and came within 1% of the fastest resident Laplacian at 2,048 blocks.
+The Slurm script builds the native SM 8.0 benchmark and disables PTX JIT.
+[Queen Bee timing data](../../test_problems/multigrid_gravity/hanawa_queenbee_timings.csv) ·
+[Slurm job](../../test_problems/multigrid_gravity/hanawa_queenbee.slurm)
 
 The H&M polytrope test integrates the independent radial potential and
 acceleration over each cell and compares the flux on each exterior face.

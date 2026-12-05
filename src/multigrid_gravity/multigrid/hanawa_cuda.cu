@@ -109,7 +109,22 @@ void pack(const HanawaBlock& b, double* output) {
 }
 #include "hanawa_cuda_pencils.cuh"
 
-enum Kernel { tiled, direct, shuffle, z_sweep };
+enum Kernel { automatic = -1, tiled, direct, shuffle, z_sweep };
+
+Kernel preferred_kernel(int device, std::size_t blocks) {
+    if constexpr (n != 8)
+        return tiled;
+    if (blocks == 1)
+        return direct;
+    int major, minor;
+    checked(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device));
+    if (major == 8) {
+        checked(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device));
+        if (minor == 0)
+            return direct;
+    }
+    return z_sweep;
+}
 #ifdef OCTOTIGER_MG_BENCHMARK
 constexpr bool compare_kernels = true;
 #else
@@ -175,7 +190,7 @@ struct HanawaCuda::Impl {
     bool fluxes;
     Impl(std::size_t blocks, bool f, int rank, int v)
         : count(f ? 3 * faces : cells), variant(v), fluxes(f) {
-        if (v < 0 || v > 3)
+        if (v < automatic || v > z_sweep)
             throw std::invalid_argument("Unknown Hanawa-Mullen CUDA kernel variant");
         int devices;
         checked(cudaGetDeviceCount(&devices));
@@ -183,6 +198,8 @@ struct HanawaCuda::Impl {
             throw std::runtime_error("No CUDA devices available");
         device = rank % devices;
         checked(cudaSetDevice(device));
+        if (v == automatic)
+            variant = preferred_kernel(device, blocks);
         capacity = std::min<std::size_t>(blocks, std::max(1, 131072 / (packed + 1 + count)));
         for (int i = 0; i < (blocks > std::size_t(capacity) ? 2 : 1); ++i) {
             auto& s = slot[i];
@@ -252,9 +269,8 @@ struct HanawaCuda::Impl {
     }
 };
 
-// A single 8³ block favors parallelism across outputs; batched blocks reuse z neighbors.
 HanawaCuda::HanawaCuda(std::size_t blocks, bool faces, int rank)
-    : impl_(std::make_unique<Impl>(blocks, faces, rank, n != 8 ? tiled : blocks == 1 ? direct : z_sweep)) {}
+    : impl_(std::make_unique<Impl>(blocks, faces, rank, automatic)) {}
 #ifdef OCTOTIGER_MG_BENCHMARK
 HanawaCuda::HanawaCuda(std::size_t blocks, bool faces, int rank, int variant)
     : impl_(std::make_unique<Impl>(blocks, faces, rank, variant)) {}
