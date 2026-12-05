@@ -90,7 +90,9 @@ std::array<double,5> errors(int n,const modes& um,const modes& fm) {
             x[0].push_back((block+i+.5)/n);x[1].push_back((j+.5)/n);x[2].push_back((k+.5)/n);
         }
         timestep step;
-#if OCTOTIGER_PPM4_CPU_KERNEL > 0
+#if defined(PPM4_KOKKOS_TEST)
+        octotiger::ppm4::block_flux_kokkos<OCTOTIGER_PPM4_CPU_KERNEL,N,BW,gas>(u,x,0.,flux,step);
+#elif OCTOTIGER_PPM4_CPU_KERNEL > 0
         octotiger::ppm4::block_flux_candidate<OCTOTIGER_PPM4_CPU_KERNEL,N,BW,gas>(u,x,0.,flux,step);
 #else
         octotiger::ppm4::block_flux<N,BW,gas>(u,x,0.,flux,step);

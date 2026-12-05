@@ -637,18 +637,20 @@ if(OCTOTIGER_WITH_KOKKOS)
     octotiger/common_kernel/kernel_simd_types.hpp
   )
   message(INFO " Host-only list set!")
-  # TODO if not clang 
-  if (NOT ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang"))
-    set_source_files_properties(${host_only_source_files} ${host_only_header_files} PROPERTIES COMPILE_FLAGS " -isystem ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES} --host-only")
+  # A device-enabled Kokkos compiler needs the host-only translation-unit
+  # workaround. A CPU Kokkos toolchain uses its normal C++ compiler and HPX.
+  if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      set_source_files_properties(${host_only_source_files} ${host_only_header_files} PROPERTIES COMPILE_FLAGS " -isystem ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES} --host-only")
+    endif()
+    foreach(target optionslib octolib hydrolib)
+      target_compile_definitions(${target} PUBLIC HPX_WITH_CUDA)
+    endforeach()
   endif()
 
-  # Add symbols
-  target_compile_definitions(optionslib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(optionslib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
-  target_compile_definitions(octolib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(octolib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
-  target_compile_definitions(hydrolib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(hydrolib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
+  foreach(target optionslib octolib hydrolib)
+    target_compile_definitions(${target} PUBLIC OCTOTIGER_HAVE_KOKKOS)
+  endforeach()
 
   if(OCTOTIGER_WITH_MONOPOLE_HOST_HPX_EXECUTOR)
     target_compile_definitions(octolib PUBLIC OCTOTIGER_MONOPOLE_HOST_HPX_EXECUTOR)

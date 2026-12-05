@@ -105,7 +105,7 @@ timestep_t launch_hydro_kernels(hydro_computer<NDIM, INX, physics<NDIM>>& hydro,
             if (host_type == interaction_host_kernel_type::DEVICE_ONLY)
                 throw std::runtime_error("PPM4 CUDA device-only execution requires a configured GPU and executor");
         }
-        return launch_ppm4_cpu(U, X, omega, F);
+        return launch_ppm4_cpu(U, X, omega, F, host_type);
     }
     static const cell_geometry<NDIM, INX> geo;
 

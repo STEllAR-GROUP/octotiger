@@ -34,6 +34,12 @@ endforeach()
 
 target_compile_definitions(ppm4_hydro_test PRIVATE OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel}
   "$<$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>:OCTOTIGER_HAVE_FAST_FP>")
+if(OCTOTIGER_WITH_KOKKOS AND OCTOTIGER_KOKKOS_SIMD_LIBRARY STREQUAL "KOKKOS" AND ppm4_cpu_kernel GREATER 0)
+  # Inherit the host SIMD ABI and headers selected for the production kernel.
+  target_link_libraries(ppm4_hydro_test PRIVATE hydrolib)
+  target_compile_definitions(ppm4_hydro_test PRIVATE PPM4_KOKKOS_TEST)
+  set_tests_properties(test_problems.ppm4_hydro PROPERTIES LABELS "hydro;Kokkos")
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
   target_compile_options(ppm4_hydro_test PRIVATE ${octotiger_host_arch_options} -fno-fast-math -ffp-contract=${octotiger_host_fp_contract})
 endif()

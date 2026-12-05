@@ -4,7 +4,9 @@
 // Four independent parallel faces share each SIMD solve. Exceptional lanes
 // use the same checked scalar HLLC/HLL path as the native accelerator.
 #include "octotiger/unitiger/ppm4_numerics.hpp"
+#if __has_include(<experimental/simd>)
 #include "octotiger/unitiger/eos_thermo_simd.hpp"
+#endif
 #include <array>
 
 namespace octotiger::ppm4::simd {
@@ -12,9 +14,16 @@ using unitiger_math::isfinite;
 using unitiger_math::max;
 using unitiger_math::min;
 using unitiger_math::sqrt;
+#if __has_include(<experimental/simd>)
 using pack4 = std::experimental::fixed_size_simd<double,4>;
+inline constexpr auto aligned=std::experimental::element_aligned;
+#else
+using pack4=void;
+struct aligned_tag {};
+inline constexpr aligned_tag aligned{};
+#endif
 template<class Pack>
-inline Pack load(const double* p) { return Pack(p,std::experimental::element_aligned); }
+inline Pack load(const double* p) { return Pack(p,aligned); }
 template<class Pack>
 inline Pack load_field(const double* p,int f) { return load<Pack>(p+Pack::size()*f); }
 template<class Pack>
@@ -113,7 +122,7 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
                        & (davis_l < davis_r);
     const pack sl = min(pack(0.0), davis_l);
     const pack sr = max(pack(0.0), davis_r);
-    max(-sl,sr).copy_to(speed.data(),std::experimental::element_aligned);
+    max(-sl,sr).copy_to(speed.data(),aligned);
     const mask upwind = (sl == 0.0) | (sr == 0.0);
     const pack ql = l.rho*(sl-l.velocity);
     const pack qr = r.rho*(sr-r.velocity);
@@ -147,7 +156,7 @@ unsigned hllc_chunk(const double* left, const double* right, int nf, int dim,
     };
     const auto store = [&](int f, const pack& v) {
         valid &= isfinite(v);
-        v.copy_to(flux+pack::size()*f,std::experimental::element_aligned);
+        v.copy_to(flux+pack::size()*f,aligned);
     };
     pack density_flux = mass;
     if (nf > Phys::spc_i) {

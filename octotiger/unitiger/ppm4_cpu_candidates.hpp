@@ -45,10 +45,30 @@ inline double raw_specific(double conserved,double inv_rho) {
 }
 #endif
 
-template<int K,int N,int BW,class Phys,int static_fields,class State,class Position,class Flux,class Step>
+struct standard_vectors {
+#if __has_include(<experimental/simd>)
+    using fields=simd::pack4;
+    template<int K> using faces=std::conditional_t<K==3,simd::pair8,simd::pack4>;
+#else
+    using fields=void;
+    template<int> using faces=void;
+#endif
+};
+#if defined(OCTOTIGER_HAVE_KOKKOS) && !defined(OCTOTIGER_HAVE_STD_EXPERIMENTAL_SIMD)
+struct kokkos_vectors {
+    using fields=kokkos::host_pack;
+    template<int K> using faces=std::conditional_t<K==3,kokkos::paired_pack,kokkos::host_pack>;
+};
+#endif
+
+template<int K,int N,int BW,class Phys,int static_fields,class Vectors,class State,class Position,class Flux,class Step>
 void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
     static_assert(K>=1 && K<=3 && BW>=3);
-    constexpr int L=K==3 ? 8 : 4;
+    using face_pack=typename Vectors::template faces<K>;
+    constexpr int L=[](){
+        if constexpr (std::is_void_v<face_pack>) return K==3 ? 8 : 4;
+        else return int(face_pack::size());
+    }();
     constexpr bool stream=K==2, compact=K==3;
     constexpr int h=N+2*BW,square=N+2,plane=square*square;
     constexpr int rw=N+4,raw_plane=rw*rw;
@@ -225,10 +245,10 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
             rim([&](int j,int k) {
                 const int p=((j+1)*square+k+1)*nq;
                 if constexpr (stream) {
-                    reconstruct(a.base+p,b.base+p,c.base+p,e.base+p,g.base+p,m.base+p,nq,
+                    reconstruct<typename Vectors::fields>(a.base+p,b.base+p,c.base+p,e.base+p,g.base+p,m.base+p,nq,
                         boundary+p,i>1 && i<N,i>0 && i<N-1,traces+p,traces+pitch+p);
                 } else {
-                    reconstruct(a.at(j,k),b.at(j,k),c.at(j,k),e.at(j,k),g.at(j,k),m.at(j,k),
+                    reconstruct<typename Vectors::fields>(a.at(j,k),b.at(j,k),c.at(j,k),e.at(j,k),g.at(j,k),m.at(j,k),
                         nq,boundary+p,i>1 && i<N,i>0 && i<N-1,traces+p,traces+pitch+p);
                 }
             });
@@ -247,14 +267,11 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
             const auto sweep=[&](bool centers) {
                 const auto flush=[&] {
                     unsigned failed=(1u<<count)-1;
-#if __has_include(<experimental/simd>)
-                    if (count==L) {
-                        if constexpr (L==8) failed=ideal
-                            ? simd::hllc_pair<true,Phys>(ul,ur,nf,d,point,frame,ff,speed)
-                            : simd::hllc_pair<false,Phys>(ul,ur,nf,d,point,frame,ff,speed);
-                        else failed=ideal
-                            ? simd::hllc_chunk<true,Phys>(ul,ur,nf,d,point,frame,ff,speed)
-                            : simd::hllc_chunk<false,Phys>(ul,ur,nf,d,point,frame,ff,speed);
+#if __has_include(<experimental/simd>) || (defined(OCTOTIGER_HAVE_KOKKOS) && !defined(OCTOTIGER_HAVE_STD_EXPERIMENTAL_SIMD))
+                    if constexpr (!std::is_void_v<face_pack>) {
+                        if (count==L) failed=ideal
+                            ? simd::hllc_chunk<true,Phys,face_pack>(ul,ur,nf,d,point,frame,ff,speed)
+                            : simd::hllc_chunk<false,Phys,face_pack>(ul,ur,nf,d,point,frame,ff,speed);
                     }
 #endif
                     for(int lane=0;lane<count;++lane) {
@@ -337,9 +354,15 @@ void run(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
 
 namespace octotiger::ppm4 {
 
-template<int K,int N,int BW,class Phys,class State,class Position,class Flux,class Step>
+template<int K,int N,int BW,class Phys,class Vectors=candidate::standard_vectors,class State,class Position,class Flux,class Step>
 void block_flux_candidate(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
-    if (u.size()==15) candidate::run<K,N,BW,Phys,15>(u,x,omega,flux,step);
-    else candidate::run<K,N,BW,Phys,0>(u,x,omega,flux,step);
+    if (u.size()==15) candidate::run<K,N,BW,Phys,15,Vectors>(u,x,omega,flux,step);
+    else candidate::run<K,N,BW,Phys,0,Vectors>(u,x,omega,flux,step);
 }
+#if defined(OCTOTIGER_HAVE_KOKKOS) && !defined(OCTOTIGER_HAVE_STD_EXPERIMENTAL_SIMD)
+template<int K,int N,int BW,class Phys,class State,class Position,class Flux,class Step>
+void block_flux_kokkos(const State& u,const Position& x,double omega,Flux& flux,Step& step) {
+    block_flux_candidate<K,N,BW,Phys,candidate::kokkos_vectors>(u,x,omega,flux,step);
+}
+#endif
 } // namespace octotiger::ppm4

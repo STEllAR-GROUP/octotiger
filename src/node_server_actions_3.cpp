@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 
 #include <hpx/include/lcos.hpp>
@@ -435,7 +436,15 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			printf("New Omega = %e\n", omega);
 		} else {
 			printf("normal step...\n");
+			using clock = std::chrono::steady_clock;
+			const bool report_advance = opts().print_times_per_timestep;
+			const auto advance_start = report_advance ? clock::now() : clock::time_point{};
 			dt = GET(step(next_step - step_num));
+			if (report_advance) {
+				const double seconds = std::chrono::duration<double>(clock::now() - advance_start).count();
+				printf("advance_batch first=%lld last=%lld seconds=%.9e\n",
+					static_cast<long long>(step_num + 1), static_cast<long long>(next_step), seconds);
+			}
 			omega = grid::get_omega();
 		}
 

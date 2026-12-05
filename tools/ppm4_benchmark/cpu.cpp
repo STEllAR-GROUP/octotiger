@@ -27,7 +27,11 @@ struct flux {
 template<int variant>
 void evaluate(const block& b,flux& output,step& peak) {
     if constexpr (variant==0) octotiger::ppm4::block_flux<n,bw,physics>(b.u,b.x,b.omega,output,peak);
+#ifdef PPM4_BENCH_KOKKOS
+    else octotiger::ppm4::block_flux_kokkos<variant,n,bw,physics>(b.u,b.x,b.omega,output,peak);
+#else
     else octotiger::ppm4::block_flux_candidate<variant,n,bw,physics>(b.u,b.x,b.omega,output,peak);
+#endif
 }
 using kernel=void(*)(const block&,flux&,step&);
 constexpr kernel kernels[]={evaluate<0>,evaluate<1>,evaluate<2>,evaluate<3>};
@@ -59,6 +63,10 @@ void result(int v,const std::vector<block>& blocks,output& out) {
 void host_reference(const std::vector<block>& blocks,output& out) { result(0,blocks,out); }
 
 void cpu(const settings& s,const std::vector<block>& blocks) {
+#ifdef PPM4_BENCH_KOKKOS
+    std::printf("# cpu_simd,0=original,1-3=kokkos/simd-math,host_lanes=%d,paired_lanes=%d\n",
+        octotiger::ppm4::kokkos::host_pack::size(),octotiger::ppm4::kokkos::paired_pack::size());
+#endif
     if (!s.time_only) {
         output baseline(blocks.size()), candidate(blocks.size());
         host_reference(blocks,baseline);
