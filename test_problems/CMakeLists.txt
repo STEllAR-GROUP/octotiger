@@ -12,6 +12,11 @@ add_test(NAME test_problems.reject_hydro_am
     -P ${CMAKE_CURRENT_SOURCE_DIR}/reject_hydro_am.cmake)
 if(OCTOTIGER_WITH_CUDA)
   find_package(CUDAToolkit REQUIRED)
+  add_executable(pan_dg_cuda_parity_test pan_dg_cuda_parity.cpp)
+  target_link_libraries(pan_dg_cuda_parity_test PRIVATE unitiger_pan_dg CUDA::cudart)
+  add_test(NAME test_problems.pan_dg_cuda_parity COMMAND pan_dg_cuda_parity_test)
+  set_tests_properties(test_problems.pan_dg_cuda_parity PROPERTIES LABELS "hydro;CUDA"
+    RESOURCE_LOCK gravity_gpu SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
   target_include_directories(ppm4_hydro_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
   target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST
@@ -28,7 +33,7 @@ if(OCTOTIGER_WITH_CUDA)
   set_tests_properties(hanawa_sources_cuda_parity PROPERTIES LABELS CUDA RESOURCE_LOCK gravity_gpu)
 endif()
 
-foreach(check ppm4_hydro hanawa_sources ssprk104)
+foreach(check ppm4_hydro hanawa_sources ssprk104 pan_dg_numerics)
   add_executable(${check}_test ${check}.cpp)
   target_include_directories(${check}_test PRIVATE ${PROJECT_SOURCE_DIR})
   target_compile_features(${check}_test PRIVATE cxx_std_17)
@@ -36,6 +41,16 @@ foreach(check ppm4_hydro hanawa_sources ssprk104)
   set_tests_properties(test_problems.${check} PROPERTIES PROCESSORS 1 TIMEOUT 120)
 endforeach()
 
+target_link_libraries(pan_dg_numerics_test PRIVATE unitiger_pan_dg)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME test_problems.pan_dg_evolution
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pan_hydro_comparison.py
+      --unitiger $<TARGET_FILE:unitiger> --methods pan_dg --backends simd
+      --levels 0 1 --threads 1 --repeats 1 --min-dg-order 3.5
+      --output ${CMAKE_CURRENT_BINARY_DIR}/pan_dg_evolution.csv)
+  set_tests_properties(test_problems.pan_dg_evolution PROPERTIES LABELS hydro TIMEOUT 120)
+endif()
 target_compile_definitions(ppm4_hydro_test PRIVATE OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel}
   "$<$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>:OCTOTIGER_HAVE_FAST_FP>")
 if(OCTOTIGER_WITH_KOKKOS AND OCTOTIGER_KOKKOS_SIMD_LIBRARY STREQUAL "KOKKOS" AND ppm4_cpu_kernel GREATER 0)
@@ -49,7 +64,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
 endif()
 
 if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
-  find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME test_problems.ppm4_evolution
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py

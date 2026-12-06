@@ -711,12 +711,37 @@ if(OCTOTIGER_WITH_KOKKOS)
 endif()
 
 # Unitiger executable
+add_library(unitiger_pan_dg STATIC src/unitiger/pan_dg_cpu.cpp src/unitiger/pan_dg_oe.cpp)
+target_include_directories(unitiger_pan_dg PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(unitiger_pan_dg PUBLIC cxx_std_17)
+find_package(OpenMP QUIET COMPONENTS CXX)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(unitiger_pan_dg PUBLIC OpenMP::OpenMP_CXX)
+endif()
+if(OCTOTIGER_WITH_CUDA)
+  target_sources(unitiger_pan_dg PRIVATE src/unitiger/pan_dg_cuda.cpp)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_CUDA_COMPILER_LOADED)
+    set_property(SOURCE src/unitiger/pan_dg_cuda.cpp APPEND PROPERTY COMPILE_OPTIONS
+      -x cuda --cuda-gpu-arch=${OCTOTIGER_CUDA_ARCH})
+    find_package(CUDAToolkit REQUIRED)
+    target_link_libraries(unitiger_pan_dg PRIVATE CUDA::cudart)
+  else()
+    set_source_files_properties(src/unitiger/pan_dg_cuda.cpp PROPERTIES LANGUAGE CUDA)
+    if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+      target_compile_options(unitiger_pan_dg PRIVATE
+        "$<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;--fmad=$<IF:$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>,true,false>>")
+    endif()
+  endif()
+  target_compile_definitions(unitiger_pan_dg PUBLIC OCTOTIGER_HAVE_CUDA)
+  set_property(TARGET unitiger_pan_dg PROPERTY CUDA_STANDARD ${OCTOTIGER_CXX_STANDARD})
+endif()
 add_hpx_executable(
   unitiger
   DEPENDENCIES
-    Silo::silo hydrolib octolib
+    Silo::silo hydrolib octolib unitiger_pan_dg
   SOURCES
     src/unitiger/main.cpp
+    src/unitiger/pan_dg_driver.cpp
   HEADERS
     ${hydro_header_files}
 )
@@ -735,6 +760,10 @@ endif()
 
 # Select the host ISA for the packed PPM Riemann solver even in CPU-only builds.
 separate_arguments(octotiger_host_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  target_compile_options(unitiger_pan_dg PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${octotiger_host_arch_options};-fno-fast-math;-ffp-contract=$<IF:$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>,fast,off>>")
+endif()
 if(NOT OCTOTIGER_WITH_KOKKOS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
   set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_OPTIONS ${octotiger_host_arch_options})
 endif()

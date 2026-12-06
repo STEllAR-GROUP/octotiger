@@ -5,6 +5,8 @@
 
 #include <cfenv>
 #include <ctime>
+#include <string_view>
+#include "octotiger/unitiger/pan_dg.hpp"
 
 //#include <hpx/hpx_init.hpp>
 
@@ -167,6 +169,9 @@ void run_test(typename PHYS::test_type problem, bool writingForTest) {
 }
 
 int main(int argc, char *argv[]) {
+    for (int i = 1; i < argc; ++i)
+        if (std::string_view(argv[i]) == "--hydro=pan_dg")
+            return octotiger::pan_dg::run(argc, argv);
 	octotiger::debug::stacktrace_handler stacktrace;
 	stacktrace.install();
 	//feenableexcept(FE_DIVBYZERO);

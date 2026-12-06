@@ -1,5 +1,38 @@
 # Program Options
 
+## Pan DG hydrodynamics in Unitiger
+
+`unitiger --hydro=pan_dg` evolves the five conserved ideal-gas Euler fields on
+a uniform three-dimensional Cartesian mesh. It implements the hydrodynamic part
+of Pan, Chen, Qiu, and Xiong's scheme at zero gravity. Each field has 20
+total-degree cubic Legendre modes per cell. Four-point Gauss quadrature in each
+active direction integrates the volume fluxes and the face HLLC fluxes.
+SSPRK3 advances the coefficients with three stages per timestep. The spatial
+discretization is fourth order for smooth flows and the time integrator is
+third order. [Pan et al., equations 3.2–3.9 and sections 3.5–3.6](https://arxiv.org/html/2510.04112v1#S3)
+
+```sh
+unitiger --hydro=pan_dg --backend=simd --threads=4 --cells=32 --time=0.02
+unitiger --hydro=pan_dg --backend=cuda --cells=32 --time=0.02
+unitiger --hydro=pan_dg --problem=sod --cells=16 --gamma=1.4 --time=0.05
+```
+
+The default problem is an oblique entropy wave on the periodic cube
+`[-1,1]³`. Use `--boundary=analytic` to supply exact exterior traces for the
+smooth-wave comparison. The Sod problem uses the same periodic cube, with two
+Riemann interfaces, and enables oscillation elimination and positivity limiting
+at every stage. `--oe=on|off` selects the stage filter explicitly on periodic
+meshes. `--steps=N` fixes the timestep at the requested final time divided by
+`N`. By default the driver chooses a fixed timestep from the initial problem's
+signal speed. `--threads` selects OpenMP workers for the SIMD advance.
+
+The wave output includes the volume-mean absolute density error for cell
+averages (`density_l1`) and for the full polynomial sampled at volume quadrature
+points (`density_dg_l1`). `seconds` measures all RK stages, including final CUDA
+synchronization, with projection and host/device transfers outside the timer.
+The three-scheme comparison also records whole-process elapsed time.
+[Convergence and benchmark results](../../test_problems/pan_hydro_comparison.md)
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass
