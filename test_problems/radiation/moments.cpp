@@ -161,6 +161,8 @@ void check_pd_ars(double eta, double courant) {
     constexpr double E0 = 2.0, e0 = 1.0;
     double const lambda = (1.0 + eta) * c * MARSHAK_OPAC;
     double const dt = 0.8 / lambda;
+    constexpr std::array<double, 3> F0{0.6, -0.4, 0.2};
+    double const drag = eta * c * MARSHAK_OPAC * dt;
     double const total = e0 + E0 / eta;
     auto const implicit_energy = [&](double E, double e, double h) {
         double const difference = (E - e) / (1.0 + lambda * h);
@@ -181,6 +183,9 @@ void check_pd_ars(double eta, double courant) {
         for (int j = RAD_BW; j < RAD_BW + INX; ++j) {
             for (int k = RAD_BW; k < RAD_BW + INX; ++k) {
                 radiation.set_field(E0, rad_grid::er_i, i, j, k);
+                for (int d = 0; d < 3; ++d) {
+                    radiation.set_field(F0[d], rad_grid::fx_i + d, i, j, k);
+                }
             }
         }
     }
@@ -200,6 +205,13 @@ void check_pd_ars(double eta, double courant) {
     auto const source = [&](double stage_dt, bool predictor) {
         check("PD-ARS implicit weight", eta, stage_dt / dt, solves++ == 0 ? 1.0 : 0.5);
         radiation.rad_imp(gas, tau, mx, my, mz, density, stage_dt, predictor);
+        for (int d = 0; d < 3; ++d) {
+            double const F1 = F0[d] / (1.0 + drag);
+            double const expected = predictor ? F1 : (F0[d] + F1) / (2.0 + drag);
+            check("stationary Marshak flux", eta,
+                  radiation.get_field(rad_grid::fx_i + d, RAD_BW, RAD_BW, RAD_BW), expected);
+        }
+        check("stationary Marshak gas momentum", eta, std::abs(mx[h]) + std::abs(my[h]) + std::abs(mz[h]), 0.0);
     };
     radiation.pd_ars_step(dt, prepare_flux, source);
     check("PD-ARS transport count", eta, transports, 2);

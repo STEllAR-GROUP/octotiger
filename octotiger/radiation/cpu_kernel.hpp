@@ -146,6 +146,7 @@ namespace octotiger { namespace radiation {
         real const transport_c = INVERSE(clightinv);
         real const gas_energy_weight = c * clightinv;
         real const gas_momentum_weight = clightinv / c;
+        bool const stationary_material = opts().problem == MARSHAK;
         for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i)
         {
             for (integer j = RAD_BW; j != RAD_NX - RAD_BW; ++j)
@@ -174,6 +175,23 @@ namespace octotiger { namespace radiation {
                         e0 = std::pow(tau[iiih], fgamma);
                     }
                     real E0 = U[er_i][iiir];
+                    if (stationary_material)
+                    {
+                        // At v = 0 the Marshak backward-Euler equations are linear:
+                        // E_eq = e, and each flux component damps independently.
+                        real const optical_step = MARSHAK_OPAC * dt;
+                        real const relaxation = optical_step / (1.0 + (c + transport_c) * optical_step);
+                        real const exchange = relaxation * (E0 - e0);
+                        U[er_i][iiir] = E0 - transport_c * exchange;
+                        real const damping = 1.0 / (1.0 + transport_c * optical_step);
+                        U[fx_i][iiir] *= damping;
+                        U[fy_i][iiir] *= damping;
+                        U[fz_i][iiir] *= damping;
+                        sx[iiih] = sy[iiih] = sz[iiih] = 0.0;
+                        egas[iiih] = e0 + (predictor ? 0.5 : 1.0) * c * exchange;
+                        tau[iiih] = std::pow(std::max(egas[iiih], 0.0), INVERSE(fgamma));
+                        continue;
+                    }
                     space_vector F0;
                     space_vector u0;
                     F0[0] = U[fx_i][iiir];
@@ -224,14 +242,6 @@ namespace octotiger { namespace radiation {
                         printf("2231242!!! %e %e %e \n", E0, U[er_i][iiir],
                             dE_dt * dt);
                         abort();
-                    }
-                    // Frozen in case of Marshak
-                    if (opts().problem == MARSHAK)
-                    {
-                        egas[iiih] = e;
-                        sx[iiih] = 0.0;
-                        sy[iiih] = 0.0;
-                        sz[iiih] = 0.0;
                     }
                     if (predictor)
                     {

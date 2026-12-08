@@ -26,24 +26,29 @@ and gravity. These changes affect the wave profile even with gas motion
 disabled. The four fields above were the only physical fields that differed
 at the snapshot comparison tolerance. [He, Wibking & Krumholz, equations 27–29](https://arxiv.org/pdf/2404.08247#page=5)
 
-| Field | Previous reference relative L1 | PD-ARS relative L1 | Test limit |
-| --- | ---: | ---: | ---: |
-| `egas` | 0.33362 | 0.06522 | 0.08 |
-| `tau`  | 0.37082 | 0.05729 | 0.07 |
-| `er`   | 0.34386 | 0.07489 | 0.09 |
-| `fx`   | 0.80968 | 0.79890 | 0.85 |
+The first PD-ARS reference (`a5e54f3`) let the material accelerate inside
+the implicit solve and reset its momentum to zero afterward. The current
+Marshak solve holds the velocity at zero throughout each stage. With constant
+opacity and stationary material the stage flux damps as
+$F^{n+1}=F^*/(1+\hat c\,\kappa\,h)$, where $h$ is the implicit stage duration.
+The gas and radiation continue exchanging thermal energy.
 
-The limits allow some variation above the measured errors on this grid. The
-flux has a large amplitude error in both runs. In the first cell next to the
-illuminated boundary, PD-ARS gives $F_x=0.22078$ and the analytic solution
-gives $0.11947$. The flux limit therefore catches further degradation and
-is specific to this resolution.
+| Field | SSPRK3 relative L1 | PD-ARS, momentum reset afterward | PD-ARS, stationary throughout | Test limit |
+| --- | ---: | ---: | ---: | ---: |
+| `egas` | 0.33362 | 0.06522 | 0.06025 | 0.08 |
+| `tau`  | 0.37082 | 0.05729 | 0.06878 | 0.07 |
+| `er`   | 0.34386 | 0.07489 | 0.05679 | 0.09 |
+| `fx`   | 0.80968 | 0.79890 | 0.13013 | 0.15 |
+
+Holding the gas at rest removed 83.7% of the PD-ARS flux error on this grid.
+In the first cell next to the illuminated boundary, $F_x$ changed from
+0.22078 to 0.10947, compared with the analytic value of 0.11947.
 
 ## Reproducing the reference
 
-The reference in testdata commit `a5e54f3` was generated on MrCharlie with
+The reference in testdata commit `fbe7341` was generated on MrCharlie with
 GCC 13.3, HPX 2.0.0, four HPX threads, and the CPU Release build.
-Its SHA-256 is `ce58def39f1167f61c3eb9a502d35be35fe4ff392d6054e06f0705314dd8c482`.
+Its SHA-256 is `285ef9f5f70a2f8ab17866d9d573b369762084aee719f279df8501d035f9923e`.
 The Silo regression compares field values, so different object write orders
 or runtime metadata can produce a different checksum on regeneration.
 

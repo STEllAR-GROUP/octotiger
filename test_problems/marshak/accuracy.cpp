@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
         char const *field;
         double limit;
     };
-    constexpr tolerance tolerances[] = {{"egas", 0.08}, {"tau", 0.07}, {"er", 0.09}, {"fx", 0.85}};
+    constexpr tolerance tolerances[] = {{"egas", 0.08}, {"tau", 0.07}, {"er", 0.09}, {"fx", 0.15}};
     bool passed = true;
     try {
         for (auto const &t : tolerances) {
