@@ -44,7 +44,7 @@ public:
 	bool hydro;
 	bool radiation;
 	real grad_rho_refine;
-	real clight_retard;
+	real clight_rsla;
 	bool v1309;
 	bool rad_implicit;
 	bool rewrite_silo;
@@ -242,7 +242,7 @@ public:
 		arc & refinement_floor;
 		arc & ngrids;
 		arc & v1309;
-		arc & clight_retard;
+		arc & clight_rsla;
 		arc & stop_time;
 		arc & min_level;
 		arc & max_level;

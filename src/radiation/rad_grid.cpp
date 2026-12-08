@@ -158,7 +158,7 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 		std::vector<real> &sz, std::vector<real> const &rho, real dt) {
 	PROFILE();
 	integer const d = H_BW - RAD_BW;
-	real const clight = physcon().c / opts().clight_retard;
+	real const clight = physcon().c / opts().clight_rsla;
 	real const clightinv = INVERSE(clight);
 	real const fgamma = grid::get_fgamma();
 	octotiger::radiation::radiation_kernel<er_i, fx_i, fy_i, fz_i>(
@@ -253,7 +253,7 @@ void node_server::compute_radiation(real dt, real omega) {
 	rad_grid_ptr->compute_mmw(grid_ptr->U);
 	const real domain_radius = grid::get_scaling_factor();
 	const real min_dx = std::ldexp(TWO * domain_radius / INX, -opts().max_level);
-	const real reduced_c = physcon().c / opts().clight_retard;
+	const real reduced_c = physcon().c / opts().clight_rsla;
 	// All AMR blocks subcycle together. On this cube |v_grid . n| <= |omega| R.
 	const real max_face_speed = reduced_c + std::abs(omega) * domain_radius;
 	const real max_dt = 0.2 * min_dx / max_face_speed;
@@ -362,7 +362,7 @@ void rad_grid::compute_flux(real omega) {
 	;
 	const real c = physcon().c;
 	const auto &q = hydro.reconstruct(U, X, omega);
-	hydro.flux(U, q, flux, X, omega, c, c / opts().clight_retard);
+	hydro.flux(U, q, flux, X, omega, c, c / opts().clight_rsla);
 }
 
 void rad_grid::change_units(real m, real l, real t, real k) {

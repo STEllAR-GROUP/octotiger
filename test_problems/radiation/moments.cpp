@@ -168,7 +168,7 @@ int main() {
     opts().X = {0.0};
     opts().Z = {0.0};
     for (const double eta : {1.0, 0.25}) {
-        opts().clight_retard = 1 / eta;
+        opts().clight_rsla = 1 / eta;
         check_faces(eta);
         check_beam(eta);
         check_relaxation(eta);

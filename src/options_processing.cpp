@@ -98,7 +98,7 @@ bool options::process_options(int argc, char *argv[]) {
         ("moving_star_xvelocity", po::value<real>(&(opts().moving_star_xvelocity))->default_value(1.0), "velocity of the star in the x-direction")     //
         ("moving_star_yvelocity", po::value<real>(&(opts().moving_star_yvelocity))->default_value(1.0), "velocity of the star in the y-direction")     //
         ("moving_star_zvelocity", po::value<real>(&(opts().moving_star_zvelocity))->default_value(1.0), "velocity of the star in the z-direction")     //
-	("clight_retard", po::value<real>(&(opts().clight_retard))->default_value(1.0), "physical light speed divided by the radiation transport speed (1 uses full light speed)")                 //
+	("clight_rsla", po::value<real>(&(opts().clight_rsla))->default_value(1.0), "physical light speed divided by the radiation transport speed (1 uses full light speed)")                 //
 	("driving_rate", po::value<real>(&(opts().driving_rate))->default_value(0.0), "angular momentum loss driving rate")     //
 	("driving_time", po::value<real>(&(opts().driving_time))->default_value(0.0), "A.M. driving rate time")                 //
 	("entropy_driving_time", po::value<real>(&(opts().entropy_driving_time))->default_value(0.0), "entropy driving rate time")                 //
@@ -230,8 +230,8 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 		load_options_from_silo(opts().restart_filename);
 	}
-	if (opts().radiation && (!std::isfinite(opts().clight_retard) || opts().clight_retard <= 0.0)) {
-		std::cerr << "clight_retard must be finite and positive for radiation transport\n";
+	if (opts().radiation && (!std::isfinite(opts().clight_rsla) || opts().clight_rsla <= 0.0)) {
+		std::cerr << "clight_rsla must be finite and positive for radiation transport\n";
 		return false;
 	}
 	n_fields = n_species + spc_i;
@@ -294,7 +294,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(bench);
 		SHOW(cdisc_detect);
 		SHOW(cfl);
-		SHOW(clight_retard);
+		SHOW(clight_rsla);
 		SHOW(config_file);
 		SHOW(core_refine);
 		SHOW(correct_am_grav);
