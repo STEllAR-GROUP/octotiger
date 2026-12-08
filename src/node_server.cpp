@@ -191,11 +191,16 @@ void node_server::exchange_interlevel_hydro_data() {
   }, "all_hydro_bounds::exchange_interlevel_hydro_data")();
 }
 
+bool node_server::use_local_hydro_exchange(size_t cycle) const {
+	// Extra CFL-limited hydro steps can exhaust the one-shot promises before regrid.
+	return opts().optimize_local_communication && cycle - first_hydro_promise_cycle < number_hydro_exchange_promises;
+}
+
 void node_server::collect_hydro_boundaries(bool energy_only) {
   hpx::annotated_function([&]() {
 	grid_ptr->clear_amr();
-  const bool use_local_optimization = opts().optimize_local_communication;
-  const bool use_local_amr_optimization = opts().optimize_local_communication;
+  bool const use_local_optimization = use_local_hydro_exchange(hcycle);
+  bool const use_local_amr_optimization = use_local_optimization;
 
   if (use_local_optimization)
     ready_for_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
@@ -427,7 +432,7 @@ void node_server::send_hydro_amr_boundaries(bool energy_only) {
   hpx::annotated_function([&]() {
     if (is_refined) {
       // set promise 
-      const bool use_local_optimization = opts().optimize_local_communication;
+      bool const use_local_optimization = use_local_hydro_exchange(hcycle);
       if (use_local_optimization)
         ready_for_amr_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
       // TODO only set if at least one of the children is local?
@@ -535,7 +540,7 @@ void node_server::initialize(real t, real rt) {
 
   number_hydro_exchange_promises = 0;
   if (opts().optimize_local_communication) {
-    number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + static_cast<int>(opts().radiation)) + 1;
+    number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + (opts().radiation ? 2 : 0)) + 1;
     ready_for_hydro_exchange.clear();
     for (int i = 0; i < number_hydro_exchange_promises; i++)
       ready_for_hydro_exchange.emplace_back();

@@ -74,8 +74,20 @@ public:
 	//void compute_fEdd();
 	void compute_fluxes();
 	void advance(real dt, real beta);
+	// Quokka PD-ARS, epsilon = 0 (He et al. 2024, Eqs. 28-29).
+	template<class Transport, class Source>
+	void pd_ars_step(real dt, Transport prepare_flux, Source source) {
+		prepare_flux(0.0);
+		store();
+		advance(dt, 1.0);
+		source(dt, true);
+		prepare_flux(dt);
+		advance(dt, 0.5);
+		source(0.5 * dt, false);
+	}
+
 	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
-			const std::vector<real>& rho, real dt);
+			std::vector<real> const &rho, real dt, bool predictor = false);
 	std::vector<real> get_restrict() const;
 	std::vector<real> get_prolong(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);
 	void set_prolong(const std::vector<real>&);

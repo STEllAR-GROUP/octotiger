@@ -155,14 +155,14 @@ void node_client::send_rad_children(std::vector<real> &&data, const geo::octant 
 }
 
 void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vector<real> &sx, std::vector<real> &sy,
-		std::vector<real> &sz, std::vector<real> const &rho, real dt) {
+		std::vector<real> &sz, std::vector<real> const &rho, real dt, bool predictor) {
 	PROFILE();
 	integer const d = H_BW - RAD_BW;
 	real const clight = physcon().c / opts().clight_rsla;
 	real const clightinv = INVERSE(clight);
 	real const fgamma = grid::get_fgamma();
 	octotiger::radiation::radiation_kernel<er_i, fx_i, fy_i, fz_i>(
-		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv);
+		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor);
 }
 
 void rad_grid::set_dx(real _dx) {
@@ -247,7 +247,7 @@ void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
 
 }
 
-void node_server::compute_radiation(real dt, real omega) {
+void node_server::compute_radiation(real start_time, real dt, real omega) {
 	rad_grid_ptr->set_dx(grid_ptr->get_dx());
 	auto rgrid = rad_grid_ptr;
 	rad_grid_ptr->compute_mmw(grid_ptr->U);
@@ -272,34 +272,19 @@ void node_server::compute_radiation(real dt, real omega) {
 	auto &sz = grid_ptr->get_field(sz_i);
 	rad_grid_ptr->set_X(grid_ptr->get_X());
 
-	if (opts().rad_implicit) {
-		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
-	}
 	for (integer i = 0; i != nsteps; ++i) {
-		if (my_location.level() == 0) {
-			printf("radiation sub-step %lld of %lld\r", i + 1, nsteps);
-			fflush(stdout);
-		}
-
-		rgrid->store();
-		double const beta[3] = { 1.0, 0.25, 2.0 / 3.0 };
-		for (int rk = 0; rk < 3; rk++) {
-			all_rad_bounds();
+		real const substep_start = start_time + i * this_dt;
+		auto prepare_flux = [&](real offset) {
+			all_rad_bounds(substep_start + offset);
 			rgrid->compute_flux(omega);
-//			if( my_location.level() == 0 ) printf( "\nbounds 10\n");
 			GET(exchange_rad_flux_corrections());
-//			if( my_location.level() == 0 ) printf( "\nbounds 11\n");
-			rgrid->advance(this_dt, beta[rk]);
-		}
-	}
-	if (opts().rad_implicit) {
-		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
-	}
-//	rgrid->sanity_check();
-	all_rad_bounds();
-	if (my_location.level() == 0) {
-		printf("\n");
-//		printf("Rad done\n");
+		};
+		auto source = [&](real stage_dt, bool predictor) {
+			if (opts().rad_implicit && !is_refined) {
+				rgrid->rad_imp(egas, tau, sx, sy, sz, rho, stage_dt, predictor);
+			}
+		};
+		rgrid->pd_ars_step(this_dt, prepare_flux, source);
 	}
 }
 
@@ -598,11 +583,11 @@ std::vector<real> rad_grid::get_flux_restrict(const std::array<integer, NDIM> &l
 	return data;
 }
 
-void node_server::all_rad_bounds() {
+void node_server::all_rad_bounds(real time) {
 //	if( my_location.level() == 0 ) printf( "\nbounds 1\n");
 	GET(exchange_interlevel_rad_data());
 //	if( my_location.level() == 0 ) printf( "\nbounds 2\n");
-	collect_radiation_bounds();
+	collect_radiation_bounds(time);
 //	if( my_location.level() == 0 ) printf( "\nbounds 3\n");
 	send_rad_amr_bounds();
 //	if( my_location.level() == 0 ) printf( "\nbounds 4\n");
@@ -627,7 +612,7 @@ hpx::future<void> node_server::exchange_interlevel_rad_data() {
 	return hpx::make_ready_future();
 }
 
-void node_server::collect_radiation_bounds() {
+void node_server::collect_radiation_bounds(real time) {
 
 	rad_grid_ptr->clear_amr();
 	for (auto const &dir : geo::direction::full_set()) {
@@ -664,7 +649,7 @@ void node_server::collect_radiation_bounds() {
 	rad_grid_ptr->complete_rad_amr_boundary();
 	for (auto &face : geo::face::full_set()) {
 		if (my_location.is_physical_boundary(face)) {
-			rad_grid_ptr->set_physical_boundaries(face, current_time);
+			rad_grid_ptr->set_physical_boundaries(face, time);
 		}
 	}
 

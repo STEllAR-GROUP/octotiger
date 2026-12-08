@@ -223,6 +223,7 @@ void node_server::regrid_scatter(integer a_, integer total) {
 	}
 	clear_family();
   if (opts().optimize_local_communication) {
+    first_hydro_promise_cycle = hcycle;
     // Renew promises
     ready_for_hydro_exchange.clear();
     for (int i = 0; i < number_hydro_exchange_promises; i++)

@@ -74,6 +74,8 @@ private:
 	real dx;
 
   size_t number_hydro_exchange_promises;
+  size_t first_hydro_promise_cycle = 0;
+  bool use_local_hydro_exchange(size_t cycle) const;
   std::vector<hpx::promise<void>> ready_for_hydro_exchange;
   std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
   std::vector<hpx::promise<void>> boundaries_exchanged;
@@ -143,7 +145,11 @@ private:
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
 
-	hpx::future<void> nonrefined_step();
+	real step_time_limit() const;
+	timestep_t hydro_timestep(real limit);
+	void hydro_step(real limit);
+	void radiation_hydro_step();
+	hpx::future<void> nonrefined_step(real limit);
 	void refined_step();
 
 	diagnostics_t root_diagnostics(const diagnostics_t& diags);
@@ -315,11 +321,11 @@ private:
 	unordered_channel<expansion_pass_type> parent_rad_channel;
 public:
 	hpx::future<void> exchange_rad_flux_corrections();
-	void compute_radiation(real dt, real omega);
+	void compute_radiation(real start_time, real dt, real omega);
 	hpx::future<void> exchange_interlevel_rad_data();
-	void all_rad_bounds();
+	void all_rad_bounds(real time);
 
-	void collect_radiation_bounds();
+	void collect_radiation_bounds(real time);
 	void send_rad_amr_bounds();
 
 	void recv_rad_flux_correct(std::vector<real>&&, const geo::face& face, const geo::octant& ci);/**/

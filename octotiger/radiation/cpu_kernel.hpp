@@ -140,7 +140,7 @@ namespace octotiger { namespace radiation {
         std::vector<real> const& X_spc,
         std::vector<real> const& Z_spc,
         real dt,
-        real const clightinv)
+        real const clightinv, bool predictor = false)
     {
         real const c = physcon().c;
         real const transport_c = INVERSE(clightinv);
@@ -156,12 +156,12 @@ namespace octotiger { namespace radiation {
                     integer const iiir = rindex(i, j, k);
                     real const den = rho[iiih];
                     real const deninv = INVERSE(den);
-                    real vx = sx[iiih] * deninv;
-                    real vy = sy[iiih] * deninv;
-                    real vz = sz[iiih] * deninv;
+                    real const mx0 = sx[iiih], my0 = sy[iiih], mz0 = sz[iiih];
+                    real const vx = mx0 * deninv, vy = my0 * deninv, vz = mz0 * deninv;
 
                     // Compute e0 from dual energy formalism
-                    real e0 = egas[iiih]         //
+                    real const gas0 = egas[iiih];
+                    real e0 = gas0         //
                         - 0.5 * vx * vx * den    //
                         - 0.5 * vy * vy * den    //
                         - 0.5 * vz * vz * den;
@@ -219,7 +219,6 @@ namespace octotiger { namespace radiation {
                         e = e1;
                     }
                     e = std::max(e, 0.0);
-                    tau[iiih] = std::pow(e, INVERSE(fgamma));
                     if (U[er_i][iiir] <= 0.0)
                     {
                         printf("2231242!!! %e %e %e \n", E0, U[er_i][iiir],
@@ -234,6 +233,21 @@ namespace octotiger { namespace radiation {
                         sy[iiih] = 0.0;
                         sz[iiih] = 0.0;
                     }
+                    if (predictor)
+                    {
+                        // Transport reads only radiation. Keep the corrector's mean gas
+                        // state in place while radiation retains its full predictor.
+                        egas[iiih] = 0.5 * (gas0 + egas[iiih]);
+                        real const dvx = (sx[iiih] - mx0) * deninv;
+                        real const dvy = (sy[iiih] - my0) * deninv;
+                        real const dvz = (sz[iiih] - mz0) * deninv;
+                        sx[iiih] = 0.5 * (mx0 + sx[iiih]);
+                        sy[iiih] = 0.5 * (my0 + sy[iiih]);
+                        sz[iiih] = 0.5 * (mz0 + sz[iiih]);
+                        // Internal energy of the conservative mean includes velocity variance.
+                        e = 0.5 * (e0 + e) + 0.125 * den * (dvx * dvx + dvy * dvy + dvz * dvz);
+                    }
+                    tau[iiih] = std::pow(std::max(e, 0.0), INVERSE(fgamma));
                 }
             }
         }

@@ -1,16 +1,16 @@
 // Copyright (c) 2026 AUTHORS
 // Distributed under the Boost Software License, Version 1.0.
 
-#include "octotiger/grid.hpp"
-#include "octotiger/radiation/opacities.hpp"
-#include "octotiger/radiation/rad_grid.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
 #include <vector>
+
+#include "octotiger/grid.hpp"
+#include "octotiger/radiation/opacities.hpp"
+#include "octotiger/radiation/rad_grid.hpp"
+#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
 namespace {
 constexpr double c = 4.0;
@@ -152,6 +152,65 @@ void check_relaxation(double eta) {
           eta * dt * (c * kp * (thermal - E) + (2 * kp - kr) * v_dot_F / c), 1e-8);
     check("thermal energy tracer", eta, std::pow(tau[h], gamma_gas), thermal);
 }
+
+void check_pd_ars(double eta, double courant) {
+    // Constant Marshak opacity gives a linear exchange. Prescribe an outgoing face
+    // flux proportional to E so the transport and source operators do not commute.
+    opts().problem = MARSHAK;
+    rad_grid radiation(1.0);
+    constexpr double E0 = 2.0, e0 = 1.0;
+    double const lambda = (1.0 + eta) * c * MARSHAK_OPAC;
+    double const dt = 0.8 / lambda;
+    double const total = e0 + E0 / eta;
+    auto const implicit_energy = [&](double E, double e, double h) {
+        double const difference = (E - e) / (1.0 + lambda * h);
+        return eta * (e + E / eta + difference) / (1.0 + eta);
+    };
+    double const transported = E0 * (1.0 - courant);
+    double const E1 = implicit_energy(transported, e0, dt);
+    double const gas_stage = e0 - 0.5 * (E1 - transported) / eta;
+    double const E2 = implicit_energy(0.5 * (E0 + (1.0 - courant) * E1), gas_stage, 0.5 * dt);
+    std::vector<double> face_flux(NRF);
+
+    std::vector<std::vector<double>> species(spc_i + 1);
+    species[spc_i].assign(H_N3, 1.0);
+    radiation.compute_mmw(species);
+    std::vector<double> density(H_N3, 1.0), gas(H_N3, e0), tau(H_N3, 1.0);
+    std::vector<double> mx(H_N3), my(H_N3), mz(H_N3);
+    for (int i = RAD_BW; i < RAD_BW + INX; ++i) {
+        for (int j = RAD_BW; j < RAD_BW + INX; ++j) {
+            for (int k = RAD_BW; k < RAD_BW + INX; ++k) {
+                radiation.set_field(E0, rad_grid::er_i, i, j, k);
+            }
+        }
+    }
+    auto const h = hindex(H_BW, H_BW, H_BW);
+    auto const rad_energy = [&]() { return radiation.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW); };
+    int transports = 0, solves = 0;
+    auto const prepare_flux = [&](double offset) {
+        check("PD-ARS transport time", eta, offset / dt, transports);
+        if (transports++ == 1) {
+            check("PD-ARS radiation predictor", eta, rad_energy(), E1, 1e-8);
+            check("PD-ARS gas corrector input", eta, gas[h], gas_stage, 1e-8);
+        }
+        face_flux[rad_grid::er_i] = courant * rad_energy() / dt;
+        radiation.set_flux_restrict(face_flux, {RAD_BW + 1, RAD_BW, RAD_BW},
+                                    {RAD_BW + 2, RAD_BW + 1, RAD_BW + 1}, geo::dimension(XDIM));
+    };
+    auto const source = [&](double stage_dt, bool predictor) {
+        check("PD-ARS implicit weight", eta, stage_dt / dt, solves++ == 0 ? 1.0 : 0.5);
+        radiation.rad_imp(gas, tau, mx, my, mz, density, stage_dt, predictor);
+    };
+    radiation.pd_ars_step(dt, prepare_flux, source);
+    check("PD-ARS transport count", eta, transports, 2);
+    check("PD-ARS source count", eta, solves, 2);
+    check("PD-ARS final radiation", eta, rad_energy(), E2, 1e-8);
+    check("PD-ARS conserved energy after transport", eta, gas[h] + rad_energy() / eta,
+          total - 0.5 * courant * (E0 + E1) / eta, 1e-8);
+    check("PD-ARS final tracer", eta, std::pow(tau[h], gamma_gas), gas[h]);
+    opts().problem = RADIATION_TEST;
+}
+
 }
 
 int main() {
@@ -172,6 +231,8 @@ int main() {
         check_faces(eta);
         check_beam(eta);
         check_relaxation(eta);
+        check_pd_ars(eta, 0.0);
+        check_pd_ars(eta, 0.25);
     }
     return failures == 0 ? 0 : 1;
 }
