@@ -12,6 +12,8 @@
 #ifndef OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 #define OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 
+#include <algorithm>
+
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
@@ -23,53 +25,51 @@ int radiation_physics<NDIM>::field_count() {
 
 template<int NDIM>
 template<int INX>
-void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim,
-		safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x, std::array<safe_real, NDIM> &vg) {
+void radiation_physics<NDIM>::physical_flux(std::vector<safe_real> &U, std::vector<safe_real> &F, int dim,
+		safe_real &am, safe_real &ap, const std::array<safe_real, NDIM> &x, const std::array<safe_real, NDIM> &vg,
+		safe_real c, safe_real reduced_c) {
 	static const cell_geometry<NDIM, INX> geo;
 	static constexpr auto levi_civita = geo.levi_civita();
-	const double c = clight;
-	double fmag = 0.0;
-	const auto &er = U[er_i];
-	const auto *fr = &U[fx_i];
-	std::array<double, NDIM> n;
-	std::array<double, NDIM> T;
-	for (int d = 0; d < NDIM; d++) {
-		fmag += fr[d] * fr[d];
+	auto *fr = &U[fx_i];
+	auto &er = U[er_i];
+	if (er <= 0.0) {
+		// The only realizable vacuum face has zero flux.
+		er = 0.0;
+		std::fill_n(fr, NDIM, 0.0);
 	}
-	fmag = std::sqrt(fmag);
-	const auto fedd = fmag / (c * er);
-	if (fmag > 0.0) {
-		const auto fmaginv = 1.0 / fmag;
+	const auto inv_cE = er > 0.0 ? 1.0 / (c * er) : 0.0;
+	std::array<double, NDIM> f;
+	double f2 = 0.0;
+	for (int d = 0; d < NDIM; d++) {
+		f[d] = fr[d] * inv_cE;
+		f2 += f[d] * f[d];
+	}
+	// Componentwise PPM can reconstruct |F| > cE. Limit the face copy used
+	// for both the physical flux and the HLL jump, preserving its direction.
+	if (f2 > 1.0) {
+		const auto scale = 1.0 / std::sqrt(f2);
 		for (int d = 0; d < NDIM; d++) {
-			n[d] = fr[d] * fmaginv;
+			f[d] *= scale;
+			fr[d] *= scale;
 		}
-	} else {
-		for (int d = 0; d < NDIM; d++) {
-			n[d] = 0.0;
-		}
+		f2 = 1.0;
 	}
 
-	auto const f2 = fedd * fedd;
-	auto const f3 = f2 * fedd;
-	auto const f4 = f2 * f2;
-	auto const f6 = f3 * f3;
-	auto const s4m3f2 = sqrt(4 - (3 * f2));
-	auto const den = (pow(5 + 2 * s4m3f2, 2) * s4m3f2);
-	auto const lam_s = (-12 * f3 + fedd * (41 + 20 * s4m3f2)) / den;
-	auto const tmp = std::max(-48 * f6 + 8 * f4 * (61 + 16 * s4m3f2) - f2 * (787 + 328 * s4m3f2) + (365 + 182 * s4m3f2), 0.0);
-	auto const lam_d = (2 * sqrt(3) * std::sqrt(tmp)) / den;
-	ap = lam_s * n[dim] + lam_d - vg[dim];
-	am = lam_s * n[dim] - lam_d - vg[dim];
+	// Levermore M1 closure and directional eigenvalues (Skinner & Ostriker
+	// 2013, eq. 41a), expressed in f = F/(cE) to include isotropy directly.
+	const auto s = std::sqrt(4.0 - 3.0 * f2);
+	const auto isotropic = (s - 1.0) / 3.0;
+	const auto directed = 3.0 * f[dim] / (2.0 + s);
+	const auto width = std::sqrt(std::max(0.0, 2.0 * isotropic * (s - directed * f[dim])));
+	const auto speed = reduced_c / s;
+	ap = speed * (f[dim] + width) - vg[dim];
+	am = speed * (f[dim] - width) - vg[dim];
 
-	auto const chi = (3 + 4 * fedd * fedd) / (5 + 2 * s4m3f2);
+	F[er_i] = (reduced_c / c) * fr[dim] - vg[dim] * er;
+	const auto pressure_scale = c * reduced_c * er;
 	for (int d = 0; d < NDIM; d++) {
-		T[d] = (3 * chi - 1) / 2. * n[dim] * n[d];
-	}
-	T[dim] += (1 - chi) / 2.;
-
-	F[er_i] = fr[dim] - vg[dim] * er;
-	for (int d = 0; d < NDIM; d++) {
-		F[fx_i + d] = er * T[d] - vg[dim] * fr[d];
+		const auto eddington = directed * f[d] + (d == dim ? isotropic : 0.0);
+		F[fx_i + d] = pressure_scale * eddington - vg[dim] * fr[d];
 	}
 	for (int n = 0; n < geo.NANGMOM; n++) {
 		double angular_flux = 0.0;
@@ -111,7 +111,7 @@ hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type co
 			for (int l = 0; l < geo.H_NX_Z; l++) {
 				const int i = geo.to_index(j, k, l);
 				const auto er = V[er_i][i];
-				const auto erinv = 1.0 / er;
+				const auto erinv = er > 0.0 ? 1.0 / er : 0.0;
 				for (int dim = 0; dim < NDIM; dim++) {
 					V[fx_i + dim][i] *= erinv;
 				}
@@ -213,7 +213,6 @@ std::vector<typename hydro_computer<NDIM, INX, radiation_physics<NDIM>>::bc_type
 			U[er_i][i] = 1.0e-1;
 		}
 		U[fx_i][i] = 0.0;
-//		U[fx_i][i] = U[er_i][i] * clight;
 	}
 
 	return bc;
@@ -240,7 +239,6 @@ void radiation_physics<NDIM>::enforce_outflows(hydro::state_type &U, const hydro
 		lb[face / 2] = geo.H_NX - geo.H_BW;
 		ub[face / 2] = geo.H_NX;
 	}
-	const double c = clight;
 	for (int j = lb[0]; j < ub[0]; j++) {
 		for (int k = lb[1]; k < ub[1]; k++) {
 			for (int l = lb[2]; l < ub[2]; l++) {

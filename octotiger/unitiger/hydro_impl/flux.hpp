@@ -15,7 +15,9 @@
 //#define FACE_ONLY_HYDRO
 
 template<int NDIM, int INX, class PHYS>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega) {
+template<class... FluxParameters>
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q,
+		hydro::flux_type &F, hydro::x_type &X, safe_real omega, FluxParameters... parameters) {
 
 	PROFILE();
 	// input Q, X
@@ -81,8 +83,8 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				safe_real amr, apr, aml, apl;
 				static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
 
-				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg);
-				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg);
+				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg, parameters...);
+				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg, parameters...);
 				this_ap = std::max(std::max(apr, apl), safe_real(0.0));
 				this_am = std::min(std::min(amr, aml), safe_real(0.0));
 #pragma ivdep

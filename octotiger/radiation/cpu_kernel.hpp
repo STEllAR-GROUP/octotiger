@@ -28,8 +28,7 @@
 namespace octotiger { namespace radiation {
     namespace detail {
         template <typename F>
-        void abort_if_solver_not_converged(real const eg_t0, real E0,
-            F const test, real const E, real const eg_t)
+        real solve_energy_change(real const eg_t0, real E0, F const& test)
         {
             // Bisection root finding method
             // Indices of max, mid, and min
@@ -48,10 +47,10 @@ namespace octotiger { namespace radiation {
             {
                 // Root solver has converged if error is smaller that error tolerance
                 real const error =
-                    std::max(std::abs(f_mid), std::abs(f_min)) / (E + eg_t);
-                if (error < error_tolerance)
+                    std::max(std::abs(f_mid), std::abs(f_min)) / (E0 + eg_t0);
+                if (f_mid == 0.0 || error < error_tolerance)
                 {
-                    return;
+                    return de_mid;
                 }
 
                 // If signs don't match, continue search in the lower half
@@ -73,75 +72,57 @@ namespace octotiger { namespace radiation {
             // Error is not smaller that error tolerance after performed iterations. Abort.
             printf("Implicit radiation solver failed to converge\n");
             abort();
-        }    // abort_if_solver_not_converged
+        }
 
         std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
             space_vector F0, space_vector u0, real rho, real mmw, real X,
-            real Z, real dt)
+            real Z, real dt, real transport_c)
         {
             real const c = physcon().c;
             real kp = kappa_p(rho, e0, mmw, X, Z);
             real kr = kappa_R(rho, e0, mmw, X, Z);
             real const rhoc2 = rho * c * c;
 
-            E0 /= rhoc2;
-            F0 = F0 / (rhoc2 * c);
+            // In these units the conserved source sums are E_g + E and u + F:
+            // physical gas energy is scaled by rho*c^2, radiation by rho*c*c_hat.
+            real const rad_energy_scale = rho * c * transport_c;
+            E0 /= rad_energy_scale;
+            F0 = F0 / (rad_energy_scale * c);
             e0 /= rhoc2;
             u0 = u0 / c;
-            kp *= dt * c;
-            kr *= dt * c;
+            kp *= dt * transport_c;
+            kr *= dt * transport_c;
 
-            auto const B = [rho, mmw, c, rhoc2](real e) {
-                return (4.0 * M_PI / c) * B_p(rho, e * rhoc2, mmw) / rhoc2;
+            auto const B = [rho, mmw, c, rhoc2, rad_energy_scale](real e) {
+                return (4.0 * M_PI / c) * B_p(rho, e * rhoc2, mmw) / rad_energy_scale;
             };
 
-            real E = E0;
-            auto eg_t =
+            real const eg_t0 =
                 e0 + 0.5 * (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]);
-            space_vector F = F0;
-            space_vector u = u0;
+            space_vector dF;
             real ei;
-            real const eg_t0 = eg_t;
-
-            real u2_0 = 0.0;
-            real F2_0 = 0.0;
-            for (int d = 0; d < NDIM; d++)
-            {
-                u2_0 += u[d] * u[d];
-                F2_0 += F[d] * F[d];
-            }
-            // printf( "%e %e\n", (double) u2_0, (double) (F2_0/E/E));
             auto const test = [&](real de) {
-                E = E0 + de;
-                real u2 = 0.0;
+                real const E = E0 + de;
+                real const enthalpy = (4.0 / 3.0) * E;
+                real const drag = kr / (1.0 + kr * (1.0 + enthalpy));
                 real udotF = 0.0;
+                ei = e0 - de;
                 for (int d = 0; d < NDIM; d++)
                 {
-                    real const num =
-                        F0[d] + (4.0 / 3.0) * kr * E * (u0[d] + F0[d]);
-                    real const den = 1.0 + kr * (1.0 + (4.0 / 3.0) * E);
-                    real const deninv = 1.0 / den;
-                    F[d] = num * deninv;
-                    u[d] = u0[d] + F0[d] - F[d];
-                    u2 += u[d] * u[d];
-                    udotF += F[d] * u[d];
+                    dF[d] = drag * (enthalpy * u0[d] - F0[d]);
+                    real const u = u0[d] - dF[d];
+                    udotF += (F0[d] + dF[d]) * u;
+                    ei += dF[d] * (u0[d] - 0.5 * dF[d]);
                 }
-                ei = std::max(eg_t0 - E + E0 - 0.5 * u2, real(0.0));
-                real const b = B(ei);
-                real f = E - E0;
-                f += (kp * (E - b) + (kr - 2.0 * kp) * udotF);
-                eg_t = eg_t0 + E0 - E;
-                return f;
+                return de + kp * (E - B(std::max(ei, real(0.0)))) +
+                    (kr - 2.0 * kp) * udotF;
             };
 
-            abort_if_solver_not_converged(eg_t0, E0, test, E, eg_t);
-
-            ei = eg_t - 0.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+            real const de = solve_energy_change(eg_t0, E0, test);
             e0 = ei * rhoc2;
-            real const dtinv = 1.0 / dt;
+            real const energy_rate_scale = rad_energy_scale / dt;
 
-            return std::make_pair(
-                real((E - E0) * dtinv * rhoc2), ((F - F0) * dtinv * rhoc2 * c));
+            return std::make_pair(de * energy_rate_scale, dF * (energy_rate_scale * c));
         }    // implicit_radiation_step
     }        // namespace detail
 
@@ -161,6 +142,10 @@ namespace octotiger { namespace radiation {
         real dt,
         real const clightinv)
     {
+        real const c = physcon().c;
+        real const transport_c = INVERSE(clightinv);
+        real const gas_energy_weight = c * clightinv;
+        real const gas_momentum_weight = clightinv / c;
         for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i)
         {
             for (integer j = RAD_BW; j != RAD_NX - RAD_BW; ++j)
@@ -203,7 +188,7 @@ namespace octotiger { namespace radiation {
                     real e1 = e0;
 
                     auto const ddt = detail::implicit_radiation_step(E1, e1, F1,
-                        u1, den, mmw[iiir], X_spc[iiir], Z_spc[iiir], dt);
+                        u1, den, mmw[iiir], X_spc[iiir], Z_spc[iiir], dt, transport_c);
                     real const dE_dt = ddt.first;
                     real const dFx_dt = ddt.second[0];
                     real const dFy_dt = ddt.second[1];
@@ -215,10 +200,10 @@ namespace octotiger { namespace radiation {
                     U[fy_i][iiir] += dFy_dt * dt;
                     U[fz_i][iiir] += dFz_dt * dt;
 
-                    egas[iiih] -= dE_dt * dt;
-                    sx[iiih] -= dFx_dt * dt * clightinv * clightinv;
-                    sy[iiih] -= dFy_dt * dt * clightinv * clightinv;
-                    sz[iiih] -= dFz_dt * dt * clightinv * clightinv;
+                    egas[iiih] -= dE_dt * dt * gas_energy_weight;
+                    sx[iiih] -= dFx_dt * dt * gas_momentum_weight;
+                    sy[iiih] -= dFy_dt * dt * gas_momentum_weight;
+                    sz[iiih] -= dFz_dt * dt * gas_momentum_weight;
 
                     // Find tau with dual energy formalism
                     real e = egas[iiih]                         //

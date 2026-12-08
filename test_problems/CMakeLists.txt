@@ -5,6 +5,7 @@
 
 add_subdirectory(eos)
 add_subdirectory(fmm)
+add_subdirectory(radiation)
 add_subdirectory(silo_ghosts)
 
 # Reject field differences and mismatched meshes/object inventories.

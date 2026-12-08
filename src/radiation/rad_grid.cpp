@@ -4,7 +4,10 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #include <array>
+#include <cmath>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -245,22 +248,20 @@ void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
 }
 
 void node_server::compute_radiation(real dt, real omega) {
-//	physcon().c = 1.0;
-	if (my_location.level() == 0) {
-//		printf("c = %e\n", physcon().c);
-	}
-
 	rad_grid_ptr->set_dx(grid_ptr->get_dx());
 	auto rgrid = rad_grid_ptr;
 	rad_grid_ptr->compute_mmw(grid_ptr->U);
-	const real min_dx = TWO * grid::get_scaling_factor() / real(INX << opts().max_level);
-	const real clight = physcon().c / opts().clight_retard;
-	real const max_dt = min_dx / clight * 0.2;
-	const real ns = std::ceil(dt * INVERSE(max_dt));
-	if (ns > std::numeric_limits<int>::max()) {
-		printf("Number of substeps greater than %i. dt = %e max_dt = %e\n", std::numeric_limits<int>::max(), dt, max_dt);
+	const real domain_radius = grid::get_scaling_factor();
+	const real min_dx = std::ldexp(TWO * domain_radius / INX, -opts().max_level);
+	const real reduced_c = physcon().c / opts().clight_retard;
+	// All AMR blocks subcycle together. On this cube |v_grid . n| <= |omega| R.
+	const real max_face_speed = reduced_c + std::abs(omega) * domain_radius;
+	const real max_dt = 0.2 * min_dx / max_face_speed;
+	const real ns = std::ceil(dt / max_dt);
+	if (!(ns < static_cast<real>(std::numeric_limits<integer>::max()))) {
+		throw std::overflow_error("Radiation substep count exceeds the supported range");
 	}
-	integer nsteps = std::max(int(ns), 1);
+	const integer nsteps = std::max<integer>(static_cast<integer>(ns), 1);
 
 	const real this_dt = dt * INVERSE(real(nsteps));
 	auto &egas = grid_ptr->get_field(egas_i);
@@ -276,7 +277,7 @@ void node_server::compute_radiation(real dt, real omega) {
 	}
 	for (integer i = 0; i != nsteps; ++i) {
 		if (my_location.level() == 0) {
-			printf("radiation sub-step %i of %i\r", int(i + 1), int(nsteps));
+			printf("radiation sub-step %lld of %lld\r", i + 1, nsteps);
 			fflush(stdout);
 		}
 
@@ -359,9 +360,9 @@ void rad_grid::sanity_check() {
 void rad_grid::compute_flux(real omega) {
 	PROFILE()
 	;
-	radiation_physics < NDIM > ::set_clight(physcon().c / opts().clight_retard);
+	const real c = physcon().c;
 	const auto &q = hydro.reconstruct(U, X, omega);
-	hydro.flux(U, q, flux, X, omega);
+	hydro.flux(U, q, flux, X, omega, c, c / opts().clight_retard);
 }
 
 void rad_grid::change_units(real m, real l, real t, real k) {

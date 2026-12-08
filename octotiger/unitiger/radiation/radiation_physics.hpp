@@ -50,8 +50,9 @@ struct radiation_physics {
 	}
 
 	template<int INX>
-	static void physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x,
-			std::array<safe_real, NDIM> &vg);
+	static void physical_flux(std::vector<safe_real> &U, std::vector<safe_real> &F, int dim, safe_real &am, safe_real &ap,
+			const std::array<safe_real, NDIM> &x, const std::array<safe_real, NDIM> &vg,
+			safe_real c = 1.0, safe_real reduced_c = 1.0);
 
 	template<int INX>
 	static void post_process(hydro::state_type &U, safe_real dx);
@@ -78,18 +79,10 @@ struct radiation_physics {
 	static void analytic_solution(test_type test, hydro::state_type &U, const hydro::x_type &X, safe_real time);
 
 
-	static void set_clight(safe_real r) {
-		clight = r;
-	}
-
 private:
 	static int nf_;
-	static safe_real clight;
 
 };
-
-template<int NDIM>
-safe_real radiation_physics<NDIM>::clight = 1.0;
 
 template<int NDIM>
 int radiation_physics<NDIM>::nf_ = (1 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) ));
