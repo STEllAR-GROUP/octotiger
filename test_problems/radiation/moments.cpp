@@ -13,6 +13,7 @@
 #include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
 namespace {
+static_assert(NRF == 4 && radiation_physics<3>::field_count() == NRF);
 constexpr double c = 4.0;
 constexpr double gamma_gas = 5.0 / 3.0;
 int failures = 0;
@@ -89,9 +90,6 @@ void check_beam(double eta) {
                 radiation.set_field(c * E, rad_grid::fx_i, i, j, k);
                 radiation.set_field(0.0, rad_grid::fy_i, i, j, k);
                 radiation.set_field(0.0, rad_grid::fz_i, i, j, k);
-                radiation.set_field(0.0, rad_grid::wx_i, i, j, k);
-                radiation.set_field((k + H_BW - RAD_BW) * c * E, rad_grid::wy_i, i, j, k);
-                radiation.set_field(-(j + H_BW - RAD_BW) * c * E, rad_grid::wz_i, i, j, k);
             }
         }
     }

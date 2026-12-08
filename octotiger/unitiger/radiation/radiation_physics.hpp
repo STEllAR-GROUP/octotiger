@@ -13,16 +13,13 @@
 template<int NDIM>
 struct radiation_physics {
 
-	static constexpr char const *field_names3[] = { "er", "fx", "fy", "fz", "wx", "wy", "wz" };
-	static constexpr char const *field_names2[] = { "er", "fx", "fy", "wz" };
+	static constexpr char const *field_names3[] = { "er", "fx", "fy", "fz" };
+	static constexpr char const *field_names2[] = { "er", "fx", "fy" };
 	static constexpr char const *field_names1[] = { "er", "fx" };
 	static constexpr int er_i = 0;
 	static constexpr int fx_i = 1;
 	static constexpr int fy_i = 2;
 	static constexpr int fz_i = 3;
-	static constexpr int wx_i = 1 + NDIM;
-	static constexpr int wy_i = 1 + NDIM;
-	static constexpr int wz_i = 1 + NDIM;
 
 	enum test_type {
 		CONTACT
@@ -37,7 +34,7 @@ struct radiation_physics {
 		}
 	}
 
-	static int field_count();
+	static constexpr int field_count() { return 1 + NDIM; }
 
 	static bool contact_field(int f) {
 		return false;
@@ -65,10 +62,10 @@ struct radiation_physics {
 
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega);
+	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const &X, safe_real omega);
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega);
+	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X, safe_real omega);
 	template<int INX>
 	using comp_type = hydro_computer<NDIM, INX, radiation_physics<NDIM>>;
 
@@ -78,14 +75,6 @@ struct radiation_physics {
 	template<int INX>
 	static void analytic_solution(test_type test, hydro::state_type &U, const hydro::x_type &X, safe_real time);
 
-
-private:
-	static int nf_;
-
 };
-
-template<int NDIM>
-int radiation_physics<NDIM>::nf_ = (1 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) ));
-//int radiation_physics<NDIM>::nf_ = (1 + NDIM + (NDIM == 1 ? 0 : std::pow(3, NDIM - 2)));
 
 #endif /* OCTOTIGER_UNITIGER_radiation_physics_HPP_ */
