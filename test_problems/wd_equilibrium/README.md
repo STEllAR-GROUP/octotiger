@@ -71,6 +71,8 @@ and is not itself a failure condition.
 
 ## Reference data
 
+The shared-potential reference update includes matched-time thermal energy profiles and the reason the stellar baselines changed. [Energy profile comparison](shared_potential.md)
+
 The reference is the single-locality raw data file
 `run_grid8/final.silo.data/0.silo`, copied to the independent
 `octotiger-testdata` repository as `wd_equilibrium_1msun_grid8.silo`. Keep
