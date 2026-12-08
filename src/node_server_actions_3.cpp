@@ -361,25 +361,25 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			break;
 		auto time_start = std::chrono::high_resolution_clock::now();
 		auto diags = diagnostics();
-		if (opts().problem != DWD) {
+		if (!opts().radiation && opts().problem != DWD) {
 			std::sort(diags.xline.begin(), diags.xline.end(),
-					[](const std::pair<real, std::vector<real>> &a, const std::pair<real, std::vector<real>> &b) {
+					[](std::pair<real, std::vector<real>> const &a, std::pair<real, std::vector<real>> const &b) {
 						return (a.first < b.first);
 					});
 			static int fnum = 0;
 			std::string fname = "line." + std::to_string(fnum) + ".dat";
 			FILE *fp = fopen(fname.c_str(), "wt");
-			const auto &ln = diags.xline;
+			auto const &ln = diags.xline;
 			for (int i = 0; i < ln.size(); i++) {
 				fprintf(fp, "%e ", ln[i].first);
-				for (const auto &f : ln[i].second) {
+				for (auto const &f : ln[i].second) {
 					fprintf(fp, "%e ", f);
 				}
 				fprintf(fp, "\n");
 			}
 			fclose(fp);
 			fp = fopen( "temp.dat", "at");
-			fprintf( fp, "%e %e %e\n", current_time, diags.Tgas0, diags.Trad0);
+			fprintf( fp, "%e %e %e\n", current_time, diags.Tgas0, 0.0);
 			fclose(fp);
 			fnum++;
 		}
@@ -506,17 +506,17 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		}
 	}
 	auto diags = diagnostics();
-	if (opts().problem != DWD) {
+	if (!opts().radiation && opts().problem != DWD) {
 		std::sort(diags.xline.begin(), diags.xline.end(),
-				[](const std::pair<real, std::vector<real>> &a, const std::pair<real, std::vector<real>> &b) {
+				[](std::pair<real, std::vector<real>> const &a, std::pair<real, std::vector<real>> const &b) {
 					return (a.first < b.first);
 				});
 		std::string fname = "line.final.dat";
 		FILE *fp = fopen(fname.c_str(), "wt");
-		const auto &ln = diags.xline;
+		auto const &ln = diags.xline;
 		for (int i = 0; i < ln.size(); i++) {
 			fprintf(fp, "%e ", ln[i].first);
-			for (const auto &f : ln[i].second) {
+			for (auto const &f : ln[i].second) {
 				fprintf(fp, "%e ", f);
 			}
 			fprintf(fp, "\n");
