@@ -24,12 +24,15 @@
 #include <hpx/include/components.hpp>
 #include <hpx/include/serialization.hpp>
 #include <hpx/mutex.hpp>
+#include <hpx/synchronization/sliding_semaphore.hpp>
 
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <vector>
 
 
@@ -57,7 +60,7 @@ private:
 		std::vector<real> data;
 		geo::direction direction;
 	};
-	integer position;
+	integer position = 0;
 	std::atomic<integer> refinement_flag;
 	node_location my_location;
 	integer step_num;
@@ -76,9 +79,9 @@ private:
   size_t number_hydro_exchange_promises;
   size_t first_hydro_promise_cycle = 0;
   bool use_local_hydro_exchange(size_t cycle) const;
-  std::vector<hpx::promise<void>> ready_for_hydro_exchange;
-  std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
-  std::vector<hpx::promise<void>> boundaries_exchanged;
+  // Each local reader waits for its neighbor's published hydro cycle.
+  std::optional<hpx::sliding_semaphore> ready_for_hydro_exchange;
+  std::optional<hpx::sliding_semaphore> ready_for_amr_hydro_exchange;
 
   std::vector<hpx::promise<void>> ready_for_hydro_update;
   std::vector<hpx::future<void>> all_neighbors_got_hydro;
@@ -110,6 +113,8 @@ private:
 	std::array<unordered_channel<sibling_hydro_type>, geo::direction::count()> sibling_hydro_channels;
 	std::array<channel<multipole_pass_type>, NCHILD> child_gravity_channels;
 	std::array<std::array<channel<std::vector<real>>, 4>, NFACE> niece_hydro_channels;
+	using mass_channels = std::array<unordered_channel<std::vector<double>>, NFACE>;
+	std::unique_ptr<mass_channels> hanawa_mass_channels;
 	channel<timestep_t> global_timestep_channel;
 	std::array<channel<timestep_t>, NCHILD + 1> local_timestep_channels;
 
@@ -140,30 +145,40 @@ private:
 	static std::atomic<integer> static_initializing;
 	void initialize(real, real);
 	void send_hydro_amr_boundaries(bool energy_only=false);
-	void collect_hydro_boundaries(bool energy_only=false);
+	void collect_hydro_boundaries(bool energy_only, real time_offset);
 	static void static_initialize();
 	void clear_family();
 	hpx::future<void> exchange_flux_corrections();
+	grid::hanawa_mass_halo exchange_hanawa_mass_flux();
 
-	real step_time_limit() const;
+	// A multigrid stage waits for every local RK update and the distributed solve.
+	struct gravity_stage {
+		struct cancelled : std::exception {};
+		std::function<void()> wait_for_readers;
+		std::function<void(const node_server*, bool)> solve;
+	};
+	real step_time_limit(integer steps_remaining) const;
 	timestep_t hydro_timestep(real limit);
-	void hydro_step(real limit);
-	void radiation_hydro_step();
-	hpx::future<void> nonrefined_step(real limit);
-	void refined_step();
+	void hydro_step(real limit, const gravity_stage* multigrid);
+	void radiation_hydro_step(real limit, const gravity_stage* multigrid);
+	hpx::future<void> nonrefined_step(real limit, const gravity_stage* multigrid);
+	void refined_step(real limit, const gravity_stage* multigrid);
 
 	diagnostics_t root_diagnostics(const diagnostics_t& diags);
 	diagnostics_t child_diagnostics(const diagnostics_t& diags);
 	diagnostics_t local_diagnostics(const diagnostics_t& diags);
-	hpx::future<real> local_step(integer steps);
+	hpx::future<real> local_step(integer steps, const gravity_stage* multigrid = nullptr);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	octotiger::multigrid::solve_result run_multigrid(integer steps);
+#endif
 
 public:
 	integer get_step_num() const {
 		return step_num;
 	}
 	void exchange_interlevel_hydro_data();
-	void all_hydro_bounds();
-	void energy_hydro_bounds();
+	void all_hydro_bounds(real time_offset = 0.0);
+	void energy_hydro_bounds(real time_offset = 0.0);
 	static bool child_is_on_face(integer ci, integer face) {
 		return (((ci >> (face / 2)) & 1) == (face & 1));
 	}
@@ -218,6 +233,10 @@ public:
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hydro_children, send_hydro_children_action);
 
 	void recv_hydro_flux_correct(std::vector<real>&&, const geo::face& face, const geo::octant& ci);
+	void recv_hanawa_mass_flux(std::vector<double>&& data, int face, std::size_t cycle) {
+		(*hanawa_mass_channels)[face].set_value(std::move(data), cycle);
+	}
+	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hanawa_mass_flux, hanawa_mass_flux_action);
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hydro_flux_correct, send_hydro_flux_correct_action);
 
 	void recv_gravity_boundary(gravity_boundary_type&&, const geo::direction&, bool monopole, std::size_t cycle);
@@ -238,6 +257,12 @@ public:
 
 	void solve_gravity(bool ene, bool skip_solve);/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, solve_gravity, solve_gravity_action);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	// Call on the root of a formed tree between regrids or hydro steps.
+	octotiger::multigrid::solve_result solve_multigrid_gravity();
+	static octotiger::multigrid::solve_result local_multigrid(unsigned localities, integer steps);
+	HPX_DEFINE_COMPONENT_ACTION(node_server, solve_multigrid_gravity, solve_multigrid_gravity_action);
+#endif
 
 	void execute_solver(bool scf, node_count_type);
 
@@ -369,6 +394,7 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::set_aunt_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::set_child_aunt_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_hydro_children_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_hydro_flux_correct_action);
+HPX_REGISTER_ACTION_DECLARATION(node_server::hanawa_mass_flux_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::regrid_gather_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::regrid_scatter_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_flux_check_action);
@@ -380,6 +406,9 @@ HPX_REGISTER_ACTION_DECLARATION(node_server::send_gravity_multipoles_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::send_gravity_expansions_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::step_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::solve_gravity_action);
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+HPX_REGISTER_ACTION_DECLARATION(node_server::solve_multigrid_gravity_action);
+#endif
 HPX_REGISTER_ACTION_DECLARATION(node_server::copy_to_locality_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::get_child_client_action);
 HPX_REGISTER_ACTION_DECLARATION(node_server::form_tree_action);

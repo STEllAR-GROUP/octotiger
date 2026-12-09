@@ -8,7 +8,73 @@ add_subdirectory(fmm)
 add_subdirectory(radiation)
 add_subdirectory(silo_ghosts)
 
+add_test(NAME test_problems.reject_hydro_am
+  COMMAND ${CMAKE_COMMAND} -DOCTOTIGER=$<TARGET_FILE:octotiger>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/reject_hydro_am.cmake)
+if(OCTOTIGER_WITH_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  add_executable(ppm4_hydro_cuda_test ppm4_hydro.cpp)
+  target_include_directories(ppm4_hydro_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
+  target_compile_definitions(ppm4_hydro_cuda_test PRIVATE PPM4_CUDA_TEST
+    OCTOTIGER_PPM4_CUDA_KERNEL=${ppm4_cuda_kernel})
+  target_link_libraries(ppm4_hydro_cuda_test PRIVATE hydrolib CUDA::cudart)
+  add_test(NAME test_problems.ppm4_hydro_cuda COMMAND ppm4_hydro_cuda_test)
+  set_tests_properties(test_problems.ppm4_hydro_cuda PROPERTIES LABELS CUDA
+    RESOURCE_LOCK gravity_gpu SKIP_RETURN_CODE 77 TIMEOUT 120)
+  add_executable(hanawa_sources_cuda_test hanawa_sources_cuda.cu ../src/hanawa_sources_cuda.cu)
+  target_include_directories(hanawa_sources_cuda_test PRIVATE "${PROJECT_SOURCE_DIR}")
+  target_compile_definitions(hanawa_sources_cuda_test PRIVATE OCTOTIGER_GRIDDIM=${OCTOTIGER_WITH_GRIDDIM})
+  set_target_properties(hanawa_sources_cuda_test PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  add_test(NAME hanawa_sources_cuda_parity COMMAND hanawa_sources_cuda_test)
+  set_tests_properties(hanawa_sources_cuda_parity PROPERTIES LABELS CUDA RESOURCE_LOCK gravity_gpu)
+endif()
+
+foreach(check ppm4_hydro hanawa_sources ssprk104)
+  add_executable(${check}_test ${check}.cpp)
+  target_include_directories(${check}_test PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_features(${check}_test PRIVATE cxx_std_17)
+  add_test(NAME test_problems.${check} COMMAND ${check}_test)
+  set_tests_properties(test_problems.${check} PROPERTIES PROCESSORS 1 TIMEOUT 120)
+endforeach()
+
+target_compile_definitions(ppm4_hydro_test PRIVATE OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel}
+  "$<$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>:OCTOTIGER_HAVE_FAST_FP>")
+if(OCTOTIGER_WITH_KOKKOS AND OCTOTIGER_KOKKOS_SIMD_LIBRARY STREQUAL "KOKKOS" AND ppm4_cpu_kernel GREATER 0)
+  # Inherit the host SIMD ABI and headers selected for the production kernel.
+  target_link_libraries(ppm4_hydro_test PRIVATE hydrolib)
+  target_compile_definitions(ppm4_hydro_test PRIVATE PPM4_KOKKOS_TEST)
+  set_tests_properties(test_problems.ppm4_hydro PROPERTIES LABELS "hydro;Kokkos")
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  target_compile_options(ppm4_hydro_test PRIVATE ${octotiger_host_arch_options} -fno-fast-math -ffp-contract=${octotiger_host_fp_contract})
+endif()
+
+if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME test_problems.ppm4_evolution
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
+        $<TARGET_FILE:octotiger> --levels 1 2)
+    set_tests_properties(test_problems.ppm4_evolution PROPERTIES
+      PROCESSORS 2 TIMEOUT 300 LABELS hydro)
+    add_test(NAME test_problems.ppm4_ssprk104_evolution
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/ppm4_convergence.py
+        $<TARGET_FILE:octotiger> --hydro-reconstruction ppm4_ssprk104
+        --cfl 0.16666666666666667 --time 0.24 --levels 1 2)
+    set_tests_properties(test_problems.ppm4_ssprk104_evolution PROPERTIES
+      PROCESSORS 2 TIMEOUT 300 LABELS hydro)
+    if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
+      add_test(NAME test_problems.hanawa_coupled_step
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hanawa_coupled.py $<TARGET_FILE:octotiger>)
+      set_tests_properties(test_problems.hanawa_coupled_step PROPERTIES
+        PROCESSORS 2 TIMEOUT 120 LABELS "hydro;gravity")
+    endif()
+  endif()
+endif()
+
 # Reject field differences and mismatched meshes/object inventories.
+# The reference files include retired variables and their per-block outflows.
+set(OCTOTIGER_SILODIFF_EXCLUDE "lx,ly,lz,lx_outflow,ly_outflow,lz_outflow,idle_rate,locality,/_hdf5libinfo,/_silolibinfo")
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")
 
 # Allow reference data to be maintained in an independent checkout.

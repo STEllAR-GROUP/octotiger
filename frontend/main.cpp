@@ -37,6 +37,9 @@
 
 #include "frontend-helper.hpp"
 #include "octotiger/debug.hpp"
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+#include "octotiger/gravity/node_multigrid_mpi.hpp"
+#endif
 
 #ifndef OCTOTIGER_GIT_COMMIT_HASH
 #define OCTOTIGER_GIT_COMMIT_HASH "unknown"
@@ -211,6 +214,9 @@ void init_resource_partitioner_handler(hpx::resource::partitioner& rp,
 }
 
 int main(int argc, char* argv[]) {
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+    octotiger::multigrid::node_mpi_environment mpi(argc, argv);
+#endif
     // Ordinary main runs on every locality; hpx_main normally runs only on the console.
     // Install after HPX sets up its own handlers, and restore after hpx::init returns.
     octotiger::debug::stacktrace_handler stacktrace;

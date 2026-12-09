@@ -49,25 +49,6 @@ static inline bool PPM_test(const T &ql, const T &q0, const T &qr) {
 	return rc;
 }
 
-
-template<int NDIM, int INX>
-void reconstruct_minmod(std::vector<std::vector<safe_real>> &q, const std::vector<safe_real> &u) {
-	PROFILE();
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto dir = geo.direction();
-	for (int d = 0; d < geo.NDIR; d++) {
-		const auto di = dir[d];
-		for (int j = 0; j < geo.H_NX_XM2; j++) {
-			for (int k = 0; k < geo.H_NX_YM2; k++) {
-				for (int l = 0; l < geo.H_NX_ZM2; l++) {
-					const int i = geo.to_index(j + 1, k + 1, l + 1);
-					q[d][i] = u[i] + 0.5 * minmod(u[i + di] - u[i], u[i] - u[i - di]);
-				}
-			}
-		}
-	}
-}
-
 template<int NDIM, int INX, class PHYSICS>
 void hydro_computer<NDIM, INX, PHYSICS>::reconstruct_ppm(std::vector<std::vector<safe_real>> &q,
 		const std::vector<safe_real> &u, bool smooth, bool disc_detect, const std::vector<std::vector<double>> &disc) {

@@ -43,6 +43,13 @@ function(run_case name config checkpoint)
     file(COPY "${TEST_DIRECTORY}/${checkpoint}/final.silo"
       "${TEST_DIRECTORY}/${checkpoint}/final.silo.data" DESTINATION "${directory}")
     file(RENAME "${directory}/final.silo" "${directory}/restart.silo")
+    if(name STREQUAL "restart_on")
+      execute_process(COMMAND "${CHECKER}" --add-legacy-fields "${directory}/restart.silo"
+        RESULT_VARIABLE result)
+      if(NOT "${result}" STREQUAL "0")
+        message(FATAL_ERROR "Could not prepare legacy restart fixture (${result})")
+      endif()
+    endif()
   endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env

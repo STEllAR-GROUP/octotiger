@@ -79,9 +79,6 @@ int main(int argc, char* argv[]) {
 		field_names.push_back("sx");
 		field_names.push_back("sy");
 		field_names.push_back("sz");
-		field_names.push_back("zx");
-		field_names.push_back("zy");
-		field_names.push_back("zz");
 		for (int s = 0; s < n_species; s++) {
 			field_names.push_back("rho_" + std::to_string(s + 1));
 		}
@@ -131,62 +128,54 @@ int main(int argc, char* argv[]) {
 	//			abort();
 	//		}
 
-			int lll = 0;
-			real* coords[3];
-			for (int d = 0; d < 3; d++) {
-				coords[d] = static_cast<real*>(mesh->coords[d]);
-			}
+		}
 
-			real virial = 0.0;
-			real virial_norm = 0.0;
-			const real dx = coords[0][1] - coords[0][0];
-			const real dv = dx * dx * dx;
-			printf( "%i %i %i\n", mesh->dims[0], mesh->dims[1], mesh->dims[2]);
-			for (int k = 0; k < mesh->dims[2]-1; k++) {
-				for (int j = 0; j < mesh->dims[1]-1; j++) {
-					for (int i = 0; i < mesh->dims[0]-1; i++) {
-				//		printf( "%s %e\n", field.c_str(), ((double*) vars["sx"]->vals[0])[0] );
-						const real x = 0.5 * (coords[0][i + 1] + coords[0][i]);
-						const real y = 0.5 * (coords[1][j + 1] + coords[1][j]);
-						const real z = 0.5 * (coords[2][k + 1] + coords[2][k]);
+		int lll = 0;
+		const auto *xcoords = static_cast<real const *>(mesh->coords[0]);
+
+		real virial = 0.0;
+		real virial_norm = 0.0;
+		const real dx = xcoords[1] - xcoords[0];
+		const real dv = dx * dx * dx;
+		printf( "%i %i %i\n", mesh->dims[0], mesh->dims[1], mesh->dims[2]);
+		for (int k = 0; k < mesh->dims[2]-1; k++) {
+			for (int j = 0; j < mesh->dims[1]-1; j++) {
+				for (int i = 0; i < mesh->dims[0]-1; i++) {
+			//		printf( "%s %e\n", field.c_str(), ((double*) vars["sx"]->vals[0])[0] );
 #define VAR(f) ((double*) vars[f]->vals[0])
-						for (const auto& name : hydro_names) {
-							*grid_sum[name] += VAR(name)[lll] * dv;
-						}
-						if (hydro) {
-							const real rho = VAR("rho_1")[lll];
-							const real sx = VAR("sx")[lll];
-							const real sy = VAR("sy")[lll];
-							const real sz = VAR("sz")[lll];
-							const real egas = VAR("egas")[lll];
-							const real tau = VAR("tau")[lll];
-							real etot = egas;
-							*grid_sum["zx"] += rho * (y * sz - z * sy);
-							*grid_sum["zy"] -= rho * (x * sz - z * sx);
-							*grid_sum["zz"] += rho * (y * sz - z * sy);
-							const real ek = 0.5 * (sx * sx + sy * sy + sz * sz) / 2.0;
-							const real ein = egas - ek;
-							const real p = eos::pressure_de(rho, egas, tau, ek);
-							if (gravity) {
-								real& phi = VAR("phi")[lll];
-								etot += 0.5 * phi * rho;
-								const real v1 = 3.0 * p;
-								const real v2 = 3.0 * ek;
-								const real v3 = 0.5 * rho * phi;
-								virial += (v1 + v2 + v3) * dv;
-								virial_norm += (std::abs(v1) + std::abs(v2) + std::abs(v3)) * dv;
-							}
-
-						}
-						lll++;
+					for (const auto& name : hydro_names) {
+						*grid_sum[name] += VAR(name)[lll] * dv;
 					}
+					if (hydro) {
+						const real rho = VAR("rho_1")[lll];
+						const real sx = VAR("sx")[lll];
+						const real sy = VAR("sy")[lll];
+						const real sz = VAR("sz")[lll];
+						const real egas = VAR("egas")[lll];
+						const real tau = VAR("tau")[lll];
+						real etot = egas;
+						const real ek = 0.5 * (sx * sx + sy * sy + sz * sz) / 2.0;
+						const real ein = egas - ek;
+						const real p = eos::pressure_de(rho, egas, tau, ek);
+						if (gravity) {
+							real& phi = VAR("phi")[lll];
+							etot += 0.5 * phi * rho;
+							const real v1 = 3.0 * p;
+							const real v2 = 3.0 * ek;
+							const real v3 = 0.5 * rho * phi;
+							virial += (v1 + v2 + v3) * dv;
+							virial_norm += (std::abs(v1) + std::abs(v2) + std::abs(v3)) * dv;
+						}
+
+					}
+					lll++;
 				}
 			}
+		}
 
-			DBFreeQuadmesh(mesh);
-			for (auto v : vars) {
-				DBFreeQuadvar(v.second);
-			}
+		DBFreeQuadmesh(mesh);
+		for (auto v : vars) {
+			DBFreeQuadvar(v.second);
 		}
 	}
 

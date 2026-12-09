@@ -225,12 +225,6 @@ void node_server::regrid_scatter(integer a_, integer total) {
   if (opts().optimize_local_communication) {
     first_hydro_promise_cycle = hcycle;
     // Renew promises
-    ready_for_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_hydro_exchange.emplace_back();
-    ready_for_amr_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_amr_hydro_exchange.emplace_back();
     if (!opts().gravity) {
       ready_for_hydro_update.clear();
       for (int i = 0; i < number_hydro_exchange_promises; i++)
@@ -270,8 +264,10 @@ node_count_type node_server::regrid(const hpx::id_type &root_gid, real omega, re
 	printf("%lu amr boundaries\n", a.amr_bnd);
 	tstop = timer.elapsed();
 	printf("Formed tree in %f seconds\n", real(tstop - tstart));
-	printf("solving gravity\n");
-	solve_gravity(grav_energy_comp, false);
+	if (!opts().multigrid_gravity_only) {
+		printf("solving gravity\n");
+		solve_gravity(grav_energy_comp, false);
+	}
 	double elapsed = timer.elapsed();
 	printf("regrid done in %f seconds\n---------------------------------------\n", elapsed);
 	return a;
@@ -314,6 +310,13 @@ void node_server::solve_gravity(bool ene, bool aonly) {
 	if (!opts().gravity) {
 		return;
 	}
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (opts().use_multigrid_gravity()) {
+		if (!solve_multigrid_gravity().converged)
+			throw std::runtime_error("Multigrid gravity did not converge");
+		return;
+	}
+#endif
 	std::array<future<void>, NCHILD> child_futs;
 	if (is_refined) {
 		integer index = 0;

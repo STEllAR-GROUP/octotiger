@@ -73,19 +73,17 @@ void check_interface(std::vector<safe_real> const &right, std::vector<safe_real>
                      double a, double gamma, double expected_ap, double expected_am,
                      double expected_pressure) {
     std::array<Simd, OCTOTIGER_MAX_NUMBER_FIELDS> qr{}, ql{}, flux{};
-    std::array<Simd, NDIM> position{}, grid_velocity{};
+    std::array<Simd, NDIM> grid_velocity{};
     for (size_t f = 0; f < right.size(); ++f) {
         qr[f] = Simd(right[f]);
         ql[f] = Simd(left[f]);
     }
     for (size_t dim = 0; dim < NDIM; ++dim) {
-        position[dim] = Simd(0.0);
         grid_velocity[dim] = Simd(0.0);
     }
     Simd ap(0.0), am(0.0);
-    Simd const speed = cell_inner_flux_loop_simd<Simd>(0.0, right.size(), a, eos_b, qr, ql, flux,
-                                                       position, grid_velocity, ap, am, 0, 0, 1.0,
-                                                       gamma, dual_energy_switch, 0);
+    Simd const speed = cell_inner_flux_loop_simd<Simd>(right.size(), a, eos_b, qr, ql, flux,
+        grid_velocity, ap, am, 0, gamma, dual_energy_switch);
     std::array<double, Simd::size()> ap_lanes{}, am_lanes{}, speed_lanes{};
     ap.copy_to(ap_lanes.data(), SIMD_NAMESPACE::element_aligned_tag{});
     am.copy_to(am_lanes.data(), SIMD_NAMESPACE::element_aligned_tag{});
@@ -99,8 +97,8 @@ void check_interface(std::vector<safe_real> const &right, std::vector<safe_real>
     // Equal interface states must retain total pressure in momentum/energy fluxes.
     ap = Simd(0.0);
     am = Simd(0.0);
-    cell_inner_flux_loop_simd<Simd>(0.0, right.size(), a, eos_b, qr, qr, flux, position,
-                                    grid_velocity, ap, am, 0, 0, 1.0, gamma, dual_energy_switch, 0);
+    cell_inner_flux_loop_simd<Simd>(right.size(), a, eos_b, qr, qr, flux,
+        grid_velocity, ap, am, 0, gamma, dual_energy_switch);
     std::array<double, Simd::size()> momentum_flux{}, energy_flux{};
     flux[sx_i].copy_to(momentum_flux.data(), SIMD_NAMESPACE::element_aligned_tag{});
     flux[egas_i].copy_to(energy_flux.data(), SIMD_NAMESPACE::element_aligned_tag{});

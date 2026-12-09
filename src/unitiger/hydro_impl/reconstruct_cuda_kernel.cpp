@@ -32,8 +32,7 @@ __global__ void reconstruct_cuda_kernel(double omega,
      int nf_, int* __restrict__ smooth_field_,
      int* __restrict__ disc_detect_, double* __restrict__ combined_q,
      double* __restrict__ combined_x,  double* __restrict__ combined_u,
-     double *dx,  double* __restrict__ cdiscs,  int n_species_,  int ndir,
-     int nangmom) {
+     double *dx,  double* __restrict__ cdiscs,  int n_species_,  int ndir) {
     const int q_i = (blockIdx.z * 1 + threadIdx.x) * 64 + (threadIdx.y) * 8 + (threadIdx.z);
     const int i = ((q_i / q_inx2) + 2) * inx_large * inx_large +
         (((q_i % q_inx2) / q_inx) + 2) * inx_large + (((q_i % q_inx2) % q_inx) + 2);
@@ -48,12 +47,12 @@ __global__ void reconstruct_cuda_kernel(double omega,
         cell_reconstruct_inner_loop_p1_simd<device_simd_t, device_simd_mask_t>(nf_,
             smooth_field_ + nf_ * slice_id, disc_detect_ + nf_ * slice_id,
             combined_q + q_slice_offset, combined_u + u_slice_offset,
-            cdiscs + disc_slice_offset, i, q_i, ndir, nangmom);
+            cdiscs + disc_slice_offset, i, q_i, ndir);
         // Phase 2
         for (int d = 0; d < ndir; d++) {
             cell_reconstruct_inner_loop_p2_simd<device_simd_t, device_simd_mask_t>(omega,
                 combined_q + q_slice_offset, combined_x + x_slice_offset,
-                dx[slice_id], d, q_i, ndir, nangmom, n_species_);
+                dx[slice_id], d, q_i, ndir, n_species_);
         }
     }
 }
@@ -61,11 +60,11 @@ __global__ void reconstruct_cuda_kernel(double omega,
 #if defined(OCTOTIGER_HAVE_HIP)
 void reconstruct_hip_kernel_ggl_wrapper(dim3 const grid_spec, dim3 const threads_per_block,
     double omega, int nf_, int *smooth_field_, int* disc_detect, double *combined_q,
-    double *combined_x, double *combined_u, double *dx, double *cdiscs, int n_species_, int ndir, int nangmom,
+    double *combined_x, double *combined_u, double *dx, double *cdiscs, int n_species_, int ndir,
     cudaStream_t const& stream) {
     hipLaunchKernelGGL(reconstruct_cuda_kernel, grid_spec, threads_per_block, 0, stream,
         omega, nf_, smooth_field_, disc_detect, combined_q, combined_x, combined_u, dx,
-        cdiscs, n_species_, ndir, nangmom);
+        cdiscs, n_species_, ndir);
 }
 #endif
 
@@ -77,24 +76,22 @@ void launch_reconstruct_cuda(
 
     static_assert(device_simd_t::size() == 1, "CUDA/HIP kernels expect scalar SIMD types");
     static_assert(NDIM == 3);
-    static_assert(geo.NANGMOM == 3);
     static_assert(geo.NDIR == 27);
 
     constexpr int blocks = q_inx3 / 64 + 1;
     dim3 const grid_spec(executor.number_slices, 1, blocks);
     dim3 const threads_per_block(1, 8, 8);
     int ndir = geo.NDIR;
-    int nangmom = geo.NANGMOM;
 #if defined(OCTOTIGER_HAVE_CUDA)
     void* args[] = {&omega, &nf_, &(smooth_field_), &(disc_detect_), &(combined_q),
-        &(combined_x), &(combined_u), &(dx), &(cdiscs), &n_species_, &ndir, &nangmom};
+        &(combined_x), &(combined_u), &(dx), &(cdiscs), &n_species_, &ndir};
     executor.post(cudaLaunchKernel<decltype(reconstruct_cuda_kernel)>,
         reconstruct_cuda_kernel, grid_spec, threads_per_block, args, 0);
 #elif defined(OCTOTIGER_HAVE_HIP)
     hpx::post(executor, reconstruct_hip_kernel_ggl_wrapper, grid_spec,
         threads_per_block, omega,
         nf_, smooth_field_, disc_detect_, combined_q, combined_x, combined_u, dx,
-        cdiscs, n_species_, ndir, nangmom);
+        cdiscs, n_species_, ndir);
 #endif
 }
 

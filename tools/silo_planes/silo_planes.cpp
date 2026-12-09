@@ -3,6 +3,8 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include "../silo_fields.hpp"
+
 #include <silo.h>
 #include <algorithm>
 #include <cstring>
@@ -152,13 +154,16 @@ int main(int argc, char* argv[]) {
 			mesh_names.push_back(str);
 			n_total_domains++;
 
-			for (int j = 0; j < this_toc->nvar; j++) {
-				const std::string qvar = this_toc->qvar_names[j];
-				DBquadvar* var = DBGetQuadvar(db_in_, qvar.c_str());
-				if (first_pass) {
-					top_var_names.emplace_back(var->name);
-					var_names.emplace_back();
+			if (first_pass) {
+				for (int j = 0; j < this_toc->nqvar; ++j) {
+					if (!silo_tools::retired_field(this_toc->qvar_names[j])) {
+						top_var_names.emplace_back(this_toc->qvar_names[j]);
+					}
 				}
+				var_names.resize(top_var_names.size());
+			}
+			for (std::size_t j = 0; j < top_var_names.size(); ++j) {
+				DBquadvar* var = DBGetQuadvar(db_in_, top_var_names[j].c_str());
 				DBPutQuadvar1(db_out_, var->name, "quadmesh_2d", var->vals[0],
 						var->dims, 2, static_cast<const void*>(nullptr), 0, DB_DOUBLE,
 						DB_ZONECENT, optlist_var);
@@ -216,9 +221,21 @@ int main(int argc, char* argv[]) {
 	}
 
 
-	auto tmp = DBGetDefvars(db_in_, "expressions");
-	DBPutDefvars(db_out_, "expressions", tmp->ndefs, tmp->names, tmp->types, tmp->defns, nullptr);
-	DBFreeDefvars(tmp);
+	if (auto *expressions = DBGetDefvars(db_in_, "expressions")) {
+		std::vector<const char*> names, definitions;
+		std::vector<int> types;
+		for (int i = 0; i < expressions->ndefs; ++i) {
+			if (!silo_tools::retired_field(expressions->names[i])) {
+				names.push_back(expressions->names[i]);
+				definitions.push_back(expressions->defns[i]);
+				types.push_back(expressions->types[i]);
+			}
+		}
+		if (!names.empty()) {
+			DBPutDefvars(db_out_, "expressions", names.size(), names.data(), types.data(), definitions.data(), nullptr);
+		}
+		DBFreeDefvars(expressions);
+	}
 
 
 	DBClose(db_in_);

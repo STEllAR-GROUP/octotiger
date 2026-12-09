@@ -13,6 +13,25 @@
 
 #include <cmath>
 
+// An oblique Euler entropy wave. Its constant pressure and velocity give zero forcing.
+// Averaging the sinusoid in each direction contributes one sinc.
+std::vector<real> hydro_mms_average(real x, real y, real z, real t, real dx) {
+	constexpr real speed = 0.35;
+	const real wave_number = M_PI / opts().xscale;
+	const real half_width = 0.5 * wave_number * dx;
+	const real sinc = dx == 0.0 ? 1.0 : std::sin(half_width) / half_width;
+	const real phase = wave_number * (x + y + z - 3.0 * speed * t);
+	const real rho = 1.0 + 0.2 * sinc * sinc * sinc * std::sin(phase);
+	const real momentum = speed * rho;
+	const real thermal = 1.0 / (grid::get_fgamma() - 1.0);
+	std::vector<real> u(opts().n_fields, 0.0);
+	u[rho_i] = u[spc_i] = rho;
+	u[sx_i] = u[sy_i] = u[sz_i] = momentum;
+	u[egas_i] = thermal + 1.5 * speed * momentum;
+	u[tau_i] = std::pow(thermal, 1.0 / grid::get_fgamma());
+	return u;
+}
+
 OCTOTIGER_EXPORT std::vector<real> advection_test_init(real x, real y, real z, real dx) {
 	return advection_test_analytic(x, y, z, 0.0);
 }

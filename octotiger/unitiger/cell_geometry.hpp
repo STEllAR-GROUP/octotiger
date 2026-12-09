@@ -55,8 +55,6 @@ struct cell_geometry {
         (NDIM == 2 ? cell_geometry::H_NX * cell_geometry::H_NX : cell_geometry::H_NX);
 	//static constexpr int NDIR = std::pow(3, NDIM);
     static constexpr int NDIR = NDIM == 3 ? 3 * 3 * 3 : (NDIM == 2 ? 3 * 3 : 3);
-    //static constexpr int NANGMOM = NDIM == 1 ? 0 : std::pow(3, NDIM - 2);
-    static constexpr int NANGMOM = NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0);
 	// static constexpr int NFACEDIR = std::pow(3, NDIM - 1);
     static constexpr int NFACEDIR = NDIM == 3 ? 3 * 3 : (NDIM == 2 ? 3 : 1);
 
@@ -125,8 +123,6 @@ private:
 	/**/{ 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0 },
 	/**/{ 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 } } };
 
-	static constexpr int levi_civitas[3][3][3][3] = { { { { } } }, { { { 0, 1 }, { -1, 0 } } }, { { { 0, 0, 0 }, { 0, 0, 1 }, { 0, -1, 0 } }, { { 0, 0, -1 }, {
-			0, 0, 0 }, { 1, 0, 0 } }, { { 0, 1, 0 }, { -1, 0, 0 }, { 0, 0, 0 } } } };
 	static constexpr int lower_face_members[3][3][9] = { { { 0 } }, { { 3, 0, 6 }, { 1, 0, 2 } }, { { 12, 0, 3, 6, 9, 15, 18, 21, 24 }, { 10, 0, 1, 2, 9, 11,
 			18, 19, 20 }, { 4, 0, 1, 2, 3, 5, 6, 7, 8 } } };
 
@@ -280,9 +276,6 @@ public:
 		return all_indices[bw - 1][d];
 	}
 
-	inline static constexpr auto levi_civita() {
-		return levi_civitas[NDIM - 1];
-	}
 	inline static constexpr auto direction() {
 		return directions[NDIM - 1];
 	}
@@ -380,9 +373,6 @@ template<int NDIM, int INX>
 constexpr bool cell_geometry<NDIM, INX>::is_lower_face[3][3][27];
 
 template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::levi_civitas[3][3][3][3];
-
-template<int NDIM, int INX>
 constexpr int cell_geometry<NDIM, INX>::lower_face_members[3][3][9];
 
 template<int NDIM, int INX>
@@ -459,9 +449,6 @@ constexpr int cell_geometry<NDIM, INX>::H_DN0;
 
 template<int NDIM, int INX>
 constexpr int cell_geometry<NDIM, INX>::NDIR;
-
-template<int NDIM, int INX>
-constexpr int cell_geometry<NDIM, INX>::NANGMOM;
 
 template<int NDIM, int INX>
 constexpr int cell_geometry<NDIM, INX>::NFACEDIR;

@@ -5,13 +5,21 @@
 //
 
 /* #undef NDEBUG */
+#include <stdexcept>
 #ifdef OCTOTIGER_HAVE_KOKKOS
 #include <hpx/kokkos/executors.hpp>
 #include <hpx/kokkos.hpp>
 #endif
 #include "octotiger/unitiger/hydro_impl/hydro_kernel_interface.hpp"
+#ifdef HPX_HAVE_APEX
+#include <apex_api.hpp>
+#endif
 #include "octotiger/unitiger/hydro_impl/flux.hpp"
 #include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
+#include "octotiger/unitiger/ppm4_cpu.hpp"
+#ifdef OCTOTIGER_HAVE_CUDA
+#include "octotiger/unitiger/ppm4_cuda.hpp"
+#endif
 #include "octotiger/unitiger/hydro_impl/flux_kernel_interface.hpp"
 #include "octotiger/unitiger/hydro_impl/hydro_performance_counters.hpp"
 #ifdef OCTOTIGER_HAVE_KOKKOS
@@ -87,6 +95,23 @@ timestep_t launch_hydro_kernels(hydro_computer<NDIM, INX, physics<NDIM>>& hydro,
     const double omega, std::vector<hydro_state_t<std::vector<safe_real>>>& F,
     const interaction_host_kernel_type host_type, const interaction_device_kernel_type device_type,
     const size_t max_gpu_executor_queue_length) {
+    if (opts().use_ppm4()) {
+        if (device_type == interaction_device_kernel_type::CUDA) {
+#ifdef OCTOTIGER_HAVE_CUDA
+            if (opts().number_gpus && opts().executors_per_gpu) {
+                const auto device = stream_pool::get_next_device_id<device_executor_cuda, device_pool_strategy_cuda>(
+                    opts().number_gpus);
+                if (host_type == interaction_host_kernel_type::DEVICE_ONLY ||
+                    stream_pool::interface_available<device_executor_cuda, device_pool_strategy_cuda>(
+                        max_gpu_executor_queue_length, device))
+                    return launch_ppm4_cuda(U, X, omega, device, F);
+            }
+#endif
+            if (host_type == interaction_host_kernel_type::DEVICE_ONLY)
+                throw std::runtime_error("PPM4 CUDA device-only execution requires a configured GPU and executor");
+        }
+        return launch_ppm4_cpu(U, X, omega, F, host_type);
+    }
     static const cell_geometry<NDIM, INX> geo;
 
     // interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;

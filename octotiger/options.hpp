@@ -8,9 +8,11 @@
 
 #include "octotiger/config/export_definitions.hpp"
 #include "octotiger/defs.hpp"
+#include "octotiger/gravity/multigrid_options.hpp"
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/options_enum.hpp"
 #include "octotiger/real.hpp"
+#include "octotiger/unitiger/ssprk104.hpp"
 
 #include <hpx/include/naming.hpp>
 
@@ -24,9 +26,15 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION);
+// Silo stores the numeric problem ID. Keep the two retired entries before HYDRO_MMS.
+COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING, HYDRO_MMS);
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
+namespace hydro_scheme {
+	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4, ppm4_ssprk104);
+}
+
+enum class gravity_solver : unsigned char { fmm, multigrid, hanawa_mullen };
 
 class options {
 public:
@@ -40,8 +48,23 @@ public:
 	bool disable_output;
 	bool disable_analytic;
 	bool core_refine;
-	bool gravity;
+	bool gravity = true;
+	gravity_solver gravity_backend = gravity_solver::fmm;
+	bool multigrid_gravity_only = false;
+	int boundary_multipole_degree = octotiger::multigrid::default_boundary_multipole_degree;
+	int multigrid_order = 2;
+	bool multigrid_cuda = false;
 	bool hydro;
+	hydro_scheme::reconstruction hydro_reconstruction = hydro_scheme::legacy;
+	bool use_ppm4() const { return hydro_reconstruction != hydro_scheme::legacy; }
+	int hydro_rk_stages() const {
+		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ? hydro_scheme::ssprk104::stages :
+			use_ppm4() ? 4 : NRK;
+	}
+	real hydro_cfl() const {
+		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ?
+			hydro_scheme::ssprk104::ssp_coefficient * cfl : cfl;
+	}
 	bool radiation;
 	real grad_rho_refine;
 	real clight_rsla;
@@ -51,7 +74,6 @@ public:
 	bool silo_ghost_zones;
 	bool correct_am_grav;
 	// Retained for legacy configuration and serialized-option compatibility.
-	bool correct_am_hydro;
 	bool rotating_star_amr;
 	bool idle_rates;
 	bool ipr_test;
@@ -218,7 +240,6 @@ public:
 		arc & dual_energy_sw2;
 		arc & hard_dt;
 		arc & correct_am_grav;
-		arc & correct_am_hydro;
 		arc & rewrite_silo;
 		arc & rad_implicit;
 		arc & n_fields;
@@ -226,7 +247,13 @@ public:
 		arc & input_file;
 		arc & config_file;
 		arc & hydro;
+		arc & hydro_reconstruction;
 		arc & gravity;
+		arc & gravity_backend;
+		arc & multigrid_gravity_only;
+		arc & boundary_multipole_degree;
+		arc & multigrid_order;
+		arc & multigrid_cuda;
 		arc & bench;
 		arc & radiation;
 		arc & multipole_host_kernel_type;
@@ -288,6 +315,17 @@ public:
 		arc & code_to_s;
 		arc & code_to_cm;
 		arc & silo_ghost_zones;
+	}
+
+	bool use_multigrid_gravity() const {
+		return gravity && gravity_backend != gravity_solver::fmm && !multigrid_gravity_only;
+	}
+	bool use_hanawa_mullen_gravity() const {
+		return gravity && gravity_backend == gravity_solver::hanawa_mullen && !multigrid_gravity_only;
+	}
+
+	bool use_fmm_gravity() const {
+		return gravity && gravity_backend == gravity_solver::fmm && !multigrid_gravity_only;
 	}
 
 	OCTOTIGER_EXPORT bool process_options(int argc, char *argv[]);

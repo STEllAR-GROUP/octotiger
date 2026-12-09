@@ -5,6 +5,8 @@
  *      Author: dmarce1
  */
 
+#include "../silo_fields.hpp"
+
 #include <boost/program_options.hpp>
 #include <stdio.h>
 #include <iostream>
@@ -83,7 +85,6 @@ std::string mesh_to_dirname(std::string mesh_name) {
 
 int main(int argc, char *argv[]) {
 
-	std::set<std::string> var_names;
 	std::set<std::string> mesh_names;
 
 	options opts;
@@ -99,7 +100,9 @@ int main(int argc, char *argv[]) {
 	printf("Variable names:\n");
 	for (int i = 0; i < toc->nmultivar; ++i) {
 		auto name = std::string(toc->multivar_names[i]);
-		var_names.insert(name);
+		if (silo_tools::retired_field(name)) {
+			continue;
+		}
 		printf("	%s\n", name.c_str());
 	}
 	auto mesh = DBGetMultimesh(db, "quadmesh");

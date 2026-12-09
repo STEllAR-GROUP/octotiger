@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <unordered_map>
 
@@ -37,8 +38,6 @@
 
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
-std::vector<int> grid::field_bw;
-std::vector<int> grid::energy_bw;
 std::unordered_map<std::string, int> grid::str_to_index_hydro;
 std::unordered_map<std::string, int> grid::str_to_index_gravity;
 std::unordered_map<int, std::string> grid::index_to_str_hydro;
@@ -60,12 +59,19 @@ std::vector<std::pair<std::string, real>> grid::get_outflows() const {
 
 void grid::set_outflows(std::vector<std::pair<std::string, real>> &&u) {
 	for (const auto &p : u) {
-		U_out[str_to_index_hydro[p.first]] = p.second;
+		const auto field = str_to_index_hydro.find(p.first);
+		if (field != str_to_index_hydro.end()) {
+			U_out[field->second] = p.second;
+		}
 	}
 }
 
 void grid::set_outflow(std::pair<std::string, real> &&p) {
-	U_out[str_to_index_hydro[p.first]] = p.second;
+	const auto field = str_to_index_hydro.find(p.first);
+	if (field == str_to_index_hydro.end()) {
+		return;
+	}
+	U_out[field->second] = p.second;
 	U_out[rho_i] = 0.0;
 	for (integer s = 0; s < opts().n_species; s++) {
 		U_out[rho_i] += U_out[spc_i + s];
@@ -73,13 +79,6 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 }
 
 void grid::static_init() {
-	field_bw.resize(opts().n_fields, 3);
-	energy_bw.resize(opts().n_fields, 0);
-	energy_bw[egas_i] = 1;
-	for (int dim = 0; dim < NDIM; dim++) {
-		field_bw[lx_i + dim] = 2;
-	}
-
 	str_to_index_hydro[std::string("egas")] = egas_i;
 	str_to_index_hydro[std::string("tau")] = tau_i;
 	for (integer s = 0; s < opts().n_species; s++) {
@@ -89,9 +88,9 @@ void grid::static_init() {
 	str_to_index_hydro[std::string("sy")] = sy_i;
 	str_to_index_hydro[std::string("sz")] = sz_i;
 	str_to_index_hydro[std::string("pot")] = pot_i;
-	str_to_index_hydro[std::string("lx")] = lx_i;
-	str_to_index_hydro[std::string("ly")] = ly_i;
-	str_to_index_hydro[std::string("lz")] = lz_i;
+	if (opts().multigrid_gravity_only || opts().use_multigrid_gravity()) {
+		str_to_index_gravity["phi"] = phi_i;
+	}
 	str_to_index_gravity[std::string("gx")] = gx_i;
 	str_to_index_gravity[std::string("gy")] = gy_i;
 	str_to_index_gravity[std::string("gz")] = gz_i;
@@ -108,7 +107,7 @@ void grid::static_init() {
 
 std::vector<std::string> grid::get_field_names() {
 	std::vector<std::string> rc = get_hydro_field_names();
-	if (opts().gravity) {
+	if (opts().gravity || opts().multigrid_gravity_only) {
 		for (auto i : str_to_index_gravity) {
 			rc.push_back(i.first);
 		}
@@ -141,7 +140,7 @@ void grid::set(const std::string name, real *data, int version) {
 	PROFILE();
 	auto iter = str_to_index_hydro.find(name);
 	if (iter != str_to_index_hydro.end()) {
-		int f = iter->second;
+		const int f = iter->second;
 		real unit = convert_hydro_units(f);
 		int jjj = 0;
 
@@ -180,14 +179,12 @@ real grid::convert_hydro_units(int i) {
 		//printf( "%e\n", cm);
 		const real s = opts().code_to_s;
 		const real g = opts().code_to_g;
-		if (i >= spc_i && i <= spc_i + opts().n_species) {
+		if (i >= spc_i && i < spc_i + opts().n_species) {
 			val *= g / (cm * cm * cm);
 		} else if (i >= sx_i && i <= sz_i) {
 			val *= g / (s * cm * cm);
 		} else if (i == egas_i || i == pot_i) {
 			val *= g / (s * s * cm);
-		} else if ((i >= lx_i && i <= lz_i)) {
-			val *= g / (s * cm);
 		} else if (i == tau_i) {
 			if (opts().eos != IPR) { // for IPR eos, tau is actually the temperature
 				val *= POWER(g / (s * s * cm), 1.0 / fgamma);
@@ -229,12 +226,16 @@ std::vector<grid::roche_type> grid::get_roche_lobe() const {
 }
 
 std::string grid::hydro_units_name(const std::string &nm) {
-	int f = str_to_index_hydro[nm];
-	if (f >= spc_i && f <= spc_i + opts().n_species) {
+	const auto field = str_to_index_hydro.find(nm);
+	if (field == str_to_index_hydro.end()) {
+		return "<unknown>";
+	}
+	const int f = field->second;
+	if (f >= spc_i && f < spc_i + opts().n_species) {
 		return "g / cm^3";
 	} else if (f >= sx_i && f <= sz_i) {
 		return "g / (cm s)^2 ";
-	} else if (f == egas_i || (f >= lx_i && f <= lz_i)) {
+	} else if (f == egas_i) {
 		return "g / (cm s^2)";
 	} else if (f == tau_i) {
 		if (opts().eos == IPR) { // for IPR eos, tau is actually the temperature
@@ -304,7 +305,7 @@ std::vector<silo_var_t> grid::var_data() const {
 	}
 //	}
 
-	if (opts().gravity) {
+	if (opts().gravity || opts().multigrid_gravity_only) {
 		for (auto l : str_to_index_gravity) {
 			unit = convert_gravity_units(l.second);
 			const int f = l.second;
@@ -484,9 +485,6 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 						rc.grid_sum[f] += U[f][iii] * dV;
 					}
 					rc.grid_sum[egas_i] += 0.5 * U[pot_i][iii] * dV;
-					rc.lsum[0] += U[lx_i][iii] * dV - (X[YDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sy_i][iii]) * dV;
-					rc.lsum[1] -= U[ly_i][iii] * dV - (X[XDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sx_i][iii]) * dV;
-					rc.lsum[2] += U[lz_i][iii] * dV - (X[XDIM][iii] * U[sy_i][iii] - X[YDIM][iii] * U[sx_i][iii]) * dV;
 				}
 			}
 		}
@@ -653,9 +651,8 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 						const real dX[NDIM] = { (x - diags.com[i][XDIM]), (y - diags.com[i][YDIM]), (z - diags.com[i][ZDIM]) };
 						rc.js[i] += dX[0] * U[sy_i][iii] * dV;
 						rc.js[i] -= dX[1] * U[sx_i][iii] * dV;
-						rc.lz2[i] += x * U[sy_i][iii] * dV;
-						rc.lz2[i] -= y * U[sx_i][iii] * dV;
-						rc.lz1[i] += U[lz_i][iii] * dV;
+						rc.stellar_lz[i] += x * U[sy_i][iii] * dV;
+						rc.stellar_lz[i] -= y * U[sx_i][iii] * dV;
 						rc.Ts[i] += dX[0] * G[iiig][gy_i] * dV * rho0;
 						rc.Ts[i] -= dX[1] * G[iiig][gx_i] * dV * rho0;
 						rc.g[i][0] += G[iiig][gx_i] * dV * rho0;
@@ -763,12 +760,8 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 					}
 					rc.grid_sum[egas_i] += 0.5 * U[pot_i][iii] * dV;
 					safe_real lz = (X[XDIM][iii] * U[sy_i][iii] - X[YDIM][iii] * U[sx_i][iii]) * dV;
-					rc.lsum[0] += U[lx_i][iii] * dV - (X[YDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sy_i][iii]) * dV;
-					rc.lsum[1] -= U[ly_i][iii] * dV - (X[XDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sx_i][iii]) * dV;
-					rc.lsum[2] += U[lz_i][iii] * dV - lz;
 					const auto nonvac = (1.0 - U[spc_i + opts().n_species - 1][iii] / U[rho_i][iii]);
 					rc.nonvacj += lz * nonvac;
-					rc.nonvacjlz += U[lz_i][iii] * nonvac * dV;
 				}
 
 				for (integer s = 0; s != nspec; ++s) {
@@ -911,10 +904,10 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
-	const auto &bw = energy_only ? energy_bw : field_bw;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[field]);
+	const int first_field = energy_only ? egas_i : 0;
+	const int end_field = energy_only ? egas_i + 1 : opts().n_fields;
+	get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, energy_only ? 1 : H_BW);
+	for (integer field = first_field; field != end_field; ++field) {
 		auto &Ufield = U[field];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
@@ -930,25 +923,18 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
 	PROFILE();
 
-	const auto &bw = energy_only ? energy_bw : field_bw;
+	const int first_field = energy_only ? egas_i : 0;
+	const int end_field = energy_only ? egas_i + 1 : opts().n_fields;
 	std::array<integer, NDIM> lb, ub;
+	const auto cells = get_boundary_size(lb, ub, dir, INNER, INX, H_BW, energy_only ? 1 : H_BW);
 	std::vector<real> data;
-	integer size = 0;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
-	}
-	data.resize(size);
-	integer iter = 0;
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+	data.reserve(cells * (end_field - first_field));
+	for (integer field = first_field; field != end_field; ++field) {
+		const auto &Ufield = U[field];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					data[iter] = Ufield[hindex(i, j, k)];
-					++iter;
-				}
+				const auto row = Ufield.begin() + hindex(i, j, lb[ZDIM]);
+				data.insert(data.end(), row, row + (ub[ZDIM] - lb[ZDIM]));
 			}
 		}
 	}
@@ -1169,54 +1155,6 @@ void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflo
 			}
 		}
 	}
-	for (int i = H_BW; i < H_NX - H_BW; i += 2) {
-		for (int j = H_BW; j < H_NX - H_BW; j += 2) {
-			for (int k = H_BW; k < H_NX - H_BW; k += 2) {
-				double zx = 0.0, zy = 0.0, zz = 0.0;
-				for (int i1 = 0; i1 < 2; i1++) {
-					for (int j1 = 0; j1 < 2; j1++) {
-						for (int k1 = 0; k1 < 2; k1++) {
-							const int iii = hindex(i + i1, j + j1, k + k1);
-							U[lx_i][iii] -= X[YDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sy_i][iii];
-							U[ly_i][iii] += X[XDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sx_i][iii];
-							U[lz_i][iii] -= X[XDIM][iii] * U[sy_i][iii] - X[YDIM][iii] * U[sx_i][iii];
-						}
-					}
-				}
-				for (int i1 = 0; i1 < 2; i1++) {
-					for (int j1 = 0; j1 < 2; j1++) {
-						for (int k1 = 0; k1 < 2; k1++) {
-							const int iii = hindex(i + i1, j + j1, k + k1);
-							zx += U[lx_i][iii] / 8.0;
-							zy += U[ly_i][iii] / 8.0;
-							zz += U[lz_i][iii] / 8.0;
-						}
-					}
-				}
-				for (int i1 = 0; i1 < 2; i1++) {
-					for (int j1 = 0; j1 < 2; j1++) {
-						for (int k1 = 0; k1 < 2; k1++) {
-							const int iii = hindex(i + i1, j + j1, k + k1);
-							U[lx_i][iii] = zx;
-							U[ly_i][iii] = zy;
-							U[lz_i][iii] = zz;
-						}
-					}
-				}
-
-				for (int i1 = 0; i1 < 2; i1++) {
-					for (int j1 = 0; j1 < 2; j1++) {
-						for (int k1 = 0; k1 < 2; k1++) {
-							const int iii = hindex(i + i1, j + j1, k + k1);
-							U[lx_i][iii] += X[YDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sy_i][iii];
-							U[ly_i][iii] -= X[XDIM][iii] * U[sz_i][iii] - X[ZDIM][iii] * U[sx_i][iii];
-							U[lz_i][iii] += X[XDIM][iii] * U[sy_i][iii] - X[YDIM][iii] * U[sx_i][iii];
-						}
-					}
-				}
-			}
-		}
-	}
 
 }
 
@@ -1269,9 +1207,6 @@ void grid::change_units(real m, real l, real t, real k) {
 		U[sx_i][i] *= (m * l * tinv) * l3inv;
 		U[sy_i][i] *= (m * l * tinv) * l3inv;
 		U[sz_i][i] *= (m * l * tinv) * l3inv;
-		U[lx_i][i] *= (m * l2 * tinv) * l3inv;
-		U[ly_i][i] *= (m * l2 * tinv) * l3inv;
-		U[lz_i][i] *= (m * l2 * tinv) * l3inv;
 		X[XDIM][i] *= l;
 		X[YDIM][i] *= l;
 		X[ZDIM][i] *= l;
@@ -1281,9 +1216,9 @@ void grid::change_units(real m, real l, real t, real k) {
 	}
 	for (integer i = 0; i != INX * INX * INX; ++i) {
 		G[i][phi_i] *= l2 * t2inv;
-		G[i][gx_i] *= l2 * tinv;
-		G[i][gy_i] *= l2 * tinv;
-		G[i][gz_i] *= l2 * tinv;
+		G[i][gx_i] *= l * t2inv;
+		G[i][gy_i] *= l * t2inv;
+		G[i][gz_i] *= l * t2inv;
 	}
 	if (opts().radiation) {
 		rad_grid_ptr->change_units(m, l, t, k);
@@ -1693,9 +1628,6 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 	rc.push_back(std::make_pair(std::string("vx"), hpx::util::format("sx / rho + {:e} * coord(quadmesh)[1]", omega)));
 	rc.push_back(std::make_pair(std::string("vy"), hpx::util::format("sy / rho - {:e} * coord(quadmesh)[0]", omega)));
 	rc.push_back(std::make_pair(std::string("vz"), std::string("sz / rho")));
-	rc.push_back(std::make_pair(std::string("zx"), "lx - coord(quadmesh)[1]*sz + coord(quadmesh)[2]*sy"));
-	rc.push_back(std::make_pair(std::string("zy"), "ly + coord(quadmesh)[0]*sz - coord(quadmesh)[2]*sx"));
-	rc.push_back(std::make_pair(std::string("zz"), "lz - coord(quadmesh)[0]*sy + coord(quadmesh)[1]*sx"));
 
 	std::string n;
 	std::string X = "(";
@@ -1729,7 +1661,9 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 	rc.push_back(std::make_pair(std::string("etot_dual"), std::string("ei + ek")));
 	rc.push_back(std::make_pair(std::string("ek"), std::string("(sx*sx+sy*sy+sz*sz)/2.0/rho")));
 	const auto kb = physcon().kb * std::pow(opts().code_to_cm / opts().code_to_s, 2) * opts().code_to_g;
-	rc.push_back(std::make_pair(std::string("phi"), std::string("pot/rho")));
+	if (!opts().multigrid_gravity_only && !opts().use_multigrid_gravity()) {
+		rc.push_back(std::make_pair(std::string("phi"), std::string("pot/rho")));
+	}
 	rc.push_back(
 			std::make_pair(std::string("B_p"),
 					hpx::util::format("{:e} * T^4",
@@ -1776,13 +1710,15 @@ analytic_t grid::compute_analytic(real t) {
 	analytic_t a(opts().n_fields);
 	const auto func = get_analytic();
 	const real dv = dx * dx * dx;
+	const bool exact_average = opts().problem == HYDRO_MMS;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i)
 		for (integer j = H_BW; j != H_NX - H_BW; ++j)
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
-				auto A = func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t);
+				auto A = exact_average ? hydro_mms_average(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t, dx) :
+					func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], t);
 				const auto nrho = U[rho_i][iii];
-				for (int M = 2; M <= INX; M *= 2) {
+				for (int M = 2; !exact_average && M <= INX; M *= 2) {
 					auto last_rho = A[rho_i];
 					if (last_rho == nrho) {
 						break;
@@ -1819,7 +1755,7 @@ analytic_t grid::compute_analytic(real t) {
 					a.linf[field] = std::max(dif, a.linf[field]);
 					U[field][iii] = A[field];
 				}
-				if (opts().radiation) {
+				if (opts().radiation && A.size() >= std::size_t(opts().n_fields + NRF)) {
 					for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
 						auto tmp = rad_grid_ptr->get_field(field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
 								k - H_BW + R_BW);
@@ -1850,7 +1786,6 @@ void grid::allocate() {
 	}
 	U_out0 = std::vector<real>(opts().n_fields, ZERO);
 	U_out = std::vector<real>(opts().n_fields, ZERO);
-	dphi_dt = std::vector<real>(INX * INX * INX);
 	G.resize(G_N3);
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		X[dim].resize(H_N3);
@@ -1866,22 +1801,26 @@ void grid::allocate() {
 			F[dim][field].resize(F_N3);
 		}
 	}
-	L.resize(G_N3);
-	L_c.resize(G_N3);
-	integer nlevel = 0;
-	com_ptr.resize(2);
+	if (opts().use_fmm_gravity()) {
+		dphi_dt.resize(G_N3, boost::container::default_init);
+#ifndef NDEBUG
+		std::fill(dphi_dt.begin(), dphi_dt.end(), std::numeric_limits<real>::signaling_NaN());
+#endif
+		L.resize(G_N3);
+		L_c.resize(G_N3);
+		com_ptr.resize(2);
+#ifdef OCTOTIGER_HAVE_GRAV_PAR
+		L_mtx.reset(new hpx::spinlock);
+#endif
+	}
 
 	set_coordinates();
-
-#ifdef OCTOTIGER_HAVE_GRAV_PAR
-	L_mtx.reset(new hpx::spinlock);
-#endif
 
 }
 
 grid::grid() :
 		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
-				opts().n_fields), F(NDIM), X(NDIM), G(NGF), dphi_dt(H_N3), is_root(false), is_leaf(true), U_out(
+				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(
 				opts().n_fields, ZERO), U_out0(opts().n_fields, ZERO) {
 //	allocate();
 }
@@ -1889,7 +1828,7 @@ grid::grid() :
 grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xmin) :
 		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(opts().n_fields, ZERO), U_out0(
-				opts().n_fields, ZERO), dphi_dt(H_N3) {
+				opts().n_fields, ZERO) {
 
 	dx = _dx;
 	xmin = _xmin;
@@ -1910,7 +1849,6 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 			}
 		}
 	}
-	init_z_field();
 	if (opts().radiation) {
 		if (init_func != nullptr) {
 			rad_init();
@@ -1925,30 +1863,6 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 	}
 }
 
-void grid::init_z_field() {
-	for (int j = H_BW; j < H_NX - H_BW; j++) {
-		for (int k = H_BW; k < H_NX - H_BW; k++) {
-			for (int l = H_BW; l < H_NX - H_BW; l++) {
-				const int i = hindex(j, k, l);
-				auto dsx_dy = U[sx_i][i + H_DNY] - U[sx_i][i - H_DNY];
-				auto dsx_dz = U[sx_i][i + H_DNZ] - U[sx_i][i - H_DNZ];
-
-				auto dsy_dx = U[sy_i][i + H_DNX] - U[sy_i][i - H_DNX];
-				auto dsy_dz = U[sy_i][i + H_DNZ] - U[sy_i][i - H_DNZ];
-
-				auto dsz_dy = U[sz_i][i + H_DNY] - U[sz_i][i - H_DNY];
-				auto dsz_dx = U[sz_i][i + H_DNX] - U[sz_i][i - H_DNX];
-
-				U[lx_i][i] = 0.5 * (dx / 12.0) * (dsz_dy - dsy_dz);
-				U[ly_i][i] = 0.5 * (dx / 12.0) * (dsx_dz - dsz_dx);
-				U[lz_i][i] = 0.5 * (dx / 12.0) * (dsy_dx - dsx_dy);
-				U[lx_i][i] += X[YDIM][i] * U[sz_i][i] - X[ZDIM][i] * U[sy_i][i];
-				U[ly_i][i] -= X[XDIM][i] * U[sz_i][i] - X[ZDIM][i] * U[sx_i][i];
-				U[lz_i][i] += X[XDIM][i] * U[sy_i][i] - X[YDIM][i] * U[sx_i][i];
-			}
-		}
-	}
-}
 void grid::rad_init() {
 	rad_grid_ptr->set_dx(dx);
 	rad_grid_ptr->compute_mmw(U);
@@ -1969,17 +1883,14 @@ timestep_t grid::compute_fluxes() {
 		physics<NDIM>::set_dual_energy_switches(opts().dual_energy_sw1, opts().dual_energy_sw2);
 	});
 
-	/******************************/
-//	hydro.set_low_order();
-	/******************************/
-	hydro.use_experiment(opts().experiment);
-	if (opts().cdisc_detect) {
-		hydro.use_disc_detect(rho_i);
-		for (int i = spc_i; i < spc_i + opts().n_species; i++) {
-			hydro.use_disc_detect(i);
+	if (opts().hydro_reconstruction == hydro_scheme::legacy) {
+		hydro.use_experiment(opts().experiment);
+		if (opts().cdisc_detect) {
+			hydro.use_disc_detect(rho_i);
+			for (int i = spc_i; i < spc_i + opts().n_species; i++) hydro.use_disc_detect(i);
 		}
+		hydro.use_smooth_recon(pot_i);
 	}
-	hydro.use_smooth_recon(pot_i);
     
   const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
   const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
@@ -2062,7 +1973,17 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 	const integer jlb = 0;
 	const integer jub = H_NX;
 
-	if (opts().problem == AMR_TEST) {
+	if (opts().problem == HYDRO_MMS) {
+		for (integer k = klb; k < kub; ++k) {
+			for (integer j = jlb; j < jub; ++j) {
+				for (integer i = ilb; i < iub; ++i) {
+					const auto cell = i * dni + j * dnj + k * dnk;
+					const auto state = hydro_mms_average(X[XDIM][cell], X[YDIM][cell], X[ZDIM][cell], t, dx);
+					for (integer f = 0; f < opts().n_fields; ++f) U[f][cell] = state[f];
+				}
+			}
+		}
+	} else if (opts().problem == AMR_TEST) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
@@ -2096,9 +2017,6 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 //					U[sx_i][iii] = s.rho * s.v;
 //					U[sy_i][iii] = 0.0;
 //					U[sz_i][iii] = 0.0;
-//					U[lx_i][iii] = +y * U[sz_i][iii] - z * U[sy_i][iii];
-//					U[ly_i][iii] = -x * U[sz_i][iii] + z * U[sx_i][iii];
-//					U[lz_i][iii] = +x * U[sy_i][iii] - y * U[sx_i][iii];
 //					U[tau_i][iii] = std::pow(U[egas_i][iii], 1.0 / fgamma);
 //					U[egas_i][iii] += s.rho * s.v * s.v / 2.0;
 //					U[spc_i][iii] = s.rho;
@@ -2121,12 +2039,6 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 						const real value = U[field][iii0];
 						const integer iii = i * dni + j * dnj + k * dnk;
 						safe_real &ref = U[field][iii];
-						real x = X[XDIM][iii];
-						real y = X[YDIM][iii];
-						real z = X[ZDIM][iii];
-						real x0 = X[XDIM][iii0];
-						real y0 = X[YDIM][iii0];
-						real z0 = X[ZDIM][iii0];
 						if (field == sx_i + dim) {
 							real s0;
 							if (field == sx_i) {
@@ -2157,20 +2069,6 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 									}
 								}
 							}
-//						} else if (field == rho_i) {
-//							ref = std::max(rho_floor,value);
-						} else if (field == lx_i) {
-							ref = +value;
-							U[lx_i][iii] += +y * U[sz_i][iii] - z * U[sy_i][iii];
-							U[lx_i][iii] -= +y0 * U[sz_i][iii0] - z0 * U[sy_i][iii0];
-						} else if (field == ly_i) {
-							ref = +value;
-							U[ly_i][iii] += -x * U[sz_i][iii] + z * U[sx_i][iii];
-							U[ly_i][iii] -= -x0 * U[sz_i][iii0] + z0 * U[sx_i][iii0];
-						} else if (field == lz_i) {
-							ref = +value;
-							U[lz_i][iii] += +x * U[sy_i][iii] - y * U[sx_i][iii];
-							U[lz_i][iii] -= +x0 * U[sy_i][iii0] - y0 * U[sx_i][iii0];
 						} else {
 							ref = +value;
 						}
@@ -2185,6 +2083,8 @@ void grid::compute_sources(real t, real rotational_time) {
 	PROFILE();
   hpx::annotated_function([&]() {
 	auto &src = dUdt;
+	const bool direct_gravity = opts().use_multigrid_gravity();
+	const bool point_gravity = opts().gravity && !opts().use_hanawa_mullen_gravity();
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
@@ -2197,14 +2097,18 @@ void grid::compute_sources(real t, real rotational_time) {
 					src[field][iii0] = ZERO;
 				}
 				const real rho = U[rho_i][iii];
-				if (opts().gravity) {
+				if (point_gravity) {
 					src[sx_i][iii0] += rho * G[iiig][gx_i];
 					src[sy_i][iii0] += rho * G[iiig][gy_i];
 					src[sz_i][iii0] += rho * G[iiig][gz_i];
-				}
-				if (opts().gravity) {
-					src[egas_i][iii0] -= omega * X[YDIM][iii] * rho * G[iiig][gx_i];
-					src[egas_i][iii0] += omega * X[XDIM][iii] * rho * G[iiig][gy_i];
+					if (direct_gravity) {
+						// U stores inertial momentum in the rotating coordinate axes.
+						src[egas_i][iii0] += U[sx_i][iii] * G[iiig][gx_i]
+							+ U[sy_i][iii] * G[iiig][gy_i] + U[sz_i][iii] * G[iiig][gz_i];
+					} else {
+						src[egas_i][iii0] -= omega * X[YDIM][iii] * rho * G[iiig][gx_i];
+						src[egas_i][iii0] += omega * X[XDIM][iii] * rho * G[iiig][gy_i];
+					}
 				}
 				if (opts().driving_rate != 0.0) {
 					const real period_len = 2.0 * M_PI / grid::omega;
@@ -2267,13 +2171,8 @@ void grid::compute_sources(real t, real rotational_time) {
 						src[egas_i][iii0] += dei;
 					}
 				}
-				src[lx_i][iii0] += X[YDIM][iii] * src[sz_i][iii0] - X[ZDIM][iii] * src[sy_i][iii0];
-				src[ly_i][iii0] -= X[XDIM][iii] * src[sz_i][iii0] - X[ZDIM][iii] * src[sx_i][iii0];
-				src[lz_i][iii0] += X[XDIM][iii] * src[sy_i][iii0] - X[YDIM][iii] * src[sx_i][iii0];
 				src[sx_i][iii0] += omega * U[sy_i][iii];
 				src[sy_i][iii0] -= omega * U[sx_i][iii];
-				src[lx_i][iii0] += omega * U[ly_i][iii];
-				src[ly_i][iii0] -= omega * U[lx_i][iii];
 			}
 		}
 	}
@@ -2283,9 +2182,12 @@ void grid::compute_sources(real t, real rotational_time) {
 void grid::compute_dudt() {
 	PROFILE();
   hpx::annotated_function([&]() {
+	const bool direct_gravity = opts().use_multigrid_gravity();
+	const bool conservative_gravity = opts().use_fmm_gravity();
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 			for (integer field = 0; field != opts().n_fields; ++field) {
+				if (direct_gravity && field == pot_i) continue;
 #pragma GCC ivdep
 				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
@@ -2295,20 +2197,13 @@ void grid::compute_dudt() {
 					dUdt[field][iii0] -= (F[ZDIM][field][iiif + F_DNZ] - F[ZDIM][field][iiif]) / dx;
 				}
 			}
-			if (opts().gravity) {
-
+			if (conservative_gravity) {
 #pragma GCC ivdep
 				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
+					const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
 					dUdt[egas_i][iii0] += dUdt[pot_i][iii0];
 					dUdt[pot_i][iii0] = ZERO;
-				}
-			}
-#pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				const integer iiig = gindex(i - H_BW, j - H_BW, k - H_BW);
-				if (opts().gravity) {
 					dUdt[egas_i][iii0] -= (dUdt[rho_i][iii0] * G[iiig][phi_i]) * HALF;
 				}
 			}
@@ -2320,7 +2215,7 @@ void grid::compute_dudt() {
 
 void grid::egas_to_etot() {
 	PROFILE();
-	if (opts().gravity) {
+	if (opts().use_fmm_gravity()) {
 
 		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2336,7 +2231,7 @@ void grid::egas_to_etot() {
 
 void grid::etot_to_egas() {
 	PROFILE();
-	if (opts().gravity) {
+	if (opts().use_fmm_gravity()) {
 
 		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
@@ -2356,36 +2251,20 @@ void grid::next_u(integer rk, real t, real dt) {
 	if (!opts().hydro) {
 		return;
 	}
-//	return;
-
-	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
+	if (opts().use_fmm_gravity()) {
+		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
+			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				const integer iii = hindex(i, j, k);
-				dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
+					const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
+					const integer iii = hindex(i, j, k);
+					dUdt[egas_i][iii0] += (dphi_dt[iii0] * U[rho_i][iii]) * HALF;
+				}
 			}
 		}
 	}
 
 	std::vector<real> du_out(opts().n_fields, ZERO);
-
-	std::vector<real> ds(NDIM, ZERO);
-	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
-#pragma GCC ivdep
-			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-				const integer iii = hindex(i, j, k);
-				const integer iii0 = h0index(i - H_BW, j - H_BW, k - H_BW);
-				for (integer field = 0; field != opts().n_fields; ++field) {
-					const real u1 = U[field][iii] + dUdt[field][iii0] * dt;
-					const real u0 = U0[field][h0index(i - H_BW, j - H_BW, k - H_BW)];
-					U[field][iii] = (ONE - rk_beta[rk]) * u0 + rk_beta[rk] * u1;
-				}
-			}
-		}
-	}
 
 	du_out[sx_i] += omega * U_out[sy_i] * dt;
 	du_out[sy_i] -= omega * U_out[sx_i] * dt;
@@ -2433,11 +2312,58 @@ void grid::next_u(integer rk, real t, real dt) {
 			}
 		}
 	}
-//#pragma GCC ivdep
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		const real out1 = U_out[field] + du_out[field];
-		const real out0 = U_out0[field];
-		U_out[field] = (ONE - rk_beta[rk]) * out0 + rk_beta[rk] * out1;
+	constexpr integer cells = INX * INX * INX;
+	const auto advance = [&](auto stage) {
+		for (integer field = 0; field < opts().n_fields; ++field) {
+			const auto start = field * (cells + 1);
+			for (int i = 0; i < INX; ++i) {
+				for (int j = 0; j < INX; ++j) {
+#pragma GCC ivdep
+					for (int k = 0; k < INX; ++k) {
+						const auto cell = h0index(i, j, k);
+						auto& u = U[field][hindex(i + H_BW, j + H_BW, k + H_BW)];
+						u = stage(U0[field][cell], u, dt * dUdt[field][cell], start + cell);
+					}
+				}
+			}
+			U_out[field] = stage(U_out0[field], U_out[field], du_out[field], start + cells);
+		}
+	};
+	if (opts().hydro_reconstruction == hydro_scheme::ppm4_ssprk104) {
+		hydro_scheme::ssprk104::with_stage(rk, [&](auto combine) {
+			advance([&](auto& saved, real current, real delta, integer) {
+				return combine(saved, current, delta);
+			});
+		});
+	} else if (opts().hydro_reconstruction == hydro_scheme::ppm4) {
+		if (rk == 0) {
+			if (!rk4_sum) {
+				const auto n = opts().n_fields * (cells + 1);
+				rk4_sum.reset(new real[n]);
+#ifndef NDEBUG
+				std::fill_n(rk4_sum.get(), n, std::numeric_limits<real>::signaling_NaN());
+#endif
+			}
+			advance([&](real initial, real, real delta, integer index) {
+				rk4_sum[index] = delta;
+				return initial + 0.5 * delta;
+			});
+		} else if (rk < 3) {
+			const real a = rk == 1 ? 0.5 : 1.0;
+			advance([&](real initial, real, real delta, integer index) {
+				rk4_sum[index] += 2.0 * delta;
+				return initial + a * delta;
+			});
+		} else {
+			advance([&](real initial, real, real delta, integer index) {
+				return initial + (rk4_sum[index] + delta) * (1.0 / 6.0);
+			});
+		}
+	} else {
+		const real beta = rk_beta[rk];
+		advance([beta](real initial, real current, real delta, integer) {
+			return (1.0 - beta) * initial + beta * (current + delta);
+		});
 	}
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {

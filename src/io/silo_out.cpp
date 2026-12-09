@@ -215,8 +215,8 @@ void output_stage1(std::string fname, int cycle) {
   if (opts().idle_rates == 1) {
     grid::set_idle_rate();
   }
-	std::vector<node_location::node_id> ids;
 	futs_.clear();
+	if (node_registry::begin() == node_registry::end()) return;
 	const auto node_ptr_ = node_registry::begin()->second.get_ptr().get();
 	silo_output_time() = node_ptr_->get_time() * opts().code_to_s;
 	silo_output_rotation_time() = node_ptr_->get_rotation_count();
@@ -289,7 +289,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 	const int this_id = hpx::get_locality_id();
 	const int nfields = grid::get_field_names().size();
 	const auto dir = opts().data_dir;
-	std::string this_fname = dir  + fname + ".silo.data/" + std::to_string(gn) + std::string(".silo");
+	std::string this_fname = dir + "/" + fname + ".silo.data/" + std::to_string(gn) + std::string(".silo");
 	double dtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
 	hpx::threads::run_as_os_thread([&this_fname, this_id, &dtime, gb, gn, ge](integer cycle) {
 		DBfile *db;
@@ -490,7 +490,11 @@ void output_stage4(std::string fname, int cycle) {
 		fi(db, "n_species", integer(opts().n_species));
 		fi(db, "eos", integer(opts().eos));
 		fi(db, "gravity", integer(opts().gravity));
+		fi(db, "gravity_backend", integer(opts().gravity_backend));
+		DBWrite(db, "boundary_multipole_degree", &opts().boundary_multipole_degree, &one, 1, DB_INT);
+		DBWrite(db, "multigrid_order", &opts().multigrid_order, &one, 1, DB_INT);
 		fi(db, "hydro", integer(opts().hydro));
+		fi(db, "hydro_reconstruction", integer(opts().hydro_reconstruction));
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));
@@ -657,7 +661,7 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 
 	static hpx::future<void> barrier(hpx::make_ready_future<void>());
 	GET(barrier);
-	nsteps = GET(node_registry::begin()->second.get_ptr())->get_step_num();
+	nsteps = root_ptr->get_step_num();
 	timestamp = time(nullptr);
 	steps_elapsed = nsteps - start_step;
 	time_elapsed = time(nullptr) - start_time;

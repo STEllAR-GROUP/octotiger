@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 
 #include <hpx/include/lcos.hpp>
@@ -288,7 +289,8 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
           solve_gravity(true, false);
           auto stop = std::chrono::high_resolution_clock::now(); 
           auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(stop - start); 
-          std::cout << "--> " << iteration + 1 << ". FMM iteration took: " << duration.count() << " ms" << std::endl; 
+          std::cout << "--> " << iteration + 1 << ". " << (opts().use_multigrid_gravity() ? "Multigrid" : "FMM")
+                    << " iteration took: " << duration.count() << " ms" << std::endl;
           if (duration.count() < min_duration.count())
             min_duration = duration;
           if (duration.count() > max_duration.count())
@@ -325,7 +327,8 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 	if (opts().radiation) {
 		if (opts().eos == WD && opts().problem == STAR) {
 			printf("Initialized radiation and cgs\n");
-			set_cgs();
+			// Restart fields are already expressed in the saved unit system.
+			if (opts().restart_filename.empty()) set_cgs();
 			erad_init();
 		}
 	}
@@ -433,7 +436,15 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 			printf("New Omega = %e\n", omega);
 		} else {
 			printf("normal step...\n");
+			using clock = std::chrono::steady_clock;
+			const bool report_advance = opts().print_times_per_timestep;
+			const auto advance_start = report_advance ? clock::now() : clock::time_point{};
 			dt = GET(step(next_step - step_num));
+			if (report_advance) {
+				const double seconds = std::chrono::duration<double>(clock::now() - advance_start).count();
+				printf("advance_batch first=%lld last=%lld seconds=%.9e\n",
+					static_cast<long long>(step_num + 1), static_cast<long long>(next_step), seconds);
+			}
 			omega = grid::get_omega();
 		}
 
@@ -563,13 +574,10 @@ future<real> node_client::step(integer steps) const {
 	return hpx::async<typename node_server::step_action>(get_unmanaged_gid(), steps);
 }
 
-real node_server::step_time_limit() const {
-	real limit = std::numeric_limits<real>::max();
+real node_server::step_time_limit(integer steps_remaining) const {
+	real limit = opts().hard_dt > 0.0 ? opts().hard_dt : std::numeric_limits<real>::max();
 	if (opts().stop_time > 0.0) {
-		limit = (opts().stop_time - current_time) / (refinement_freq() - step_num % refinement_freq());
-		if (opts().hard_dt > 0.0) {
-			limit = std::min(limit, opts().hard_dt);
-		}
+		limit = std::min(limit, (opts().stop_time - current_time) / steps_remaining);
 	}
 	return limit;
 }
@@ -577,28 +585,28 @@ real node_server::step_time_limit() const {
 timestep_t node_server::hydro_timestep(real limit) {
 	auto step = grid_ptr->compute_fluxes();
 	real const cell_width = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
-	step.dt = std::min(opts().cfl * cell_width / step.a, limit);
+	step.dt = std::min(opts().hydro_cfl() * cell_width / step.a, limit);
 	return step;
 }
 
-void node_server::hydro_step(real limit) {
+void node_server::hydro_step(real limit, const gravity_stage* multigrid) {
 	auto reduction = timestep_driver_descend();
 	if (is_refined) {
-		refined_step();
+		refined_step(limit, multigrid);
 	} else {
-		GET(nonrefined_step(limit));
+		GET(nonrefined_step(limit, multigrid));
 	}
 	GET(reduction);
 }
 
-void node_server::radiation_hydro_step() {
+void node_server::radiation_hydro_step(real limit, const gravity_stage* multigrid) {
 	// Choose the common interval before taking either radiation half-step.
 	all_hydro_bounds();
 	auto reduction = timestep_driver_descend();
 	timestep_t local{};
 	local.dt = std::numeric_limits<real>::max();
 	if (!is_refined) {
-		local = hydro_timestep(step_time_limit());
+		local = hydro_timestep(limit);
 	}
 	local_timestep_channels[NCHILD].set_value(local);
 	auto interval_future = global_timestep_channel.get_future();
@@ -612,7 +620,7 @@ void node_server::radiation_hydro_step() {
 	// Heating or momentum exchange can tighten the hydro CFL after the split.
 	real remaining = interval.dt;
 	do {
-		hydro_step(remaining);
+		hydro_step(remaining, multigrid);
 		remaining -= dt_.dt;
 	} while (remaining > 0.0);
 	compute_radiation(start + half, half, omega);
@@ -621,7 +629,16 @@ void node_server::radiation_hydro_step() {
 	dt_ = interval;
 }
 
-void node_server::refined_step() {
+namespace {
+// Fractions for both the RHS evaluation and the boundaries of the resulting stage.
+real ppm4_stage_time(int stage) {
+	constexpr real classical[] = {0.0, 0.5, 0.5, 1.0, 1.0};
+	return opts().hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ?
+		hydro_scheme::ssprk104::time_fraction(stage) : classical[stage];
+}
+}
+
+void node_server::refined_step(real limit, const gravity_stage* multigrid) {
 
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::refined_step");
@@ -635,23 +652,32 @@ void node_server::refined_step() {
 	local_timestep_channels[NCHILD].set_value(tstep);
 	auto dt_fut = global_timestep_channel.get_future();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	const bool ppm4 = opts().use_ppm4();
+	const int stages = opts().hydro_rk_stages();
+	for (integer rk = 0; rk < stages; ++rk) {
 
 		{
 			timings::scope ts(timings_, timings::time_fmm);
-			compute_fmm(DRHODT, false);
-			compute_fmm(RHO, true);
+			if (multigrid) {
+				if (multigrid->wait_for_readers) multigrid->wait_for_readers();
+				if (rk + 1 < stages) multigrid->solve(this, false);
+			} else {
+				compute_fmm(DRHODT, false);
+				compute_fmm(RHO, true);
+			}
 		}
-		rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+		if (ppm4 && rk == 0) dt_ = GET(dt_fut);
+		const real time_offset = ppm4 ? ppm4_stage_time(rk + 1) * dt_.dt : 0.0;
+		rk + 1 == stages ? energy_hydro_bounds(time_offset) : all_hydro_bounds(time_offset);
 
 	}
 
-	dt_ = GET(dt_fut);
+	if (!ppm4) dt_ = GET(dt_fut);
 	update();
-
+	if (multigrid) multigrid->solve(this, !opts().radiation || dt_.dt == limit);
 }
 
-future<void> node_server::nonrefined_step(real limit) {
+future<void> node_server::nonrefined_step(real limit, const gravity_stage* multigrid) {
 //#if HPX_HAVE_ITTNOTIFY != 0 && !defined(HPX_HAVE_APEX)
 //	static hpx::util::itt::string_handle sh("node_server::nonrefined_step");
 //	hpx::util::itt::task t(hpx::get_thread_itt_domain(), sh);
@@ -669,11 +695,13 @@ future<void> node_server::nonrefined_step(real limit) {
 
 	hpx::shared_future<timestep_t> dt_fut = global_timestep_channel.get_future();
 
-	for (integer rk = 0; rk < NRK; ++rk) {
+	const bool ppm4 = opts().use_ppm4();
+	const int stages = opts().hydro_rk_stages();
+	for (integer rk = 0; rk < stages; ++rk) {
 
 		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost),
 		hpx::annotated_function(
-				[rk, limit, this, dt_fut](future<void> f) {
+				[rk, ppm4, stages, limit, this, dt_fut, multigrid](future<void> f) {
 					GET(f);
 					if (rk == 0) {
 						local_timestep_channels[NCHILD].set_value(hydro_timestep(limit));
@@ -682,29 +710,43 @@ future<void> node_server::nonrefined_step(real limit) {
 					}
 					auto flux_corrections = exchange_flux_corrections();
 					GET(flux_corrections);
+					grid::hanawa_mass_halo mass_halo;
+					if (opts().use_hanawa_mullen_gravity()) mass_halo = exchange_hanawa_mass_flux();
 					hpx::annotated_function([&]() {
-					grid_ptr->compute_sources(current_time, rotational_time);
+					const real offset = ppm4 && rk != 0 ? ppm4_stage_time(rk) * dt_.dt : 0.0;
+					const real omega = grid::get_omega();
+					grid_ptr->compute_sources(current_time + offset, rotational_time + (omega == 0.0 ? offset : omega * offset));
+					if (opts().use_hanawa_mullen_gravity()) grid_ptr->add_hanawa_sources(mass_halo);
 					grid_ptr->compute_dudt();
-					compute_fmm(DRHODT, false);
+					if (!multigrid) compute_fmm(DRHODT, false);
 					if (rk == 0) {
 						dt_ = GET(dt_fut);
 
 					}
-          if (!opts().gravity && use_local_hydro_exchange(hcycle - 1)) {
-            all_neighbors_got_hydro[(hcycle-1)%number_hydro_exchange_promises].get();
-          }
+					if (multigrid && multigrid->wait_for_readers) {
+						multigrid->wait_for_readers();
+					} else if (!opts().gravity && use_local_hydro_exchange(hcycle - 1)) {
+						all_neighbors_got_hydro[(hcycle - 1) % number_hydro_exchange_promises].get();
+					}
 					grid_ptr->next_u(rk, current_time, dt_.dt);
-					compute_fmm(RHO, true);
-					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+					if (multigrid) {
+						if (rk + 1 < stages) multigrid->solve(this, false);
+					} else {
+						compute_fmm(RHO, true);
+					}
+					const real next_offset = ppm4 ? ppm4_stage_time(rk + 1) * dt_.dt : 0.0;
+					rk + 1 == stages ? energy_hydro_bounds(next_offset) : all_hydro_bounds(next_offset);
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
 
-	return fut.then(hpx::launch::sync, hpx::annotated_function( [this](future<void> &&f) {
+	return fut.then(hpx::launch::sync, hpx::annotated_function( [this, limit, multigrid](future<void> &&f) {
 
 		GET(f);
 
 		update();
+		// The final density includes post-processing and the sum of all species.
+		if (multigrid) multigrid->solve(this, !opts().radiation || dt_.dt == limit);
 
 	}, "node_server::nonrefined_step::update" )
 	);
@@ -720,7 +762,7 @@ void node_server::update() {
 	}
 }
 
-future<real> node_server::local_step(integer steps) {
+future<real> node_server::local_step(integer steps, const gravity_stage* multigrid) {
 	future<real> fut = hpx::make_ready_future(0.0);
 	for (integer i = 0; i != steps; ++i) {
 
@@ -745,14 +787,15 @@ future<real> node_server::local_step(integer steps) {
 			}
 		}
 
-		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, i, steps](future<void> fut) -> real {
+		fut = fut.then(hpx::launch::async_policy(hpx::threads::thread_priority::boost), hpx::annotated_function([this, multigrid, steps_remaining = steps - i](future<void> fut) -> real {
       try {
         GET(fut);
         auto time_start = std::chrono::high_resolution_clock::now();
+        const real limit = step_time_limit(steps_remaining);
         if (opts().radiation) {
-          radiation_hydro_step();
+          radiation_hydro_step(limit, multigrid);
         } else {
-          hydro_step(step_time_limit());
+          hydro_step(limit, multigrid);
         }
 
         if (my_location.level() == 0) {
@@ -767,6 +810,9 @@ future<real> node_server::local_step(integer steps) {
         }
         ++step_num;
         return dt_.dt;
+      } catch (const gravity_stage::cancelled&) {
+          // All nodes were released by the driver, which owns the solver error.
+          throw;
       } catch (hpx::exception const& e) {
           std::cerr << "ERROR: Caught HPX exception during local_step!\n";
           std::cerr << "{what}: " << hpx::get_error_what(e) << "\n";
@@ -796,6 +842,15 @@ future<real> node_server::local_step(integer steps) {
 }
 
 future<real> node_server::step(integer steps) {
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (opts().use_multigrid_gravity()) {
+		return hpx::async(hpx::launch::async, [this, steps] {
+			if (steps <= 0) return real(0);
+			run_multigrid(steps);
+			return dt_.dt;
+		});
+	}
+#endif
 	grid_ptr->set_coordinates();
 
 	std::array<future<void>, NCHILD> child_futs;

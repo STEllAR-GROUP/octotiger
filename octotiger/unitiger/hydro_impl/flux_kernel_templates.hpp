@@ -56,13 +56,12 @@ CUDA_GLOBAL_METHOD inline int flip_dim(const int d, const int flip_dim) {
 }
 
 template <typename simd_t>
-CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const double omega, const size_t nf_,
+CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const size_t nf_,
     const double A_, const double B_, const std::array<simd_t, OCTOTIGER_MAX_NUMBER_FIELDS>& local_q,
     const std::array<simd_t, OCTOTIGER_MAX_NUMBER_FIELDS>& local_q_flipped,
-    std::array<simd_t, OCTOTIGER_MAX_NUMBER_FIELDS> &this_flux, const std::array<simd_t, NDIM>& x,
-    const std::array<simd_t, NDIM>& vg, simd_t& ap, simd_t& am, const size_t dim, const size_t d,
-    const double dx, const double fgamma, const double de_switch_1,
-    const size_t face_offset) {
+    std::array<simd_t, OCTOTIGER_MAX_NUMBER_FIELDS> &this_flux,
+    const std::array<simd_t, NDIM>& vg, simd_t& ap, simd_t& am, const size_t dim,
+    const double fgamma, const double de_switch_1) {
     simd_t amr, apr, aml, apl;
     simd_t this_ap, this_am;    // tmps
 
@@ -223,37 +222,6 @@ CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const double omega, c
         } else if (f == egas_i) {
             fr += v0 * p;
             fl += v02 * p2;
-        }
-        if (dim == 0) {
-            // levi_civita 1 2 0
-            if (f == lx_i + 1) {
-                fr += x[2] * p;
-                fl += x[2] * p2;
-            } else if (f == lx_i + 2) {
-                // levi_civita 2 1 0
-                fr -= x[1] * p;
-                fl -= x[1] * p2;
-            }
-        } else if (dim == 1) {
-            // levi_civita 0 2 1
-            if (f == lx_i + 0) {
-                fr -= x[2] * p;
-                fl -= x[2] * p2;
-                // 2 0 1
-            } else if (f == lx_i + 2) {
-                fr += x[0] * p;
-                fl += x[0] * p2;
-            }
-        } else if (dim == 2) {
-            if (f == lx_i) {
-                // levi_civita 0 1 2
-                fr += x[1] * p;
-                fl += x[1] * p2;
-                // 1 0 2
-            } else if (f == lx_i + 1) {
-                fr -= x[0] * p;
-                fl -= x[0] * p2;
-            }
         }
 
         if (SIMD_NAMESPACE::any_of(amp_mask)) {

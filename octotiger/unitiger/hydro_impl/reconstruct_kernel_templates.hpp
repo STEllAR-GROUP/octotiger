@@ -196,35 +196,6 @@ CUDA_GLOBAL_METHOD inline void cell_hydro_pre_recon(const_container_t& X, safe_r
     }
     u[pot_i * u_face_offset + i] *= rhoinv;
 
-    u[(lx_i + 0) * u_face_offset + i] *= rhoinv;
-    u[(lx_i + 1) * u_face_offset + i] *= rhoinv;
-    u[(lx_i + 2) * u_face_offset + i] *= rhoinv;
-
-    // Levi civita n m q -> lc
-    // Levi civita 0 1 2 -> 1
-    u[(lx_i + 0) * u_face_offset + i] -=
-        1.0 * X[1 * x_offset + i] * u[(sx_i + 2) * u_face_offset + i];
-    // Levi civita n m q -> lc
-    // Levi civita 0 2 1 -> -1
-    u[(lx_i + 0) * u_face_offset + i] -=
-        -1.0 * X[2 * x_offset + i] * u[(sx_i + 1) * u_face_offset + i];
-    // Levi civita n m q -> lc
-    // Levi civita 1 0 2 -> -1
-    u[(lx_i + 1) * u_face_offset + i] -=
-        -1.0 * X[i] * u[(sx_i + 2) * u_face_offset + i];
-    // Levi civita n m q -> lc
-    // Levi civita 1 2 0 -> 1
-    u[(lx_i + 1) * u_face_offset + i] -=
-        1.0 * X[2 * x_offset + i] * u[(sx_i + 0) * u_face_offset + i];
-    // Levi civita n m q -> lc
-    // Levi civita 2 0 1 -> 1
-    u[(lx_i + 2) * u_face_offset + i] -=
-        1.0 * X[i] * u[(sx_i + 1) * u_face_offset + i];
-    // Levi civita n m q -> lc
-    // Levi civita 2 1 0 -> -1
-    u[(lx_i + 2) * u_face_offset + i] -=
-        -1.0 * X[1 * x_offset + i] * u[(sx_i + 0) * u_face_offset + i];
-
     u[sx_i * u_face_offset + i] += omega * X[1 * x_offset + i];
     u[sy_i * u_face_offset + i] -= omega * X[0 * x_offset + i];
 }
@@ -261,73 +232,6 @@ template <typename simd_t>
 CUDA_GLOBAL_METHOD inline simd_t minmod_theta_simd(simd_t a, simd_t b, simd_t c) {
     return minmod_simd(c * minmod_simd(a, b), 0.5 * (a + b));
 }
-template <typename simd_t, typename simd_mask_t>
-CUDA_GLOBAL_METHOD inline void cell_reconstruct_minmod_simd(double* __restrict__ combined_q,
-    const double* __restrict__ combined_u_face, int d, int f, int i, int q_i) {
-    const auto di = dir[d];
-    const int start_index = f * q_face_offset + d * q_dir_offset;
-    simd_t result;
-
-    simd_t u_plus_di;
-    simd_t u_zero;
-    simd_t u_minus_di;
-    /* As combined_u and combined_q are differently indexed (i and q_i respectively),
-     * we need to take when loading an entire simd lane of u values as those might
-     * across 2 bars in the cube and are thus not necessarily consecutive in memory.
-     * Thus we first check if the values are consecutive in memory - if yes we load
-     * them immediately, if not we load the values manually from the first and
-     * second bar in the else branch (element-wise unfortunately) */
-    if (q_i%q_inx + simd_t::size() - 1 < q_inx) { 
-        // values are all in the first line/bar and can simply be loaded
-        u_plus_di.copy_from(combined_u_face + f * u_face_offset + i + di,
-            SIMD_NAMESPACE::element_aligned_tag{});
-        u_zero.copy_from(combined_u_face + f * u_face_offset + i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-        u_minus_di.copy_from(combined_u_face + f * u_face_offset + i - di,
-            SIMD_NAMESPACE::element_aligned_tag{});
-    } else {
-        // TODO std::simd should have a specialization for partial loads
-        // which would allow us to skip this inefficient implementation of element-wise copies
-        std::array<double, simd_t::size()> u_zero_helper;
-        std::array<double, simd_t::size()> u_minus_di_helper;
-        std::array<double, simd_t::size()> u_plus_di_helper;
-        size_t simd_i = 0;
-        // load from first bar
-        for(size_t i_line = q_i%q_inx; i_line < q_inx; i_line++, simd_i++) {
-          u_zero_helper[simd_i] = combined_u_face[f * u_face_offset + i + simd_i];
-          u_minus_di_helper[simd_i] = combined_u_face[f * u_face_offset + i - di + simd_i];
-          u_plus_di_helper[simd_i] = combined_u_face[f * u_face_offset + i + di + simd_i];
-        }
-        // calculate indexing offset to check where the second line/bar is starting
-        size_t offset = (inx_large - q_inx);
-        if constexpr (q_inx2 % simd_t::size() != 0) {
-          if ((q_i + simd_i)%q_inx2 == 0) {
-            offset += (inx_large - q_inx) * inx_large;
-          }
-        } 
-        // Load relevant values from second line/bar 
-        for(; simd_i < simd_t::size(); simd_i++) {
-          u_zero_helper[simd_i] = combined_u_face[f * u_face_offset + i + simd_i + offset];
-          u_minus_di_helper[simd_i] = combined_u_face[f * u_face_offset + i - di + simd_i + offset];
-          u_plus_di_helper[simd_i] = combined_u_face[f * u_face_offset + i + di + simd_i + offset];
-        }
-        // Copy from tmp helpers into working buffers
-        u_plus_di.copy_from(u_plus_di_helper.data(),
-            SIMD_NAMESPACE::element_aligned_tag{});
-        u_zero.copy_from(u_zero_helper.data(),
-            SIMD_NAMESPACE::element_aligned_tag{});
-        u_minus_di.copy_from(u_minus_di_helper.data(),
-            SIMD_NAMESPACE::element_aligned_tag{});
-    }
-    result = u_zero +
-        0.5 *
-            minmod_simd(u_plus_di -
-                    u_zero,
-                u_zero -
-                    u_minus_di);
-    result.copy_to(combined_q + q_i + start_index, SIMD_NAMESPACE::element_aligned_tag{});
-}
-
 template <typename simd_t, typename simd_mask_t>
 CUDA_GLOBAL_METHOD inline void cell_reconstruct_ppm_simd(double *__restrict__ combined_q,
     const double* __restrict__ combined_u_face, bool smooth, bool disc_detect,
@@ -528,23 +432,12 @@ CUDA_GLOBAL_METHOD inline void cell_reconstruct_inner_loop_p1_simd(size_t const 
     int const* __restrict__ smooth_field_, int const* __restrict__ disc_detect_,
     double* __restrict__ combined_q, double const* __restrict__ combined_u,
     double const* __restrict__ cdiscs, int const i, int const q_i,
-    int const ndir, int const nangmom) {
+    int const ndir) {
 
     for (int f = 0; f < nf_; f++) {
-        // The angular-momentum range ends before the first species field.
-        if (f < lx_i || f >= lx_i + nangmom) {
-            for (int d = 0; d < ndir; d++) {
-                if (d < ndir / 2) {
-                  cell_reconstruct_ppm_simd<simd_t, simd_mask_t>(combined_q, combined_u,
-                      smooth_field_[f], disc_detect_[f], cdiscs,
-                      d, f, i, q_i, i);
-                }
-            }
-        } else {
-            for (int d = 0; d < ndir; d++) {
-                cell_reconstruct_minmod_simd<simd_t, simd_mask_t>(
-                    combined_q, combined_u, d, f, i, q_i);
-            }
+        for (int d = 0; d < ndir / 2; d++) {
+            cell_reconstruct_ppm_simd<simd_t, simd_mask_t>(combined_q, combined_u,
+                smooth_field_[f], disc_detect_[f], cdiscs, d, f, i, q_i, i);
         }
     }
 }
@@ -553,7 +446,7 @@ template <typename simd_t, typename simd_mask_t>
 CUDA_GLOBAL_METHOD inline void cell_reconstruct_inner_loop_p2_simd(safe_real const omega,
     double* __restrict__ combined_q, double const* __restrict__ combined_x,
     double const dx, int const d, int const q_i, int const ndir,
-    int const nangmom, int const n_species_) {
+    int const n_species_) {
     // Convert the reconstructed states back to conserved variables.
     const int start_index_rho = rho_i * q_face_offset + d * q_dir_offset;
     if (d != ndir / 2) {
@@ -584,100 +477,8 @@ CUDA_GLOBAL_METHOD inline void cell_reconstruct_inner_loop_p2_simd(safe_real con
         const simd_t rho(combined_q + start_index_rho + q_i,
             SIMD_NAMESPACE::element_aligned_tag{});
 
-        // n m q Levi Civita
-        // 0 1 2 -> 1
-        const double xloc_tmp1 = 0.5 * xloc[d][1] * dx;
-        const simd_t q_lx_val0(combined_q + (lx_i + 0) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-        simd_t result0 = q_lx_val0 +
-            (1.0) *
-                (simd_t(combined_x + q_inx3 + q_i,
-                     SIMD_NAMESPACE::element_aligned_tag{}) +
-                    xloc_tmp1) *
-                simd_t(combined_q + (sx_i + 2) * q_face_offset + d * q_dir_offset + q_i,
-                    SIMD_NAMESPACE::element_aligned_tag{});
-
-        // n m q Levi Civita
-        // 0 2 1 -> -1
-        const double xloc_tmp2 = 0.5 * xloc[d][2] * dx;
-        result0 = result0 +
-            (-1.0) *
-                (simd_t(combined_x + 2 * q_inx3 + q_i,
-                     SIMD_NAMESPACE::element_aligned_tag{}) +
-                    xloc_tmp2) *
-                simd_t(combined_q + (sx_i + 1) * q_face_offset + d * q_dir_offset + q_i,
-                    SIMD_NAMESPACE::element_aligned_tag{});
-        const simd_t q_lx_result = result0;
-        q_lx_result.copy_to(combined_q + (lx_i + 0) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-
-        // n m q Levi Civita
-        // 1 0 2 -> -1
-        const double xloc_tmp0 = 0.5 * xloc[d][0] * dx;
-        const simd_t q_lx_val1(combined_q + (lx_i + 1) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-        simd_t result1 = q_lx_val1 +
-            (-1.0) *
-                (simd_t(combined_x + q_i,
-                     SIMD_NAMESPACE::element_aligned_tag{}) +
-                    xloc_tmp0) *
-                simd_t(combined_q + (sx_i + 2) * q_face_offset + d * q_dir_offset + q_i,
-                    SIMD_NAMESPACE::element_aligned_tag{});
-
-        // n m q Levi Civita
-        // 1 2 0 -> 1
-        result1 = result1 +
-            (1.0) *
-                (simd_t(combined_x + 2 * q_inx3 + q_i,
-                     SIMD_NAMESPACE::element_aligned_tag{}) +
-                    xloc_tmp2) *
-                simd_t(combined_q + (sx_i + 0) * q_face_offset + d * q_dir_offset + q_i,
-                    SIMD_NAMESPACE::element_aligned_tag{});
-        const simd_t q_ly_result = result1;
-        q_ly_result.copy_to(combined_q + (lx_i + 1) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-
-        // n m q Levi Civita
-        // 2 0 1 -> 1
-        const simd_t q_lx_val2(combined_q + (lx_i + 2) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-        auto result2 = q_lx_val2 +
-            (1.0) *
-                (simd_t(combined_x + q_i,
-                     SIMD_NAMESPACE::element_aligned_tag{}) +
-                    xloc_tmp0) *
-                simd_t(combined_q + (sx_i + 1) * q_face_offset + d * q_dir_offset + q_i,
-                    SIMD_NAMESPACE::element_aligned_tag{});
-
-        // n m q Levi Civita
-        // 2 1 0 -> -1
-        result2 = result2 + (-1.0) *
-            (simd_t(combined_x + q_inx3 + q_i,
-                 SIMD_NAMESPACE::element_aligned_tag{}) +
-                xloc_tmp1) *
-            simd_t(combined_q + (sx_i + 0) * q_face_offset + d * q_dir_offset + q_i,
-                SIMD_NAMESPACE::element_aligned_tag{});
-        const simd_t q_lz_result = result2;
-        q_lz_result.copy_to(combined_q + (lx_i + 2) * q_face_offset + d * q_dir_offset +
-                q_i,
-            SIMD_NAMESPACE::element_aligned_tag{});
-
         const int start_index_egas = egas_i * q_face_offset + d * q_dir_offset;
         const int start_index_pot = pot_i * q_face_offset + d * q_dir_offset;
-        for (int n = 0; n < nangmom; n++) {
-            const int start_index_lx_n = (lx_i + n) * q_face_offset + d * q_dir_offset;
-            simd_t current_lx_n(combined_q + start_index_lx_n + q_i,
-                SIMD_NAMESPACE::element_aligned_tag{});
-            current_lx_n = current_lx_n * rho;
-            current_lx_n.copy_to(combined_q + start_index_lx_n + q_i,
-                SIMD_NAMESPACE::element_aligned_tag{});
-        }
-
         for (int dim = 0; dim < NDIM; dim++) {
             const int start_index_sx_d = (sx_i + dim) * q_face_offset + d * q_dir_offset;
             simd_t v(combined_q + start_index_sx_d + q_i,

@@ -14,6 +14,9 @@
 #include "octotiger/future.hpp"
 #include "octotiger/geometry.hpp"
 #include "octotiger/grid.hpp"
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+#include "octotiger/gravity/multigrid_result.hpp"
+#endif
 #include "octotiger/node_location.hpp"
 
 #include <hpx/futures/promise.hpp>
@@ -117,6 +120,9 @@ public:
     void send_gravity_expansions(expansion_pass_type&&) const;
     future<real> step(integer) const;
     future<void> solve_gravity(bool ene, bool aonly) const;
+#ifdef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+    OCTOTIGER_EXPORT future<octotiger::multigrid::solve_result> solve_multigrid_gravity() const;
+#endif
     future<hpx::id_type> copy_to_locality(const hpx::id_type&) const;
     future<void> set_grid(std::vector<real>&&, std::vector<real>&&) const;
     void timestep_driver_ascend(timestep_t) const;

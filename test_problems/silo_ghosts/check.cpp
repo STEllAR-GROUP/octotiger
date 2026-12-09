@@ -61,6 +61,7 @@ struct block {
     std::array<int, 3> low;
     std::array<int, 3> high;
     std::map<std::string, std::vector<double>> fields;
+    std::map<std::string, double> outflows;
     double time;
 };
 
@@ -83,9 +84,46 @@ std::string block_id(std::string const &object) {
     return object.substr(1, end - 1);
 }
 
-std::set<std::string> hydro_fields() {
-    return {"egas", "tau", "sx", "sy", "sz", "pot", "lx", "ly", "lz",
+std::set<std::string> const &hydro_fields() {
+    static std::set<std::string> const fields{"egas", "tau", "sx", "sy", "sz", "pot",
         "rho_1", "rho_2", "rho_3", "rho_4", "rho_5"};
+    return fields;
+}
+
+void add_legacy_fields(std::filesystem::path const &filename) {
+    file_ptr root(DBOpen(filename.c_str(), DB_UNKNOWN, DB_APPEND), DBClose);
+    require(root != nullptr, "Cannot update restart fixture");
+    multivar_ptr species(DBGetMultivar(root.get(), "rho_1"), DBFreeMultivar);
+    require(species != nullptr, "Missing species in restart fixture");
+    for (std::string const field : {"lx", "ly", "lz"}) {
+        std::vector<std::string> refs;
+        for (int i = 0; i < species->nvars; ++i) {
+            std::string const source(species->varnames[i]);
+            auto const separator = source.find(':');
+            require(separator != std::string::npos, "Expected external restart data");
+            auto const path = filename.parent_path() / source.substr(0, separator);
+            file_ptr leaf(DBOpen(path.c_str(), DB_UNKNOWN, DB_APPEND), DBClose);
+            require(leaf != nullptr, "Cannot update " + path.string());
+            auto const object = source.substr(separator + 1);
+            var_ptr sample(DBGetQuadvar(leaf.get(), object.c_str()), DBFreeQuadvar);
+            require(sample != nullptr, "Missing " + object);
+            auto const name = object.substr(0, object.rfind('/') + 1) + field;
+            require(DBPutQuadvar1(leaf.get(), name.c_str(), sample->meshname, sample->vals[0],
+                sample->dims, sample->ndims, nullptr, 0, sample->datatype, sample->centering, nullptr) == 0,
+                "Cannot write " + name);
+            double const outflow = 1234.5 + i;
+            int const one = 1;
+            require(DBWrite(leaf.get(), (name + "_outflow").c_str(), &outflow, &one, 1, DB_DOUBLE) == 0,
+                "Cannot write fixture outflow");
+            refs.push_back(source.substr(0, separator + 1) + name);
+        }
+        std::vector<char const *> names;
+        for (auto const &ref : refs) {
+            names.push_back(ref.c_str());
+        }
+        require(DBPutMultivar(root.get(), field.c_str(), species->nvars, names.data(),
+            species->vartypes, nullptr) == 0, "Cannot write fixture multivar");
+    }
 }
 
 snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_output) {
@@ -146,6 +184,28 @@ snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_
                 require(data.low[d] == (ghosts ? 3 : 0), "Wrong native lower ghost offset");
                 require(data.high[d] == n + (ghosts ? 3 : 0), "Wrong native upper ghost offset");
                 data.coordinates[d] = numbers(leaf->coords[d], leaf->datatype, cells + 1);
+            }
+            if (!ghosts) {
+                require(DBSetDir(ref.file, ("/" + id).c_str()) == 0, "Missing block " + id);
+                auto const *leaf_toc = DBGetToc(ref.file);
+                require(leaf_toc != nullptr, "Missing leaf inventory");
+                std::set<std::string> arrays, flows;
+                for (int v = 0; v < leaf_toc->nqvar; ++v) {
+                    arrays.insert(leaf_toc->qvar_names[v]);
+                }
+                std::string const suffix = "_outflow";
+                for (int v = 0; v < leaf_toc->nvar; ++v) {
+                    std::string const name = leaf_toc->var_names[v];
+                    if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                        flows.insert(name.substr(0, name.size() - suffix.size()));
+                    }
+                }
+                require(arrays == hydro_fields() && flows == arrays, "Unexpected leaf fields or outflows in " + id);
+                for (auto const &name : flows) {
+                    double value;
+                    require(DBReadVar(ref.file, (name + suffix).c_str(), &value) == 0, "Missing outflow for " + name);
+                    data.outflows.emplace(name, value);
+                }
             }
             require(output.emplace(id, std::move(data)).second, "Duplicate block " + id);
             if (!ghosts && !ghost_output) {
@@ -218,6 +278,7 @@ void compare(blocks const &left, blocks const &right, std::string const &context
         require(equal(a.time, b.time), context + ": time changed");
         require(a.coordinates == b.coordinates && a.low == b.low && a.high == b.high,
             context + ": mesh changed");
+        require(a.outflows == b.outflows, context + ": outflows changed");
         require(a.fields.size() == b.fields.size(), context + ": field count changed");
         for (auto const &field : a.fields) {
             require(b.fields.count(field.first) == 1, context + ": missing field " + field.first);
@@ -307,6 +368,10 @@ void check_ghosts(snapshot const &data, int n, std::array<int, 3> const &offset)
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--add-legacy-fields") {
+            add_legacy_fields(argv[2]);
+            return EXIT_SUCCESS;
+        }
         require(argc == 8, "Usage: silo_ghosts_check grid_size off on shift_off shift_on restart_off restart_on");
         int const n = std::stoi(argv[1]);
         require(n > 0, "Invalid grid size");

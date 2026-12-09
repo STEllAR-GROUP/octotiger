@@ -24,7 +24,7 @@
 
 
 #define SILO_DRIVER DB_HDF5
-#define SILO_VERSION 112
+#define SILO_VERSION 113
 
 
 class node_server;
@@ -84,7 +84,8 @@ struct  silo_load_t {
 
 void output_all(node_server* root_ptr, std::string fname, int cycle, bool);
 
-void load_options_from_silo(std::string fname, DBfile* = nullptr);
+void load_options_from_silo(std::string fname, DBfile* = nullptr, bool read_gravity = true,
+	bool read_boundary_degree = true, bool read_multigrid_order = true, bool read_hydro_reconstruction = true);
 
 OCTOTIGER_EXPORT void load_data_from_silo(std::string fname, std::shared_ptr<node_server>, hpx::id_type);
 

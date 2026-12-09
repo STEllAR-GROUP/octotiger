@@ -3,6 +3,8 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include "../silo_fields.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -36,7 +38,9 @@ struct silo_file {
 		auto toc = DBGetToc(handle);
 		for (int i = 0; i < toc->nmultivar; ++i) {
 			auto name = std::string(toc->multivar_names[i]);
-			var_names.insert(name);
+			if (!silo_tools::retired_field(name)) {
+				var_names.insert(name);
+			}
 			// std::cout << "   " << name << "\n";
 		}
 

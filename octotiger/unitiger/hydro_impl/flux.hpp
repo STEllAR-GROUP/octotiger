@@ -15,9 +15,7 @@
 //#define FACE_ONLY_HYDRO
 
 template<int NDIM, int INX, class PHYS>
-template<class... FluxParameters>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q,
-		hydro::flux_type &F, hydro::x_type &X, safe_real omega, FluxParameters... parameters) {
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega) {
 
 	PROFILE();
 	// input Q, X
@@ -33,7 +31,6 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 	static constexpr auto faces = geo.face_pts();
 	static constexpr auto weights = geo.face_weight();
 	static constexpr auto xloc = geo.xloc();
-	static constexpr auto levi_civita = geo.levi_civita();
 
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 
@@ -65,11 +62,7 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 					UR[f] = Q[f][d][i];
 					UL[f] = Q[f][geo::flip_dim(d, dim)][i - geo.H_DN[dim]];
 				}
-				std::array < safe_real, NDIM > x;
 				std::array < safe_real, NDIM > vg;
-				for (int dim = 0; dim < NDIM; dim++) {
-					x[dim] = X[dim][i] + 0.5 * xloc[d][dim] * dx;
-				}
 				if HOST_CONSTEXPR (NDIM > 1) {
 					vg[0] = -omega * (X[1][i] + 0.5 * xloc[d][1] * dx);
 					vg[1] = +omega * (X[0][i] + 0.5 * xloc[d][0] * dx);
@@ -83,8 +76,8 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				safe_real amr, apr, aml, apl;
 				static thread_local std::vector<safe_real> FR(nf_), FL(nf_);
 
-				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, x, vg, parameters...);
-				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, x, vg, parameters...);
+				PHYS::template physical_flux<INX>(UR, FR, dim, amr, apr, vg);
+				PHYS::template physical_flux<INX>(UL, FL, dim, aml, apl, vg);
 				this_ap = std::max(std::max(apr, apl), safe_real(0.0));
 				this_am = std::min(std::min(amr, aml), safe_real(0.0));
 #pragma ivdep

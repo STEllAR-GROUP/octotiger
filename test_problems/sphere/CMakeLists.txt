@@ -19,9 +19,6 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   set(sx_regex "sx 0.000000e.00 0.000000e.00")
   set(sy_regex "sy 0.000000e.00 0.000000e.00")
   set(sz_regex "sz 0.000000e.00 0.000000e.00")
-  set(zx_regex "zx 0.000000e.00 0.000000e.00")
-  set(zy_regex "zy 0.000000e.00 0.000000e.00")
-  set(zz_regex "zz 0.000000e.00 0.000000e.00")
   set(spc1_regex "spc_1 1.048130e-03 1.989298e-02")
   set(spc2_regex "spc_2 0.000000e.00 0.000000e.00")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
@@ -36,9 +33,6 @@ elseif (OCTOTIGER_WITH_GRIDDIM EQUAL 16)
   set(sx_regex "sx 0.000000e.00 0.000000e.00")
   set(sy_regex "sy 0.000000e.00 0.000000e.00")
   set(sz_regex "sz 0.000000e.00 0.000000e.00")
-  set(zx_regex "zx 0.000000e.00 0.000000e.00")
-  set(zy_regex "zy 0.000000e.00 0.000000e.00")
-  set(zz_regex "zz 0.000000e.00 0.000000e.00")
   set(spc1_regex "spc_1 4.665483e-04 1.508687e-02")
   set(spc2_regex "spc_2 0.000000e.00 0.000000e.00")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
@@ -64,9 +58,6 @@ function(test_sphere_scenario test_name test_log_file reference_filename kernel_
   add_test(NAME ${test_name}.sx_regex COMMAND cat ${test_log_file})
   add_test(NAME ${test_name}.sy_regex COMMAND cat ${test_log_file})
   add_test(NAME ${test_name}.sz_regex COMMAND cat ${test_log_file})
-  add_test(NAME ${test_name}.zx_regex COMMAND cat ${test_log_file})
-  add_test(NAME ${test_name}.zy_regex COMMAND cat ${test_log_file})
-  add_test(NAME ${test_name}.zz_regex COMMAND cat ${test_log_file})
   add_test(NAME ${test_name}.spc1_regex COMMAND cat ${test_log_file})
   add_test(NAME ${test_name}.spc2_regex COMMAND cat ${test_log_file})
   add_test(NAME ${test_name}.spc3_regex COMMAND cat ${test_log_file})
@@ -93,15 +84,6 @@ function(test_sphere_scenario test_name test_log_file reference_filename kernel_
   set_tests_properties(${test_name}.sz_regex PROPERTIES
     FIXTURES_REQUIRED ${test_name}
     PASS_REGULAR_EXPRESSION ${sz_regex})
-  set_tests_properties(${test_name}.zx_regex PROPERTIES
-    FIXTURES_REQUIRED ${test_name}
-    PASS_REGULAR_EXPRESSION ${zx_regex})
-  set_tests_properties(${test_name}.zy_regex PROPERTIES
-    FIXTURES_REQUIRED ${test_name}
-    PASS_REGULAR_EXPRESSION ${zy_regex})
-  set_tests_properties(${test_name}.zz_regex PROPERTIES
-    FIXTURES_REQUIRED ${test_name}
-    PASS_REGULAR_EXPRESSION ${zz_regex})
   set_tests_properties(${test_name}.spc1_regex PROPERTIES
     FIXTURES_REQUIRED ${test_name}
     PASS_REGULAR_EXPRESSION ${spc1_regex})
@@ -121,7 +103,7 @@ function(test_sphere_scenario test_name test_log_file reference_filename kernel_
 
   if (NOT ${reference_filename} STREQUAL "none" )
     add_test(NAME ${test_name}.diff
-      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "${OCTOTIGER_SILODIFF_EXCLUDE}"
        "${OCTOTIGER_TESTDATA_DIR}/${reference_filename}" ${PROJECT_BINARY_DIR}/test_problems/sphere/final.silo.data/0.silo)
     set_tests_properties(${test_name}.diff PROPERTIES
       FIXTURES_REQUIRED ${test_name}

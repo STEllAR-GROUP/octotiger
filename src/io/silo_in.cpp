@@ -20,9 +20,13 @@
 #include <hpx/collectives/broadcast.hpp>
 #include <hpx/io_service/io_service_pool.hpp>
 
+#include <array>
+#include <filesystem>
 #include <future>
 #include <mutex>
 #include <map>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
 static int version_;
@@ -72,17 +76,26 @@ static dir_map_type node_dir_;
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
-void load_options_from_silo(std::string fname, DBfile *db) {
-	const auto func = [&fname, &db]() {
-		bool leaveopen;
-		if (db == nullptr) {
-			db = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
-			leaveopen = false;
-		} else {
-			leaveopen = true;
-		}
+void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
+	bool read_multigrid_order, bool read_hydro_reconstruction) {
+	const auto func = [&]() {
+		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
+			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
+		auto *db = existing_db ? existing_db : opened_db.get();
 		if (db != nullptr) {
 
+			for (const char *option : {"angmom", "correct_am_hydro"}) {
+				if (!DBInqVarExists(db, option)) {
+					continue;
+				}
+				unsigned long long value = 0;
+				const int type = DBGetVarType(db, option);
+				if ((type != DB_CHAR && type != DB_SHORT && type != DB_INT &&
+					type != DB_LONG && type != DB_LONG_LONG) || DBGetVarLength(db, option) != 1 ||
+					DBReadVar(db, option, &value) != 0 || value != 0) {
+					throw std::runtime_error(std::string("Restart requires ") + option + "=off in " + fname);
+				}
+			}
 			read_silo_var<integer> ri;
 			read_silo_var<real> rr;
 			integer version = ri(db, "version");
@@ -98,8 +111,51 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			opts().code_to_cm = rr(db, "code_to_cm");
 			opts().n_species = ri(db, "n_species");
 			opts().eos = eos_type(ri(db, "eos"));
-			opts().gravity = ri(db, "gravity");
+			if (read_gravity) {
+				opts().gravity = ri(db, "gravity");
+				const auto backend = DBInqVarExists(db, "gravity_backend") ?
+					ri(db, "gravity_backend") : integer(gravity_solver::fmm);
+				if (backend != integer(gravity_solver::fmm) && backend != integer(gravity_solver::multigrid) &&
+					backend != integer(gravity_solver::hanawa_mullen)) {
+					throw std::runtime_error("Unsupported gravity backend in " + fname);
+				}
+				opts().gravity_backend = static_cast<gravity_solver>(backend);
+			}
+			if (read_boundary_degree) {
+				constexpr char key[] = "boundary_multipole_degree";
+				int degree = octotiger::multigrid::default_boundary_multipole_degree;
+				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != DB_INT ||
+					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &degree) != 0 ||
+					degree < 0 || degree > octotiger::multigrid::max_boundary_multipole_degree)) {
+					throw std::runtime_error("Invalid boundary_multipole_degree in " + fname);
+				}
+				opts().boundary_multipole_degree = degree;
+			}
 			opts().hydro = ri(db, "hydro");
+			if (read_hydro_reconstruction) {
+				constexpr char key[] = "hydro_reconstruction";
+				integer scheme = hydro_scheme::legacy;
+				if (DBInqVarExists(db, key)) {
+					// The HDF5 driver can report a stored DB_LONG_LONG as DB_LONG on LP64.
+					const auto type = DBGetVarType(db, key);
+					const bool valid_type = type == db_type<integer>::d ||
+						(type == DB_LONG && sizeof(long) == sizeof(integer));
+					if (!valid_type || DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &scheme) != 0 ||
+						(scheme != hydro_scheme::legacy && scheme != hydro_scheme::ppm4 &&
+						 scheme != hydro_scheme::ppm4_ssprk104))
+						throw std::runtime_error("Invalid hydro reconstruction in " + fname);
+				}
+				opts().hydro_reconstruction = static_cast<hydro_scheme::reconstruction>(scheme);
+			}
+			if (read_multigrid_order) {
+				constexpr char key[] = "multigrid_order";
+				int order = 2;
+				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != DB_INT ||
+					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &order) != 0 ||
+					(order != 2 && order != 4)))
+					throw std::runtime_error("Invalid multigrid_order in " + fname);
+				opts().multigrid_order = order;
+			}
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
@@ -114,15 +170,11 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 			SILO_TEST(DBReadVar(db, "atomic_mass", opts().atomic_mass.data()));
 			SILO_TEST(DBReadVar(db, "X", opts().X.data()));
 			SILO_TEST(DBReadVar(db, "Z", opts().Z.data()));
-			if (!leaveopen) {
-				DBClose(db);
-			}
 		} else {
-			std::cout << "Could not load " << fname;
-			throw;
+			throw std::runtime_error("Could not load " + fname);
 		}
 	};
-	if (db == nullptr) {
+	if (existing_db == nullptr) {
 		GET(hpx::threads::run_as_os_thread(func));
 	} else {
 		func();
@@ -134,7 +186,8 @@ void load_options_from_silo(std::string fname, DBfile *db) {
 
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
-	load_options_from_silo(fname, db_); /**/
+	// The root already resolved checkpoint, config, and command-line gravity options.
+	load_options_from_silo(fname, db_, false, false, false, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;
@@ -157,64 +210,67 @@ HPX_PLAIN_ACTION(load_open, load_open_action);
 
 node_server::node_server(const node_location &loc) :
 		my_location(loc) {
-	const auto &localities = opts().all_localities;
 	initialize(0.0, 0.0);
-	step_num = gcycle = hcycle = rcycle = 0;
+	reconstruct_tree();
+}
 
-	auto iter = node_dir_.find(loc.to_id());
-	assert(iter != node_dir_.end());
-
-	if (!iter->second.load) {
-//		printf("Creating %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
-		std::atomic<int> nc(0);
-		std::vector<hpx::future<void>> futs;
-		for (int ci = 0; ci < NCHILD; ci++) {
-			futs.push_back(hpx::async([this, ci, &nc, &loc, &localities]() {
-				auto cloc = loc.get_child(ci);
-				auto iter = node_dir_.find(cloc.to_id());
-				if (iter != node_dir_.end()) {
-					is_refined = true;
-					children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-					nc++;
-				}
-			}));
+void node_server::reconstruct_tree() {
+	const auto &entry = node_dir_.at(my_location.to_id());
+	is_refined = !entry.load;
+	if (is_refined) {
+		std::array<hpx::future<hpx::id_type>, NCHILD> pending;
+		for (int ci = 0; ci < NCHILD; ++ci) {
+			const auto child = my_location.get_child(ci);
+			const auto owner = node_dir_.at(child.to_id()).locality_id;
+			pending[ci] = hpx::new_<node_server>(localities[owner], child);
 		}
-		GET(hpx::when_all(futs));
-		assert(nc == 0 || nc == NCHILD);
+		for (int ci = 0; ci < NCHILD; ++ci) {
+			children[ci] = std::move(pending[ci]);
+		}
 	} else {
-	//	printf("Loading %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
 		silo_load_t load;
 		static const auto hydro_names = grid::get_hydro_field_names();
-		load.vars.resize(hydro_names.size());
-		load.outflows.resize(hydro_names.size());
+		static const auto radiation_names = opts().radiation ? rad_grid::get_field_names() : std::vector<std::string>{};
+		load.vars.reserve(hydro_names.size() + radiation_names.size());
+		load.outflows.reserve(hydro_names.size());
 		hpx::threads::run_as_os_thread([&]() {
 			static std::mutex mtx;
 			std::lock_guard<std::mutex> lock(mtx);
-			const auto this_file = iter->second.filename;
+			const auto &this_file = entry.filename;
 			DBfile *db = DBOpenReal(this_file.c_str(), DB_UNKNOWN, DB_READ);
 			if (db == NULL) {
 				printf("Unable to open SILO file %s\n", this_file.c_str());
 				abort();
 			}
-			const std::string suffix = oct_to_str(loc.to_id());
-			for (int f = 0; f != hydro_names.size(); f++) {
-				const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
-				auto var = DBGetQuadvar(db, this_name.c_str());
-				load.nx = var->dims[0];
-				const int nvar = load.nx * load.nx * load.nx;
-				load.outflows[f].first = load.vars[f].first = hydro_names[f];
-				load.vars[f].second.resize(nvar);
-				read_silo_var<real> rd;
-				load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
-				std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
+			const std::string suffix = oct_to_str(my_location.to_id());
+			const auto read_field = [&](const std::string &name) {
+				const auto path = suffix + "/" + name;
+				auto *var = DBGetQuadvar(db, path.c_str());
+				if (var == nullptr || var->datatype != DB_DOUBLE || var->nvals != 1 ||
+					var->ndims != NDIM || var->dims[0] != INX || var->dims[1] != INX || var->dims[2] != INX) {
+					fprintf(stderr, "Invalid restart field %s in %s\n", path.c_str(), this_file.c_str());
+					abort();
+				}
+				load.nx = INX;
+				const auto *data = static_cast<const real *>(var->vals[0]);
+				load.vars.emplace_back(name, std::vector<real>(data, data + var->nels));
 				DBFreeQuadvar(var);
+				return path;
+			};
+			for (const auto &name : hydro_names) {
+				const auto path = read_field(name);
+				load.outflows.emplace_back(name, read_silo_var<real>()(db, outflow_name(path).c_str()));
+			}
+			for (const auto &name : radiation_names) {
+				read_field(name);
 			}
 			DBClose(db);
 		}).get();
-		is_refined = false;
-		for (integer f = 0; f < hydro_names.size(); f++) {
-			grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-			grid_ptr->set_outflow(std::move(load.outflows[f]));
+		for (auto &var : load.vars) {
+			grid_ptr->set(var.first, var.second.data(), version_);
+		}
+		for (auto &outflow : load.outflows) {
+			grid_ptr->set_outflow(std::move(outflow));
 		}
 		grid_ptr->rho_from_species();
 	}
@@ -229,11 +285,12 @@ node_server::node_server(const node_location &loc, silo_load_t load) :
 	initialize(0.0, 0.0);
 	step_num = gcycle = hcycle = rcycle = 0;
 	int nc = 0;
-	static const auto hydro_names = grid::get_hydro_field_names();
 	is_refined = false;
-	for (integer f = 0; f < hydro_names.size(); f++) {
-		grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-		grid_ptr->set_outflow(std::move(load.outflows[f]));
+	for (auto &var : load.vars) {
+		grid_ptr->set(var.first, var.second.data(), version_);
+	}
+	for (auto &outflow : load.outflows) {
+		grid_ptr->set_outflow(std::move(outflow));
 	}
 	grid_ptr->rho_from_species();
 	current_time = silo_output_time();
@@ -289,6 +346,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 		for (int i = 0; i < master_mesh->nblocks; i++) {
 			load_locs.insert(split_mesh_id(master_mesh->meshnames[i]));
 		}
+		const auto directory = std::filesystem::path(fname).parent_path();
 		for (int i = 0; i < node_list.size(); i++) {
 			node_entry_t entry;
 			entry.position = positions[i];
@@ -296,7 +354,7 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 			entry.load = bool(tmp != load_locs.end());
 			entry.locality_id = positions[i] * nprocs / positions.size();
 			if (entry.load) {
-				entry.filename = tmp->second;
+				entry.filename = (directory / tmp->second).string();
 			} else {
 				entry.filename = "";
 			}
@@ -327,22 +385,6 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 
 	const auto tstop = time(NULL);
 	printf( "Read took %li seconds\n", tstop - tstart);
-}
-
-void node_server::reconstruct_tree() {
-	std::vector<hpx::future<void>> futs;
-	is_refined = true;
-	for (integer ci = 0; ci < NCHILD; ci++) {
-		futs.push_back(hpx::async([this, ci]() {
-			auto cloc = my_location.get_child(ci);
-			auto iter = node_dir_.find(cloc.to_id());
-			children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-		})
-		);
-	}
-	hpx::when_all(futs).get();
-	current_time = silo_output_time();
-	rotational_time = silo_output_rotation_time();
 }
 
 silo_var_t::silo_var_t(const std::string &name, std::size_t nx) :

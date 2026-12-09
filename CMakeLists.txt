@@ -39,6 +39,7 @@ set(CMAKE_CXX_STANDARD ${OCTOTIGER_CXX_STANDARD})
 option(OCTOTIGER_DISABLE_ILIST "Disables the interaction list to allow larger sub-grids for hydro-only scenarios!" OFF)
 option(OCTOTIGER_WITH_UNBUFFERED_STDOUT "Disable stdout buffering on all localities for debugging" OFF)
 option(OCTOTIGER_WITH_GRAV_PAR "Enable parallelism in gravitational solver" OFF)
+option(OCTOTIGER_WITH_MULTIGRID_GRAVITY "Build the MPI multigrid gravity solver and node action" OFF)
 option(OCTOTIGER_WITH_RADIATION "Enable radiation transport solver" OFF)
 option(OCTOTIGER_WITH_CUDA "Enable CUDA kernels" OFF)
 option(OCTOTIGER_WITH_HIP "Enable HIP kernels" OFF)
@@ -64,7 +65,7 @@ option(OCTOTIGER_WITH_TESTS "Enable tests" ON)
 option(OCTOTIGER_WITH_SCF_TESTS "Enable SCF numerical tests without reference data"
   ${OCTOTIGER_WITH_TESTS})
 set(OCTOTIGER_WITH_GRIDDIM "8" CACHE STRING "Grid size")
-set(OCTOTIGER_WITH_MAX_NUMBER_FIELDS "15" CACHE STRING "Maximum allowed nf_ (number fields)")
+set(OCTOTIGER_WITH_MAX_NUMBER_FIELDS "12" CACHE STRING "Maximum allowed nf_ (number fields)")
 set(OCTOTIGER_THETA_MINIMUM "0.34" CACHE STRING "Minimal allowed theta value - important for optimizations")
 option(OCTOTIGER_WITH_DOCU "Enable the target to build the documentation" OFF)
 
@@ -85,8 +86,37 @@ set(OCTOTIGER_WITH_KOKKOS_HYDRO_TASKS "1" CACHE STRING "Tasks per hydro kernel l
 
 set(OCTOTIGER_ARCH_FLAG "-march=native"
   CACHE STRING "Arch flag for compilations" )
+# Choose once per build so the face loops have no runtime dispatch.
+set(OCTOTIGER_PPM4_CPU_KERNEL "paired" CACHE STRING "PPM4 host kernel")
+set(ppm4_cpu_choices baseline cached streaming paired)
+set_property(CACHE OCTOTIGER_PPM4_CPU_KERNEL PROPERTY STRINGS ${ppm4_cpu_choices})
+list(FIND ppm4_cpu_choices "${OCTOTIGER_PPM4_CPU_KERNEL}" ppm4_cpu_kernel)
+if(ppm4_cpu_kernel EQUAL -1)
+  message(FATAL_ERROR "Unknown PPM4 CPU kernel '${OCTOTIGER_PPM4_CPU_KERNEL}'. Choose from ${ppm4_cpu_choices}")
+endif()
+set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  OCTOTIGER_PPM4_CPU_KERNEL=${ppm4_cpu_kernel})
+
 set(OCTOTIGER_CUDA_ARCH "sm_50"
   CACHE STRING "Compile for this CUDA arch" )
+set(OCTOTIGER_PPM4_CUDA_KERNEL "auto" CACHE STRING "PPM4 native CUDA kernel")
+set(ppm4_cuda_choices auto baseline directions tiled specialized)
+set_property(CACHE OCTOTIGER_PPM4_CUDA_KERNEL PROPERTY STRINGS ${ppm4_cuda_choices})
+if(NOT OCTOTIGER_PPM4_CUDA_KERNEL IN_LIST ppm4_cuda_choices)
+  message(FATAL_ERROR "Unknown PPM4 CUDA kernel '${OCTOTIGER_PPM4_CUDA_KERNEL}'. Choose from ${ppm4_cuda_choices}")
+endif()
+set(ppm4_cuda_kernel "${OCTOTIGER_PPM4_CUDA_KERNEL}")
+if(ppm4_cuda_kernel STREQUAL "auto")
+  # The A100 tile uses about half the directional scratch and led the coupled benchmark.
+  # Other architectures retain the fixed-size launch schedule.
+  set(ppm4_cuda_kernel specialized)
+  if("${CMAKE_CUDA_ARCHITECTURES}" MATCHES "^80(-real|-virtual)?$" OR
+      (NOT CMAKE_CUDA_ARCHITECTURES AND OCTOTIGER_CUDA_ARCH STREQUAL "sm_80"))
+    set(ppm4_cuda_kernel tiled)
+  endif()
+endif()
+set_property(SOURCE src/unitiger/hydro_impl/ppm4_cuda_interface.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  OCTOTIGER_PPM4_CUDA_KERNEL=${ppm4_cuda_kernel})
 
 set(OCTOTIGER_KOKKOS_SIMD_LIBRARY "KOKKOS" CACHE STRING "Choose either KOKKOS (for kokkos simd types) or STD (for std::experimental::simd.") 
 set(OCTOTIGER_KOKKOS_SIMD_EXTENSION "DISCOVER" CACHE STRING "Choose either AVX512 AVX2 VSX NEON SVE SCALAR or DISCOVER (automatic discovery)") 
@@ -218,6 +248,7 @@ set(source_files
     src/eos.cpp
     src/geometry.cpp
     src/grid_amr.cpp
+    src/hanawa_sources.cpp
     src/grid.cpp
     src/grid_fmm.cpp
     src/grid_output.cpp
@@ -409,6 +440,7 @@ set(hydro_header_files
 
 set(hydro_source_files
    src/unitiger/hydro.cpp
+   src/unitiger/ppm4_cpu.cpp
    src/unitiger/hydro_impl/hydro_kernel_interface.cpp
    src/unitiger/hydro_impl/flux_cuda_kernel.cpp
    src/unitiger/hydro_impl/reconstruct_cuda_kernel.cpp
@@ -438,6 +470,8 @@ endif()
 # TODO(daissgr) Rework to get flags from CXX_FLAGS - setting them manually overwrites any other flags...
 # needs some reworking in general
 if(OCTOTIGER_WITH_CUDA)
+  list(APPEND hydro_source_files src/unitiger/hydro_impl/ppm4_cuda_interface.cpp src/unitiger/hydro_impl/ppm4_cuda_kernel.cpp)
+  list(APPEND hydro_cu_source_files src/unitiger/hydro_impl/ppm4_cuda_kernel.cpp)
   if(OCTOTIGER_WITH_KOKKOS)
     if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
       # Using different branches for the fp_contract setting as just setting the flags within the strings below did not work.
@@ -547,6 +581,9 @@ octotiger_require_strict_fp(
   src/grid.cpp
   src/problem.cpp
   src/test_problems/wd_equilibrium.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  set_property(SOURCE src/hanawa_sources.cpp APPEND PROPERTY COMPILE_OPTIONS -fopenmp-simd ${OCTOTIGER_ARCH_FLAG})
+endif()
 
 # Hydro library
 add_hpx_library(
@@ -603,24 +640,27 @@ if(OCTOTIGER_WITH_KOKKOS)
     #misc
     src/cuda_util/cuda_scheduler.cpp
     src/unitiger/hydro_impl/hydro_cuda_interface.cpp
+    src/unitiger/hydro_impl/ppm4_cuda_interface.cpp
   )
   set(host_only_header_files
     octotiger/simd_legacy.hpp
     octotiger/common_kernel/kernel_simd_types.hpp
   )
   message(INFO " Host-only list set!")
-  # TODO if not clang 
-  if (NOT ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang"))
-    set_source_files_properties(${host_only_source_files} ${host_only_header_files} PROPERTIES COMPILE_FLAGS " -isystem ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES} --host-only")
+  # A device-enabled Kokkos compiler needs the host-only translation-unit
+  # workaround. A CPU Kokkos toolchain uses its normal C++ compiler and HPX.
+  if(Kokkos_ENABLE_CUDA OR Kokkos_ENABLE_HIP OR Kokkos_ENABLE_SYCL)
+    if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+      set_source_files_properties(${host_only_source_files} ${host_only_header_files} PROPERTIES COMPILE_FLAGS " -isystem ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES} --host-only")
+    endif()
+    foreach(target optionslib octolib hydrolib)
+      target_compile_definitions(${target} PUBLIC HPX_WITH_CUDA)
+    endforeach()
   endif()
 
-  # Add symbols
-  target_compile_definitions(optionslib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(optionslib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
-  target_compile_definitions(octolib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(octolib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
-  target_compile_definitions(hydrolib PUBLIC OCTOTIGER_HAVE_KOKKOS)
-  target_compile_definitions(hydrolib PUBLIC HPX_WITH_CUDA) # workaround for the kokkos hpx include
+  foreach(target optionslib octolib hydrolib)
+    target_compile_definitions(${target} PUBLIC OCTOTIGER_HAVE_KOKKOS)
+  endforeach()
 
   if(OCTOTIGER_WITH_MONOPOLE_HOST_HPX_EXECUTOR)
     target_compile_definitions(octolib PUBLIC OCTOTIGER_MONOPOLE_HOST_HPX_EXECUTOR)
@@ -662,6 +702,7 @@ set_property(TARGET octotiger PROPERTY FOLDER "Octo-Tiger")
 
 if(OCTOTIGER_WITH_CUDA)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_CUDA)
+  target_sources(octolib PRIVATE src/hanawa_sources_cuda.cu src/hanawa_cuda_interface.cpp)
 endif()
 if(OCTOTIGER_WITH_HIP)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_HIP)
@@ -693,10 +734,15 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endforeach()
 endif()
 
+# Select the host ISA for the packed PPM Riemann solver even in CPU-only builds.
+separate_arguments(octotiger_host_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+if(NOT OCTOTIGER_WITH_KOKKOS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
+  set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_OPTIONS ${octotiger_host_arch_options})
+endif()
+
 # Kokkos consumers need the requested host architecture flags too.
 # Clang CUDA and SYCL use CXX sources for both their host and device passes.
 if(OCTOTIGER_WITH_KOKKOS)
-  separate_arguments(octotiger_host_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
   foreach(target optionslib octolib hydrolib octotiger unitiger)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:${octotiger_host_arch_options}>")
@@ -706,16 +752,21 @@ endif()
 # Use the same arithmetic policy throughout CPU-only solver builds. Fast math
 # can reassociate cold-EOS and gravity-energy subtractions and discard finite
 # checks. Keep accelerator kernel policies separate; FMA is an explicit choice.
+if(OCTOTIGER_WITH_FAST_FP_CONTRACT)
+  set(octotiger_host_fp_contract fast)
+else()
+  set(octotiger_host_fp_contract off)
+endif()
+# The host PPM4 kernel is also callable in accelerator-enabled builds.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  set_property(SOURCE src/unitiger/ppm4_cpu.cpp APPEND PROPERTY COMPILE_OPTIONS
+    -fno-fast-math -ffp-contract=${octotiger_host_fp_contract})
+endif()
 set(octotiger_strict_cpu_fp OFF)
 if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
    NOT Kokkos_ENABLE_CUDA AND NOT Kokkos_ENABLE_HIP AND NOT Kokkos_ENABLE_SYCL AND
    CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
   set(octotiger_strict_cpu_fp ON)
-  if(OCTOTIGER_WITH_FAST_FP_CONTRACT)
-    set(octotiger_host_fp_contract fast)
-  else()
-    set(octotiger_host_fp_contract off)
-  endif()
   foreach(target octolib hydrolib)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANGUAGE:CXX>:-fno-fast-math;-ffp-contract=${octotiger_host_fp_contract}>")
@@ -1134,4 +1185,11 @@ if(OCTOTIGER_WITH_TESTS)
 
   add_subdirectory(test_problems/stacktrace)
   add_subdirectory(test_problems)
+endif()
+
+if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
+  add_subdirectory(src/multigrid_gravity)
+  target_compile_definitions(optionslib PUBLIC OCTOTIGER_HAVE_MULTIGRID_GRAVITY)
+  target_sources(octolib PRIVATE src/node_multigrid_gravity.cpp src/node_multigrid_mpi.cpp)
+  target_link_libraries(octolib PUBLIC octotiger_multigrid_gravity)
 endif()

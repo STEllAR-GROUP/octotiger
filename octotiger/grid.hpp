@@ -9,9 +9,13 @@
 #define SILO_UNITS
 
 #include <functional>
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
+
+#include <boost/container/vector.hpp>
 
 #include <hpx/serialization/serialize.hpp>
 #include <hpx/serialization/traits/is_bitwise_serializable.hpp>
@@ -107,8 +111,6 @@ public:
 	}
 	using roche_type = char;
 private:
-	static std::vector<int> field_bw;
-	static std::vector<int> energy_bw;
 	static std::unordered_map<std::string, int> str_to_index_hydro;
 	static std::unordered_map<int, std::string> index_to_str_hydro;
 	static std::unordered_map<std::string, int> str_to_index_gravity;
@@ -128,6 +130,8 @@ private:
 	std::vector<std::vector<real>> Ushad;
 	std::vector<std::vector<safe_real>> U;
 	std::vector<std::vector<safe_real>> U0;
+	// Classical RK4's weighted stage increments, one interior field plus its outflow per component.
+	std::unique_ptr<real[]> rk4_sum;
 	std::vector<std::vector<safe_real>> dUdt;
 	std::vector<hydro_state_t<std::vector<safe_real>>> F;
 	std::vector<std::vector<safe_real>> X;
@@ -140,7 +144,8 @@ private:
 	std::shared_ptr<std::vector<real>> mon_ptr;
 	std::vector<expansion> L;
 	std::vector<space_vector> L_c;
-	std::vector<real> dphi_dt;
+	boost::container::vector<real> dphi_dt;
+	std::unique_ptr<double[]> hanawa_phi;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -239,8 +244,39 @@ public:
 	bool get_leaf() const {
 		return is_leaf;
 	}
+	real get_density(integer i, integer j, integer k) const {
+		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)];
+	}
+	static constexpr integer hanawa_potential_index(integer i, integer j, integer k) {
+		return ((i + 3) * (INX + 6) + j + 3) * (INX + 6) + k + 3;
+	}
+	const double* hanawa_potential() const { return hanawa_phi.get(); }
+	double* allocate_hanawa_potential() {
+		if (!hanawa_phi) {
+			constexpr integer count = (INX+6)*(INX+6)*(INX+6);
+			hanawa_phi.reset(new double[count]);
+#ifndef NDEBUG
+			std::fill_n(hanawa_phi.get(), count, std::numeric_limits<double>::signaling_NaN());
+#endif
+		}
+		return hanawa_phi.get();
+	}
 	real get_source(integer i, integer j, integer k) const {
-		return U[rho_i][hindex(i + H_BW, j + H_BW, k + H_BW)] * dx * dx * dx;
+		return get_density(i, j, k) * dx * dx * dx;
+	}
+	std::array<real, 4> get_gravity_cell(integer i, integer j, integer k) const {
+		const auto& cell = G[gindex(i, j, k)];
+		return {cell[phi_i], cell[gx_i], cell[gy_i], cell[gz_i]};
+	}
+	void set_gravity_cell(integer i, integer j, integer k, real phi,
+			const std::array<double, 3>& acceleration, bool update_rho_phi = false) {
+		auto& cell = G[gindex(i, j, k)];
+		cell[phi_i] = phi;
+		for (int dim = 0; dim < NDIM; ++dim) cell[gx_i + dim] = acceleration[dim];
+		if (update_rho_phi) {
+			const auto cell_index = hindex(i + H_BW, j + H_BW, k + H_BW);
+			U[pot_i][cell_index] = U[rho_i][cell_index] * phi;
+		}
 	}
 	//std::vector<real> const& get_outflows() const {
 //		return U_out;
@@ -321,7 +357,6 @@ public:
 	std::vector<real> l_sums() const;
 	std::vector<real> gforce_sum(bool torque) const;
 	std::vector<real> conserved_outflows() const;
-	void init_z_field();
 	grid(const init_func_type&, real dx, std::array<real, NDIM> xmin);
 	grid(real dx, std::array<real, NDIM>);
 	grid();
@@ -334,6 +369,7 @@ public:
 #ifdef FIND_AXIS_V2
 	std::array<std::pair<real, space_vector>,2> find_core_max() const;
 #else
+	static space_vector principal_axis(real second_moments[NDIM][NDIM]);
 	std::pair<space_vector, space_vector> find_axis() const;
 #endif
 	space_vector get_cell_center(integer i, integer j, integer k);
@@ -347,6 +383,12 @@ public:
 	timestep_t compute_fluxes();
 	real compute_positivity_speed_limit() const;
 	void compute_sources(real t, real);
+	using hanawa_mass_halo = std::array<std::vector<double>, NFACE>;
+	std::vector<double> hanawa_mass_plane(int face) const;
+	void add_hanawa_sources(const hanawa_mass_halo&);
+#ifdef OCTOTIGER_HAVE_CUDA
+	void add_hanawa_sources_cuda(const hanawa_mass_halo&);
+#endif
 	void set_physical_boundaries(const geo::face&, real t);
 	void next_u(integer rk, real t, real dt);
 	template<class Archive>

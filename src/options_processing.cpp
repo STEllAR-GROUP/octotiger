@@ -7,9 +7,11 @@
 #include <fstream>
 #include <iosfwd>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <boost/algorithm/string/predicate.hpp>
 #include <boost/program_options.hpp>
 #include <hpx/config.hpp>
 #include <hpx/version.hpp>
@@ -65,7 +67,7 @@ bool options::process_options(int argc, char *argv[]) {
 	command_opts.add_options() //
 	("help", "produce help message")("xscale", po::value<real>(&(opts().xscale))->default_value(1.0), "grid scale")           //
 	("dt_max", po::value<real>(&(opts().dt_max))->default_value(0.333333), "max allowed pct change for positive fields in a timestep")           //
-	("cfl", po::value<real>(&(opts().cfl))->default_value(0.4), "cfl factor")           //
+	("cfl", po::value<real>(&(opts().cfl))->default_value(0.4), "hydro Courant factor (forward-Euler factor for SSPRK(10,4), whose full step uses 6 times this value)")           //
 	("omega", po::value<real>(&(opts().omega))->default_value(0.0), "(initial) angular frequency")                          //
 	("v1309", po::value<bool>(&(opts().v1309))->default_value(false), "V1309 subproblem of DWD")                   //
 	("idle_rates", po::value<bool>(&(opts().idle_rates))->default_value(false), "show idle rates and locality info in SILO")                 //
@@ -126,19 +128,26 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
 	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
+	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), or ppm4_ssprk104 (SSPRK(10,4))")
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
-	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
 	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
-	("gravity", po::value<bool>(&(opts().gravity))->default_value(true), "gravity on/off")    //
+	("gravity", po::value<std::string>()->default_value("fmm"), "gravity solver (fmm, multigrid, hanawa_mullen, or off; on selects fmm)")
+	("multigrid_cuda", po::value<bool>(&multigrid_cuda)->default_value(false), "Use native CUDA for the Hanawa-Mullen Poisson stencil")
+	("multigrid_gravity_only", po::value<bool>(&multigrid_gravity_only)->default_value(false)->implicit_value(true),
+		"Solve gravity once from the node grid density with multigrid, then exit")
+	("boundary_multipole_degree", po::value<int>(&boundary_multipole_degree)->default_value(octotiger::multigrid::default_boundary_multipole_degree),
+		"Maximum spherical harmonic degree for the isolated multigrid gravity boundary (0 to 15)")
+	("multigrid_order", po::value<int>(&multigrid_order)->default_value(2),
+		"Spatial order of the multigrid gravity operator (2 or 4)")
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
 	("datadir", po::value<std::string>(&(opts().data_dir))->default_value("./"), "directory for output") //
 	("output", po::value<std::string>(&(opts().output_filename))->default_value(""), "filename for output") //
 	("odt", po::value<real>(&(opts().output_dt))->default_value(1.0 / 100.0), "output frequency") //
 	("dual_energy_sw1", po::value<real>(&(opts().dual_energy_sw1))->default_value(0.001), "dual energy switch 1") //
 	("dual_energy_sw2", po::value<real>(&(opts().dual_energy_sw2))->default_value(0.1), "dual energy switch 2") //
-	("hard_dt", po::value<real>(&(opts().hard_dt))->default_value(-1), "timestep size") //
+	("hard_dt", po::value<real>(&(opts().hard_dt))->default_value(-1), "maximum timestep size") //
 	("experiment", po::value<int>(&(opts().experiment))->default_value(0), "experiment") //
 	("unigrid", po::value<bool>(&(opts().unigrid))->default_value(false), "unigrid") //
 	("inflow_bc", po::value<bool>(&(opts().inflow_bc))->default_value(false), "Inflow Boundary Conditions") //
@@ -191,9 +200,18 @@ bool options::process_options(int argc, char *argv[]) {
 	("rotating_star_x", po::value<real>(&(opts().rotating_star_x))->default_value(0.0), "x center of rotating_star") //
 			;
 
-	boost::program_options::variables_map vm;
-	//po::store(po::parse_command_line(argc, argv, command_opts), vm);
-  po::store(po::command_line_parser(argc, argv).options(command_opts).allow_unregistered().run(), vm);
+	const auto require_off = [](bool enabled) {
+		if (enabled) {
+			throw std::invalid_argument("correct_am_hydro must be off");
+		}
+	};
+	po::options_description input_opts;
+	input_opts.add(command_opts).add_options()
+		("correct_am_hydro", po::value<bool>()->notifier(require_off))
+		("angmom", po::value<bool>()->notifier(require_off));
+
+	po::variables_map vm;
+	po::store(po::command_line_parser(argc, argv).options(input_opts).allow_unregistered().run(), vm);
 	po::notify(vm);
 	if (vm.count("help")) {
 		std::cout << command_opts << "\n";
@@ -202,13 +220,36 @@ bool options::process_options(int argc, char *argv[]) {
 	if (!config_file.empty()) {
 		std::ifstream cfg_fs { vm["config_file"].as<std::string>() };
 		if (cfg_fs) {
-			po::store(po::parse_config_file(cfg_fs, command_opts), vm);
+			po::store(po::parse_config_file(cfg_fs, input_opts), vm);
 		} else {
 			printf("Configuration file %s not found!\n", config_file.c_str());
 			return false;
 		}
 	}
 	po::notify(vm);
+	if (multigrid_order != 2 && multigrid_order != 4)
+		throw std::invalid_argument("--multigrid_order must be 2 or 4");
+	if (boundary_multipole_degree < 0 || boundary_multipole_degree > octotiger::multigrid::max_boundary_multipole_degree) {
+		throw std::invalid_argument("--boundary_multipole_degree must be between 0 and 15");
+	}
+	const auto &selection = vm["gravity"].as<std::string>();
+	gravity_backend = gravity_solver::fmm;
+	gravity = true;
+	if (boost::iequals(selection, "multigrid")) {
+		gravity_backend = gravity_solver::multigrid;
+	} else if (boost::iequals(selection, "hanawa_mullen")) {
+		gravity_backend = gravity_solver::hanawa_mullen;
+	} else if (!boost::iequals(selection, "fmm")) {
+		// Delegate the legacy boolean spellings to their original parser.
+		boost::any enabled;
+		try {
+			po::validate(enabled, {selection}, static_cast<bool*>(nullptr), 0);
+		} catch (const po::invalid_bool_value&) {
+			throw std::invalid_argument("Invalid --gravity value '" + selection +
+				"'. Choose fmm, multigrid, hanawa_mullen, or a boolean.");
+		}
+		gravity = boost::any_cast<bool>(enabled);
+	}
 	if (opts().silo_num_groups == -1) {
 		opts().silo_num_groups = hpx::find_all_localities().size();
 
@@ -228,25 +269,38 @@ bool options::process_options(int argc, char *argv[]) {
 		} else {
 			fclose(fp);
 		}
-		load_options_from_silo(opts().restart_filename);
+		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted(),
+			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
+			vm["hydro_reconstruction"].defaulted());
 	}
+	if (problem == RADIATION_DIFFUSION || problem == RADIATION_COUPLING)
+		throw std::invalid_argument("The selected radiation test problem has been retired");
 	if (opts().radiation && (!std::isfinite(opts().clight_rsla) || opts().clight_rsla <= 0.0)) {
 		std::cerr << "clight_rsla must be finite and positive for radiation transport\n";
 		return false;
 	}
 	n_fields = n_species + spc_i;
+	if (use_ppm4() && hydro_device_kernel_type != OFF && hydro_device_kernel_type != CUDA)
+		throw std::invalid_argument("PPM4 hydro supports --hydro_device_kernel_type=OFF or CUDA");
+	if (gravity_backend == gravity_solver::hanawa_mullen) {
+		if (!vm["multigrid_order"].defaulted() && multigrid_order != 4)
+			throw std::invalid_argument("Hanawa-Mullen gravity requires --multigrid_order=4");
+		multigrid_order = 4;
+	} else if (multigrid_cuda) {
+		throw std::invalid_argument("--multigrid_cuda requires --gravity=hanawa_mullen");
+	}
+#ifndef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
+	if (multigrid_gravity_only || use_multigrid_gravity()) {
+		throw std::invalid_argument("Multigrid gravity requires OCTOTIGER_WITH_MULTIGRID_GRAVITY=ON");
+	}
+#endif
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
 	}
-	if (opts().theta < octotiger::fmm::THETA_FLOOR) {
+	if (use_fmm_gravity() && opts().theta < octotiger::fmm::THETA_FLOOR) {
 		std::cerr << "theta " << theta << " is too small since Octo-Tiger was compiled for a minimum of " << octotiger::fmm::THETA_FLOOR << std::endl;
 		std::cerr << "Either increase theta or recompile with a new theta minimum using the cmake parameter OCTOTIGER_THETA_MINIMUM";
 		abort();
-	}
-	if (opts().correct_am_hydro) {
-		std::cerr << "WARNING: correct_am_hydro is obsolete and ignored; "
-			"the angular-momentum hydro correction has been removed." << std::endl;
-		opts().correct_am_hydro = false;
 	}
 	if (opts().silo_offset_x != 0 || opts().silo_offset_y != 0 || opts().silo_offset_z != 0) {
 		std::cerr << "WARNING: silo_offset_x, silo_offset_y, and silo_offset_z are deprecated; "
@@ -298,7 +352,6 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(config_file);
 		SHOW(core_refine);
 		SHOW(correct_am_grav);
-		SHOW(correct_am_hydro);
 		SHOW(code_to_cm);
 		SHOW(code_to_g);
 		SHOW(code_to_s);
@@ -316,8 +369,15 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(entropy_driving_time);
 		SHOW(future_wait_time);
 		SHOW(grad_rho_refine);
+		std::cout << "gravity = " << (!gravity ? "off" : gravity_backend == gravity_solver::hanawa_mullen ?
+			"hanawa_mullen" : gravity_backend == gravity_solver::multigrid ? "multigrid" : "fmm") << '\n';
+		if (multigrid_gravity_only || use_multigrid_gravity()) {
+			std::cout << "multigrid_order = " << multigrid_order << '\n';
+			std::cout << "boundary_multipole_degree = " << boundary_multipole_degree << '\n';
+		}
 		SHOW(hard_dt);
 		SHOW(hydro);
+		SHOW(hydro_reconstruction);
 		SHOW(inflow_bc);
 		SHOW(input_file);
 		SHOW(min_level);
@@ -382,7 +442,7 @@ bool options::process_options(int argc, char *argv[]) {
 	}
     // Check parameters if we hit any implementation limitation as in
     // unsupported kernel configurations
-    if (opts().gravity) {
+    if (use_fmm_gravity()) {
 #ifdef OCTOTIGER_DISABLE_ILIST
         std::cerr << "ERROR! Gravity is turned on but Octo-Tiger was compiled without interaction list" << std::endl
 	          << "Either run a scenario without gravity, or remove OCTOTIGER_DISABLE_ILIST from cmake and recompile!" << std::endl;
@@ -476,19 +536,20 @@ bool options::process_options(int argc, char *argv[]) {
         abort();
     }
     if (opts().eos == IPR) {
-        if ((opts().hydro_host_kernel_type != interaction_host_kernel_type::VC) && (opts().hydro_host_kernel_type != interaction_host_kernel_type::LEGACY)) {
+        if (hydro_reconstruction == hydro_scheme::legacy &&
+            hydro_host_kernel_type != interaction_host_kernel_type::VC && hydro_host_kernel_type != interaction_host_kernel_type::LEGACY) {
             std::cerr << std::endl << "ERROR: ";
             std::cerr << "The ideal gas plus radiation (ipr) eos is currently only supported with LEGACY host kernel types of the hydro solver!"  << std::endl
             << " Choose either a LEGACY for hydro host kernel type or use a different eos!" << std::endl;
             abort();
         }
-        if (opts().hydro_device_kernel_type != OFF) {
+        if (hydro_reconstruction == hydro_scheme::legacy && hydro_device_kernel_type != OFF) {
             std::cerr << std::endl << "ERROR: ";
             std::cerr << "The ideal gas plus radiation (ipr) eos is currently only supported on the host!"  << std::endl
             << " Choose OFF for hydro device kernel type or use a different eos!" << std::endl;
             abort();
         }
-        if (opts().cdisc_detect) {
+        if (hydro_reconstruction == hydro_scheme::legacy && cdisc_detect) {
             std::cerr << std::endl << "ERROR: ";
             std::cerr << "The ideal gas plus radiation (ipr) eos is currently not supported with discontiniuty detection!"  << std::endl
             << " Either set cdisc_detect to off or use a different eos!" << std::endl;
