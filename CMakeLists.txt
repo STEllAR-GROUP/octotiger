@@ -344,10 +344,13 @@ set(header_files
     octotiger/multipole_interactions/legacy/multipole_interaction_interface.hpp
     octotiger/radiation/cpu_kernel.hpp
     octotiger/radiation/cuda_kernel.hpp
+    octotiger/radiation/grey_source.hpp
     octotiger/radiation/implicit.hpp
     octotiger/radiation/kernel_interface.hpp
+    octotiger/radiation/m1.hpp
     octotiger/radiation/opacities.hpp
     octotiger/radiation/rad_grid.hpp
+    octotiger/radiation/transport.hpp
     octotiger/test_problems/rotating_star.hpp
     octotiger/test_problems/wd_equilibrium.hpp
     
@@ -401,8 +404,6 @@ set(hydro_header_files
     octotiger/unitiger/hydro_impl/reconstruct.hpp
     octotiger/unitiger/hydro_impl/flux.hpp
     octotiger/unitiger/hydro_impl/hydro_performance_counters.hpp
-    octotiger/unitiger/radiation/radiation_physics.hpp
-    octotiger/unitiger/radiation/radiation_physics_impl.hpp
     octotiger/test_problems/exact_sod.hpp
     octotiger/unitiger/hydro_impl/hydro_kernel_interface.hpp)
 

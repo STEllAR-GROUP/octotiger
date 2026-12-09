@@ -21,7 +21,9 @@
 constexpr int MAX_DEPTH = 30;
 constexpr int MIN_DEPTH = 10;
 
-static constexpr double eps = 16.0;
+// Su & Olson's epsilon is a_R T^4 / e_material. The stationary
+// Marshak source uses a_R T^4 = e_material in these units.
+static constexpr double eps = 1.0;
 static constexpr double kappa = MARSHAK_OPAC;
 static constexpr double c = 1.0;
 static constexpr double toler = 1.0e-10;
@@ -185,7 +187,7 @@ std::vector<double> marshak_wave(double x, double y, double z, double dx) {
 	double e = 1.0e-20;
 	u[rho_i] = u[spc_i] = 1.0;
 	u[egas_i] = e;
-	u[tau_i] = std::pow(e, grid::get_fgamma());
+	u[tau_i] = std::pow(e, 1.0 / grid::get_fgamma());
 	return u;
 
 }

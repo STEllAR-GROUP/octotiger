@@ -9,123 +9,17 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
-#include "octotiger/radiation/implicit.hpp"
+#include "octotiger/radiation/grey_source.hpp"
 #include "octotiger/radiation/opacities.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/roe.hpp"
 #include "octotiger/safe_math.hpp"
-#include "octotiger/space_vector.hpp"
 
 #include <array>
-#include <cassert>
 #include <cmath>
-#include <cstddef>
-#include <functional>
-#include <numeric>
-#include <string>
 #include <vector>
 
 namespace octotiger { namespace radiation {
-    namespace detail {
-        template <typename F>
-        real solve_energy_change(real const eg_t0, real E0, F const& test)
-        {
-            // Bisection root finding method
-            // Indices of max, mid, and min
-            real de_max = eg_t0;
-            real de_mid = 0.0;
-            real de_min = -E0;
-            // Values of max, mid, and min
-            real f_min = test(de_min);
-            real f_mid = test(de_mid);
-            // Max iterations
-            constexpr std::size_t MAX_ITERATIONS = 50;
-            // Errors
-            real const error_tolerance = 1.0e-9;
-
-            for (std::size_t i = 0; i < MAX_ITERATIONS; ++i)
-            {
-                // Root solver has converged if error is smaller that error tolerance
-                real const error =
-                    std::max(std::abs(f_mid), std::abs(f_min)) / (E0 + eg_t0);
-                if (f_mid == 0.0 || error < error_tolerance)
-                {
-                    return de_mid;
-                }
-
-                // If signs don't match, continue search in the lower half
-                if ((f_min < 0.0) != (f_mid < 0.0))
-                {
-                    de_max = de_mid;
-                    de_mid = 0.5 * (de_min + de_max);
-                    f_mid = test(de_mid);
-                }
-                // Continue search in the upper half
-                else
-                {
-                    de_min = de_mid;
-                    de_mid = 0.5 * (de_min + de_max);
-                    f_min = f_mid;
-                    f_mid = test(de_mid);
-                }
-            }
-            // Error is not smaller that error tolerance after performed iterations. Abort.
-            printf("Implicit radiation solver failed to converge\n");
-            abort();
-        }
-
-        std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
-            space_vector F0, space_vector u0, real rho, real mmw, real X,
-            real Z, real dt, real transport_c)
-        {
-            real const c = physcon().c;
-            real kp = kappa_p(rho, e0, mmw, X, Z);
-            real kr = kappa_R(rho, e0, mmw, X, Z);
-            real const rhoc2 = rho * c * c;
-
-            // In these units the conserved source sums are E_g + E and u + F:
-            // physical gas energy is scaled by rho*c^2, radiation by rho*c*c_hat.
-            real const rad_energy_scale = rho * c * transport_c;
-            E0 /= rad_energy_scale;
-            F0 = F0 / (rad_energy_scale * c);
-            e0 /= rhoc2;
-            u0 = u0 / c;
-            kp *= dt * transport_c;
-            kr *= dt * transport_c;
-
-            auto const B = [rho, mmw, c, rhoc2, rad_energy_scale](real e) {
-                return (4.0 * M_PI / c) * B_p(rho, e * rhoc2, mmw) / rad_energy_scale;
-            };
-
-            real const eg_t0 =
-                e0 + 0.5 * (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]);
-            space_vector dF;
-            real ei;
-            auto const test = [&](real de) {
-                real const E = E0 + de;
-                real const enthalpy = (4.0 / 3.0) * E;
-                real const drag = kr / (1.0 + kr * (1.0 + enthalpy));
-                real udotF = 0.0;
-                ei = e0 - de;
-                for (int d = 0; d < NDIM; d++)
-                {
-                    dF[d] = drag * (enthalpy * u0[d] - F0[d]);
-                    real const u = u0[d] - dF[d];
-                    udotF += (F0[d] + dF[d]) * u;
-                    ei += dF[d] * (u0[d] - 0.5 * dF[d]);
-                }
-                return de + kp * (E - B(std::max(ei, real(0.0)))) +
-                    (kr - 2.0 * kp) * udotF;
-            };
-
-            real const de = solve_energy_change(eg_t0, E0, test);
-            e0 = ei * rhoc2;
-            real const energy_rate_scale = rad_energy_scale / dt;
-
-            return std::make_pair(de * energy_rate_scale, dF * (energy_rate_scale * c));
-        }    // implicit_radiation_step
-    }        // namespace detail
-
     template <integer er_i, integer fx_i, integer fy_i, integer fz_i>
     void radiation_cpu_kernel(integer const d,
         std::vector<real> const& rho,
@@ -142,10 +36,9 @@ namespace octotiger { namespace radiation {
         real dt,
         real const clightinv, bool predictor = false)
     {
+        if (dt == 0.0) return;
         real const c = physcon().c;
         real const transport_c = INVERSE(clightinv);
-        real const gas_energy_weight = c * clightinv;
-        real const gas_momentum_weight = clightinv / c;
         bool const stationary_material = opts().problem == MARSHAK;
         for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i)
         {
@@ -166,11 +59,10 @@ namespace octotiger { namespace radiation {
                         - 0.5 * vx * vx * den    //
                         - 0.5 * vy * vy * den    //
                         - 0.5 * vz * vz * den;
-                    if (opts().eos == WD)
-                    {
-                        e0 -= ztwd_energy(den);
-                    }
-                    if (e0 < egas[iiih] * de_switch2)
+                    const real cold = opts().eos == WD ? ztwd_energy(den) : 0.0;
+                    e0 -= cold;
+                    const bool use_tracer = e0 < gas0 * de_switch2;
+                    if (use_tracer)
                     {
                         e0 = std::pow(tau[iiih], fgamma);
                     }
@@ -192,57 +84,46 @@ namespace octotiger { namespace radiation {
                         tau[iiih] = std::pow(std::max(egas[iiih], 0.0), INVERSE(fgamma));
                         continue;
                     }
-                    space_vector F0;
-                    space_vector u0;
-                    F0[0] = U[fx_i][iiir];
-                    F0[1] = U[fy_i][iiir];
-                    F0[2] = U[fz_i][iiir];
-                    u0[0] = vx;
-                    u0[1] = vy;
-                    u0[2] = vz;
-                    real E1 = E0;
-                    space_vector F1 = F0;
-                    space_vector u1 = u0;
-                    real e1 = e0;
+                    // Use conserved source sums in normalized units. Solve directly for
+                    // the final moments so that stiff damping retains a small residual flux.
+                    const real gas_scale = den * c * c;
+                    const real rad_scale = den * c * transport_c;
+                    const real flux_scale = c * rad_scale;
+                    const detail::source_vector q0{U[fx_i][iiir] / flux_scale,
+                        U[fy_i][iiir] / flux_scale, U[fz_i][iiir] / flux_scale};
+                    const detail::source_vector beta0{vx / c, vy / c, vz / c};
+                    // The branch's non-Marshak law has T^4 = e/rho, hence
+                    // (4 pi B/c)/rad_scale = eq_ratio * (e/gas_scale).
+                    const real eq_ratio = (4.0 * M_PI / transport_c) * dB_p_de(den, e0, mmw[iiir]);
+                    const real length = transport_c * dt;
+                    const auto opacity = [&](real thermal) {
+                        auto depth = grey_opacities(den, thermal * gas_scale, mmw[iiir], X_spc[iiir], Z_spc[iiir]);
+                        depth[0] *= length;
+                        depth[1] *= length;
+                        return depth;
+                    };
+                    const auto result = detail::grey_source_step(E0 / rad_scale, e0 / gas_scale,
+                        q0, beta0, eq_ratio, opacity);
+                    U[er_i][iiir] = result.radiation * rad_scale;
+                    U[fx_i][iiir] = result.flux[0] * flux_scale;
+                    U[fy_i][iiir] = result.flux[1] * flux_scale;
+                    U[fz_i][iiir] = result.flux[2] * flux_scale;
 
-                    auto const ddt = detail::implicit_radiation_step(E1, e1, F1,
-                        u1, den, mmw[iiir], X_spc[iiir], Z_spc[iiir], dt, transport_c);
-                    real const dE_dt = ddt.first;
-                    real const dFx_dt = ddt.second[0];
-                    real const dFy_dt = ddt.second[1];
-                    real const dFz_dt = ddt.second[2];
+                    sx[iiih] -= result.flux_exchange[0] * (den * c);
+                    sy[iiih] -= result.flux_exchange[1] * (den * c);
+                    sz[iiih] -= result.flux_exchange[2] * (den * c);
 
-                    // Accumulate derivatives
-                    U[er_i][iiir] += dE_dt * dt;
-                    U[fx_i][iiir] += dFx_dt * dt;
-                    U[fy_i][iiir] += dFy_dt * dt;
-                    U[fz_i][iiir] += dFz_dt * dt;
-
-                    egas[iiih] -= dE_dt * dt * gas_energy_weight;
-                    sx[iiih] -= dFx_dt * dt * gas_momentum_weight;
-                    sy[iiih] -= dFy_dt * dt * gas_momentum_weight;
-                    sz[iiih] -= dFz_dt * dt * gas_momentum_weight;
-
-                    // Find tau with dual energy formalism
-                    real e = egas[iiih]                         //
-                        - 0.5 * sx[iiih] * sx[iiih] * deninv    //
-                        - 0.5 * sy[iiih] * sy[iiih] * deninv    //
-                        - 0.5 * sz[iiih] * sz[iiih] * deninv;
-                    if (opts().eos == WD)
-                    {
-                        e -= ztwd_energy(den);
-                    }
-                    if (e < de_switch1 * egas[iiih])
-                    {
-                        e = e1;
-                    }
+                    const real kinetic = 0.5 * deninv * (sx[iiih] * sx[iiih] +
+                        sy[iiih] * sy[iiih] + sz[iiih] * sz[iiih]);
+                    const real gas_exchange = result.energy_exchange * gas_scale;
+                    const real thermal = result.thermal * gas_scale;
+                    // Resolve a small residual gas energy after strong emission.
+                    // A tracer-selected gas keeps the conservative total's offset.
+                    egas[iiih] = !use_tracer && gas_exchange > 0.5 * gas0 ?
+                        thermal + kinetic + cold : gas0 - gas_exchange;
+                    real e = egas[iiih] - kinetic - cold;
+                    if (e <= de_switch1 * egas[iiih]) e = thermal;
                     e = std::max(e, 0.0);
-                    if (U[er_i][iiir] <= 0.0)
-                    {
-                        printf("2231242!!! %e %e %e \n", E0, U[er_i][iiir],
-                            dE_dt * dt);
-                        abort();
-                    }
                     if (predictor)
                     {
                         // Transport reads only radiation. Keep the corrector's mean gas

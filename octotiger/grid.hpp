@@ -34,7 +34,7 @@
 //#include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/safe_real.hpp"
 
-//#include "octotiger/unitiger/hydro.hpp"
+#include "octotiger/unitiger/hydro.hpp"
 
 class struct_eos;
 
@@ -91,9 +91,6 @@ void line_of_centers_analyze(line_of_centers_t const &loc, real omega, real com,
 
 using xpoint_type = real;
 using zone_int_type = int;
-
-template<int, int, class >
-class hydro_computer;
 
 class grid {
 public:

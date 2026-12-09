@@ -1,7 +1,7 @@
 # Marshak wave regression
 
 The CPU fixture in `marshak.ini` evolves a planar radiation wave to $t=1$ on a
-uniform $32^3$ mesh. Gas motion and gravity are disabled. Radiation still
+uniform $32^3$ mesh with $\Delta x=1/32$. Gas motion and gravity are disabled. Radiation still
 exchanges energy with the material. Two tests use the same final state.
 
 - `test_problems.cpu.marshak.diff` compares every physical field and the mesh
@@ -15,6 +15,31 @@ exchanges energy with the material. Two tests use the same final state.
   sum(abs(analytic))` over all 32,768 cells.
 
 ## Why the numerical reference changed
+
+The fixture now uses face-normal PPM and the frozen-Eddington HLL flux.
+The incident radiation data are prescribed at the illuminated face. Each
+ghost cell mirrors the corresponding interior cell average about those
+data, with its flux limited to $cE$ before reconstruction.
+
+The stationary source sets $a_R T^4=e_{\rm gas}$, which requires
+$\epsilon=1$ in the Su–Olson diffusion solution. The earlier analytic
+reference used $\epsilon=16$ and therefore a different material heat
+capacity. At $t=1$ the coupled diffusion length is about 0.041.
+Changing `xscale` from 1 to 0.5 halves the cell width and leaves the
+far boundary more than 24 diffusion lengths from the illuminated face.
+[Su & Olson (1996)](https://www.sciencedirect.com/science/article/pii/0022407396845249)
+
+| Field | Quokka M1 relative L1 | Test limit |
+| --- | ---: | ---: |
+| `egas` | 0.03387 | 0.08 |
+| `tau`  | 0.03459 | 0.07 |
+| `er`   | 0.03358 | 0.09 |
+| `fx`   | 0.03174 | 0.15 |
+
+## Earlier time-integration regression
+
+The figures below describe the previous fixture at $\Delta x=1/16$ with
+the earlier analytic material law.
 
 The previous update placed two implicit material-source half-steps around
 all the SSPRK3 radiation transport substeps. The new update applies Quokka's
@@ -46,9 +71,9 @@ In the first cell next to the illuminated boundary, $F_x$ changed from
 
 ## Reproducing the reference
 
-The reference in testdata commit `fbe7341` was generated on MrCharlie with
+The reference in testdata commit `ae9e08c` was generated on MrCharlie with
 GCC 13.3, HPX 2.0.0, four HPX threads, and the CPU Release build.
-Its SHA-256 is `285ef9f5f70a2f8ab17866d9d573b369762084aee719f279df8501d035f9923e`.
+Its SHA-256 is `30eec5a16caba229c5828bd51c3a9dbe32ca9136092f5f25b0495ecd7adedc0d`.
 The Silo regression compares field values, so different object write orders
 or runtime metadata can produce a different checksum on regeneration.
 

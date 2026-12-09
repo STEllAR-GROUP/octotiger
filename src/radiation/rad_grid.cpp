@@ -3,6 +3,7 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
@@ -23,10 +24,10 @@
 #include "octotiger/radiation/kernel_interface.hpp"
 #include "octotiger/radiation/opacities.hpp"
 #include "octotiger/radiation/rad_grid.hpp"
+#include "octotiger/radiation/transport.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/roe.hpp"
 #include "octotiger/space_vector.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
@@ -170,20 +171,9 @@ void rad_grid::set_dx(real _dx) {
 }
 
 void rad_grid::set_X(const std::vector<std::vector<real>> &x) {
-	X.resize(NDIM);
-	for (integer d = 0; d != NDIM; ++d) {
-		X[d].resize(RAD_N3);
-		for (integer xi = 0; xi != RAD_NX; ++xi) {
-			for (integer yi = 0; yi != RAD_NX; ++yi) {
-				for (integer zi = 0; zi != RAD_NX; ++zi) {
-					const auto D = H_BW - RAD_BW;
-					const integer iiir = rindex(xi, yi, zi);
-					const integer iiih = hindex(xi + D, yi + D, zi + D);
-					//		printf( "%i %i %i %i %i %i \n", d, iiir, xi, yi, zi, iiih);
-					X[d][iiir] = x[d][iiih];
-				}
-			}
-		}
+	for (integer i = 0; i < INX; ++i) {
+		x_centers[i] = x[XDIM][hindex(H_BW + i, H_BW, H_BW)];
+		y_centers[i] = x[YDIM][hindex(H_BW, H_BW + i, H_BW)];
 	}
 }
 
@@ -270,7 +260,9 @@ void node_server::compute_radiation(real start_time, real dt, real omega) {
 	auto &sx = grid_ptr->get_field(sx_i);
 	auto &sy = grid_ptr->get_field(sy_i);
 	auto &sz = grid_ptr->get_field(sz_i);
-	rad_grid_ptr->set_X(grid_ptr->get_X());
+	if (omega != 0.0) {
+		rgrid->set_X(grid_ptr->get_X());
+	}
 
 	for (integer i = 0; i != nsteps; ++i) {
 		real const substep_start = start_time + i * this_dt;
@@ -294,7 +286,10 @@ T minmod(T a, T b) {
 }
 
 void rad_grid::allocate() {
-	rad_grid::dx = dx;
+#ifndef NDEBUG
+	x_centers.fill(std::numeric_limits<real>::signaling_NaN());
+	y_centers.fill(std::numeric_limits<real>::signaling_NaN());
+#endif
 	U.resize(NRF);
 	Ushad.resize(NRF);
 	flux.resize(NDIM);
@@ -332,10 +327,10 @@ void rad_grid::sanity_check() {
 		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
 			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
 				const integer iiir = rindex(xi, yi, zi);
-				if (U[er_i][iiir] <= 0.0) {
-					printf("INSANE\n");
-					//		printf("%e %i %i %i\n", U[er_i][iiir], xi, yi, zi);
-					abort();
+				const real energy = U[er_i][iiir];
+				const real norm = std::hypot(U[fx_i][iiir], U[fy_i][iiir], U[fz_i][iiir]);
+				if (!std::isfinite(energy) || !(norm <= physcon().c * energy)) {
+					throw std::runtime_error("Radiation moments outside the M1 realizability bound");
 				}
 			}
 		}
@@ -343,11 +338,61 @@ void rad_grid::sanity_check() {
 }
 
 void rad_grid::compute_flux(real omega) {
-	PROFILE()
-	;
+	PROFILE();
+	using namespace octotiger::radiation;
+	static_assert(RAD_BW >= 3 && NRF == 4);
 	const real c = physcon().c;
-	const auto &q = hydro.reconstruct(U, X, omega);
-	hydro.flux(U, q, flux, X, omega, c, c / opts().clight_rsla);
+	const real chat = c / opts().clight_rsla;
+
+	// Sweep along each face normal. The rolling PPM stencil uses three ghost
+	// layers and stores only adjacent cell and face states, independent of INX.
+	auto sweep = [&](int dim, integer start, integer stride, real mesh_speed) {
+		auto primitive = [&](int cell) -> moments {
+			const integer i = start + cell * stride;
+			const real E = U[er_i][i];
+			const real inv_cE = E > 0.0 ? 1.0 / (c * E) : 0.0;
+			return {E, U[fx_i][i] * inv_cE, U[fy_i][i] * inv_cE, U[fz_i][i] * inv_cE};
+		};
+		moments prev = primitive(RAD_BW - 2);
+		moments cell = primitive(RAD_BW - 1);
+		moments next = primitive(RAD_BW);
+		moments edge = ppm_face(primitive(RAD_BW - 3), prev, cell, next);
+		moments left;
+		for (int j = RAD_BW - 1; j <= RAD_BW + INX; ++j) {
+			const moments far = primitive(j + 2);
+			moments lower = edge;
+			edge = ppm_face(prev, cell, next, far);
+			moments upper = edge;
+			limit_ppm_edges(prev, cell, next, lower, upper);
+			if (j >= RAD_BW) {
+				// Both sides revert to donor cells if either reconstructed
+				// reduced flux reaches the light cone or E is nonpositive.
+				const bool use_ppm = left[0] > 0.0 && lower[0] > 0.0
+					&& reduced_flux_squared(left) < 1.0 && reduced_flux_squared(lower) < 1.0;
+				const auto f = m1_hll_flux(use_ppm ? left : prev, use_ppm ? lower : cell,
+					dim, c, chat, mesh_speed);
+				const integer i = start + j * stride;
+				for (int n = 0; n < NRF; ++n) {
+					flux[dim][n][i] = f[n];
+				}
+			}
+			left = upper;
+			prev = cell;
+			cell = next;
+			next = far;
+		}
+	};
+
+	for (int i = 0; i < INX; ++i) {
+		const double vx = omega == 0.0 ? 0.0 : -omega * y_centers[i];
+		const double vy = omega == 0.0 ? 0.0 :  omega * x_centers[i];
+		for (int j = 0; j < INX; ++j) {
+			const int a = i + RAD_BW, b = j + RAD_BW;
+			sweep(XDIM, rindex(0, a, b), DX, vx);
+			sweep(YDIM, rindex(a, 0, b), DY, vy);
+			sweep(ZDIM, rindex(a, b, 0), DZ, 0.0);
+		}
+	}
 }
 
 void rad_grid::change_units(real m, real l, real t, real k) {
@@ -368,11 +413,12 @@ void rad_grid::change_units(real m, real l, real t, real k) {
 void rad_grid::advance(real dt, real beta) {
 	const real l = dt * INVERSE(dx);
 	const integer D[3] = { DX, DY, DZ };
-	for (integer f = 0; f != NRF; ++f) {
-		for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
-			for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
-				for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
-					const integer iii = rindex(xi, yi, zi);
+	const real c = physcon().c;
+	for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
+		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
+			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
+				const integer iii = rindex(xi, yi, zi);
+				for (integer f = 0; f != NRF; ++f) {
 					const real &u0 = U0[f][iii];
 					real u1 = U[f][iii];
 					for (integer d = 0; d != NDIM; ++d) {
@@ -380,12 +426,58 @@ void rad_grid::advance(real dt, real beta) {
 					}
 					U[f][iii] = u0 * (1.0 - beta) + beta * u1;
 				}
+
+				// Quokka enforces realizability on the transport result before
+				// either implicit solve. Use physical c because U stores physical F.
+				auto &energy = U[er_i][iii];
+				auto &fx = U[fx_i][iii];
+				auto &fy = U[fy_i][iii];
+				auto &fz = U[fz_i][iii];
+				if (energy <= 0.0) {
+					energy = fx = fy = fz = 0.0;
+					continue;
+				}
+				const real limit = c * energy;
+				// Diffusive cells satisfy the bound by inspection.
+				if (std::max({std::abs(fx), std::abs(fy), std::abs(fz)}) > limit / std::sqrt(3.0)) {
+					const real norm = std::hypot(fx, fy, fz);
+					if (norm > limit) {
+						const real scale = (1.0 - 20.0 * std::numeric_limits<real>::epsilon()) * (limit / norm);
+						fx *= scale;
+						fy *= scale;
+						fz *= scale;
+					}
+				}
 			}
 		}
 	}
 }
 
 void rad_grid::set_physical_boundaries(geo::face face, real t) {
+	if (face == FXM && opts().problem == MARSHAK) {
+		// The Su-Olson data are values at the illuminated face. Reflect
+		// each interior average about that value to fill the PPM stencil.
+		real wall_energy = 1.0e-10, wall_flux = 0.0;
+		if (t > 0.0) {
+			const auto wall = marshak_wave_analytic(-opts().xscale, 0.0, 0.0, t);
+			wall_energy = std::max(wall[opts().n_fields + er_i], 1.0e-10);
+			wall_flux = wall[opts().n_fields + fx_i];
+		}
+		const real c = physcon().c;
+		for (integer i = 0; i < RAD_BW; ++i) {
+			for (integer j = 0; j < RAD_NX; ++j) {
+				for (integer k = 0; k < RAD_NX; ++k) {
+					const integer ghost = rindex(i, j, k);
+					const integer interior = rindex(2 * RAD_BW - 1 - i, j, k);
+					const real energy = std::max(0.0, 2.0 * wall_energy - U[er_i][interior]);
+					U[er_i][ghost] = energy;
+					U[fx_i][ghost] = std::clamp(2.0 * wall_flux - U[fx_i][interior], -c * energy, c * energy);
+					U[fy_i][ghost] = U[fz_i][ghost] = 0.0;
+				}
+			}
+		}
+		return;
+	}
 	for (integer i = 0; i != RAD_NX; ++i) {
 		for (integer j = 0; j != RAD_NX; ++j) {
 			for (integer k = 0; k != RAD_BW; ++k) {
@@ -421,18 +513,7 @@ void rad_grid::set_physical_boundaries(geo::face face, real t) {
 				}
 				switch (face) {
 				case 0:
-					if (opts().problem == MARSHAK) {
-						if (t > 0) {
-							auto u = marshak_wave_analytic(-opts().xscale, 0, 0, t);
-							U[fx_i][iii1] = u[opts().n_fields + fx_i];
-							U[er_i][iii1] = std::max(u[opts().n_fields + er_i], 1.0e-10);
-						} else {
-							U[fx_i][iii1] = 0.0;
-							U[er_i][iii1] = 1.0e-10;
-						}
-					} else {
-						U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
-					}
+					U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
 					break;
 				case 1:
 					U[fx_i][iii1] = std::max(U[fx_i][iii1], 0.0);
@@ -612,12 +693,20 @@ hpx::future<void> node_server::exchange_interlevel_rad_data() {
 	return hpx::make_ready_future();
 }
 
+// A restart can contain levels deeper than the configured refinement limit.
+// Keep transverse ghosts on such trees for coarse-to-fine interpolation.
+static bool radiation_face_ghosts_only(integer level) {
+	return level == opts().max_level && opts().restart_filename.empty();
+}
+
 void node_server::collect_radiation_bounds(real time) {
 
 	rad_grid_ptr->clear_amr();
+	// Face-normal PPM only reads face ghosts. Coarser levels also supply
+	// transverse stencil values for prolongation to their children.
+	const bool faces_only = radiation_face_ghosts_only(my_location.level());
 	for (auto const &dir : geo::direction::full_set()) {
-		if (!neighbors[dir].empty()) {
-			const integer width = H_BW;
+		if ((!faces_only || dir.is_face()) && !neighbors[dir].empty()) {
 			auto bdata = rad_grid_ptr->get_boundary(dir);
 			neighbors[dir].send_rad_boundary(std::move(bdata), dir.flip(), rcycle);
 		}
@@ -626,7 +715,7 @@ void node_server::collect_radiation_bounds(real time) {
 	std::array<future<void>, geo::direction::count()> results;
 	integer index = 0;
 	for (auto const &dir : geo::direction::full_set()) {
-		if (!(neighbors[dir].empty() && my_location.level() == 0)) {
+		if ((!faces_only || dir.is_face()) && !(neighbors[dir].empty() && my_location.level() == 0)) {
 			results[index++] = sibling_rad_channels[dir].get_future(rcycle).then(
 			hpx::annotated_function([this, dir](future<sibling_rad_type> &&f) -> void {
 				auto &&tmp = GET(f);
@@ -824,10 +913,11 @@ void rad_grid::set_restrict(const std::vector<real> &data, const geo::octant &oc
 void node_server::send_rad_amr_bounds() {
 	if (is_refined) {
 		constexpr auto full_set = geo::octant::full_set();
+		const bool child_faces_only = radiation_face_ghosts_only(my_location.level() + 1);
 		for (auto &ci : full_set) {
 			const auto &flags = amr_flags[ci];
 			for (auto &dir : geo::direction::full_set()) {
-				if (flags[dir]) {
+				if (flags[dir] && (!child_faces_only || dir.is_face())) {
 					std::array<integer, NDIM> lb, ub;
 					std::vector<real> data;
 					get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
@@ -909,11 +999,6 @@ void rad_grid::complete_rad_amr_boundary() {
 
 	using oct_array = std::array<std::array<std::array<double, 2>, 2>, 2>;
 	static thread_local std::vector<std::vector<oct_array>> Uf(NRF, std::vector<oct_array> (HS_N3));
-
-	std::array<double, NDIM> xmin;
-	for (int dim = 0; dim < NDIM; dim++) {
-		xmin[dim] = X[dim][0];
-	}
 
 	const auto limiter = [](double a, double b) {
 		return minmod_theta(a, b, 64. / 37.);

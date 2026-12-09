@@ -1,5 +1,29 @@
 # Program Options
 
+## Grey M1 radiation
+
+Set `radiation=on` and `rad_implicit=on` for transport and matter coupling.
+With `rad_implicit=off`, only transport advances the radiation moments.
+The four fields are radiation energy density `er` and physical fluxes `fx`,
+`fy`, and `fz`. Set `clight_rsla` to the ratio of physical to transport light
+speed, $c/\hat c$. Its default of one uses the physical speed of light.
+
+The transport solver reconstructs $E$ and $\mathbf F/(cE)$ along each face
+normal with monotone PPM. A face falls back to both donor cell averages
+when either reconstructed energy is nonpositive or either reduced flux
+reaches unit magnitude. HLL uses the Levermore M1 pressure tensor and
+frozen-Eddington wave speeds. [Quokka transport method](https://academic.oup.com/mnras/article/512/1/1430/6530656)
+
+Each radiation substep uses a PD-ARS predictor and corrector. Their local
+backward-Euler solves use intervals $\Delta t$ and $\Delta t/2$.
+The mixed-frame source includes terms through order $(v/c)^2$, uses the
+Planck mean for energy exchange and the Rosseland mean for momentum
+exchange, and evaluates both at the updated thermal state. The conserved
+source sums are $E_{\rm gas}+(c/\hat c)E$ and
+$\rho\mathbf v+\mathbf F/(c\hat c)$. The Marshak problem constrains the
+material to remain at rest and uses its linear thermal exchange law.
+[Quokka IMEX scheme and four-force equations](https://arxiv.org/abs/2404.08247)
+
 ## Inspecting hydro ghost zones in SILO
 
 Set `silo_ghost_zones=1` in a configuration file or pass

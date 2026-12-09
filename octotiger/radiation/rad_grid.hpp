@@ -12,14 +12,11 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/io/silo.hpp"
-#include "octotiger/unitiger/hydro.hpp"
-#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
-#include "octotiger/unitiger/hydro_impl/flux.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics.hpp"
-//#include "octotiger/sphere_points.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -43,10 +40,9 @@ private:
 	std::vector<std::vector<real>> U;
 	std::array<std::vector<real>, NRF> U0;
 	std::vector<std::vector<std::vector<real>>> flux;
-	std::array<std::array<std::vector<real>*, NDIM>, NDIM> P;
-	std::vector<std::vector<real>> X;
+	// A rotating face needs only its transverse Cartesian cell center.
+	std::array<real, INX> x_centers, y_centers;
 	std::vector<real> mmw, X_spc, Z_spc;
-	hydro_computer<NDIM,INX,radiation_physics<NDIM>> hydro;
 public:
 	static void static_init();
 	static std::vector<std::string> get_field_names();
@@ -68,8 +64,6 @@ public:
 	void compute_flux(real);
 	void initialize_erad(const std::vector<safe_real> rho, const std::vector<safe_real> tau);
 	void set_dx(real dx);
-	//void compute_fEdd();
-	void compute_fluxes();
 	void advance(real dt, real beta);
 	// Quokka PD-ARS, epsilon = 0 (He et al. 2024, Eqs. 28-29).
 	template<class Transport, class Source>
@@ -77,6 +71,8 @@ public:
 		prepare_flux(0.0);
 		store();
 		advance(dt, 1.0);
+		// The next transport reads only the radiation predictor. The source
+		// can therefore keep the corrector's half-weighted gas state in place.
 		source(dt, true);
 		prepare_flux(dt);
 		advance(dt, 0.5);

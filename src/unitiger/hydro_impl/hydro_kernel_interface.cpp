@@ -10,6 +10,8 @@
 #include <hpx/kokkos.hpp>
 #endif
 #include "octotiger/unitiger/hydro_impl/hydro_kernel_interface.hpp"
+#include "octotiger/unitiger/hydro_impl/flux.hpp"
+#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
 #include "octotiger/unitiger/hydro_impl/flux_kernel_interface.hpp"
 #include "octotiger/unitiger/hydro_impl/hydro_performance_counters.hpp"
 #ifdef OCTOTIGER_HAVE_KOKKOS
