@@ -10,6 +10,34 @@ From <https://doi.org/10.1145/3204919.3204938>:
 > high-level C++ libraries, specifically HPX and Vc, which allows its use on
 > different hardware platforms.
 
+## Uniform-grid DG hydro in Unitiger
+
+`unitiger --dg4` evolves the five ideal-gas Euler conserved variables on a uniform
+three-dimensional unit cube. Each cell has 20 Legendre modes of total degree
+at most three. The ADER predictor differentiates Euler fluxes to construct all
+35 cubic space–time modes. The corrector uses four Gauss–Lobatto points in each
+coordinate and one shared HLLC numerical flux per face quadrature point.
+
+```sh
+unitiger --dg4 --problem sod --cells 16 --time 0.1 --output sod.csv
+unitiger --dg4 --problem wave --cells 16 --time 0.03
+```
+
+The planar Sod tube uses outflow boundaries. The diagonal entropy wave and
+uniform-state problems use periodic boundaries. `--cells` is the number of
+cells per axis. `--cfl` multiplies the cubic DG timestep based on the sum of
+the directional maximum wave speeds and the factor seven. The optional CSV
+contains final cell means. The wave run also reports cell-mean density error.
+
+The post-update Persson sensor compares the mass-weighted energy in the cubic
+shell to the total modal energy of each conserved field. A ratio above
+`3^-4` triggers truncation to linear order. Neighboring candidate means bound
+the primitive slopes with minmod parameter `4/3`. A separate density and
+pressure limiter scales deviations toward an admissible mean at the spatial
+Lobatto nodes and predictor center, and at the space–time quadrature nodes.
+Its density and pressure thresholds are relative to the mean (`10^-12`). A step that
+produces an inadmissible mean is retried with a smaller timestep.
+
 ## Build Status [master]
 
 #### Jenkins - All CPU / GPU node-level tests for the 8 major build configurations:

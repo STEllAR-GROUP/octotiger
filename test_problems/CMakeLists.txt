@@ -3,6 +3,12 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+add_executable(unitiger_dg4_test dg4.cpp)
+target_include_directories(unitiger_dg4_test PRIVATE ${PROJECT_SOURCE_DIR})
+add_test(NAME unitiger_dg4 COMMAND unitiger_dg4_test)
+add_test(NAME unitiger_dg4_cli COMMAND unitiger --dg4 --problem uniform --cells 2 --time 0.01)
+set_tests_properties(unitiger_dg4_cli PROPERTIES PASS_REGULAR_EXPRESSION "limited_cell_updates=0 mass=1")
+
 add_subdirectory(eos)
 add_subdirectory(fmm)
 add_subdirectory(silo_ghosts)

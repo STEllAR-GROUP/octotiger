@@ -5,6 +5,7 @@
 
 #include <cfenv>
 #include <ctime>
+#include <string>
 
 //#include <hpx/hpx_init.hpp>
 
@@ -21,6 +22,10 @@
 #include "octotiger/unitiger/hydro_impl/boundaries.hpp"
 #include "octotiger/unitiger/hydro_impl/advance.hpp"
 #include "octotiger/unitiger/hydro_impl/output.hpp"
+
+namespace unitiger_dg4 {
+int run(int argc, char** argv);
+}
 
 static constexpr double tmax = 1.0;
 static constexpr safe_real dt_out = tmax / 100;
@@ -169,6 +174,9 @@ void run_test(typename PHYS::test_type problem, bool writingForTest) {
 int main(int argc, char *argv[]) {
 	octotiger::debug::stacktrace_handler stacktrace;
 	stacktrace.install();
+	if (argc > 1 && std::string(argv[1]) == "--dg4") {
+		return unitiger_dg4::run(argc, argv);
+	}
 	//feenableexcept(FE_DIVBYZERO);
 	//feenableexcept(FE_INVALID);
 	//feenableexcept(FE_OVERFLOW);

@@ -669,6 +669,11 @@ if(OCTOTIGER_WITH_KOKKOS)
   target_compile_definitions(octotiger PUBLIC OCTOTIGER_HAVE_KOKKOS)
 endif()
 
+# The DG admissibility checks and step retries require IEEE finite arithmetic.
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  set_property(SOURCE src/unitiger/dg4.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-fast-math)
+endif()
+
 # Unitiger executable
 add_hpx_executable(
   unitiger
@@ -676,6 +681,7 @@ add_hpx_executable(
     Silo::silo hydrolib octolib
   SOURCES
     src/unitiger/main.cpp
+    src/unitiger/dg4.cpp
   HEADERS
     ${hydro_header_files}
 )
