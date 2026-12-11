@@ -192,22 +192,44 @@ void project_star_cell(const test_problems::polytropic_star& model,
                 gas[m*stride]+=projection*(sample.energy-mean_egas);
             }
         }
+        // All three bounds are linear in (rho,E). A common contraction
+        // retains both means and the density/energy correlation.
+        std::array<double,3> near,far;
+        for (int d=0;d<3;++d) {
+            near[d]=std::max(std::abs(center[d])-dx/2,0.);
+            far[d]=std::abs(center[d])+dx/2;
+        }
+        const auto inner=model.cell_average(near[0],near[1],near[2],0);
+        const auto outer=model.cell_average(far[0],far[1],far[2],0);
+        // The polytropic E/rho decreases radially. Where the model sets
+        // a constant energy floor, E/rho increases towards the atmosphere.
+        const double maximum=std::max({inner.energy/inner.density,outer.energy/outer.density,
+            mean_egas/mean_rho});
+        const double rho_floor=std::min(mean_rho,atmosphere.density);
+        const double energy_floor=std::min(mean_egas,atmosphere.energy);
+        const double slack=std::max(0.,std::fma(maximum,mean_rho,-mean_egas));
+        double rho_bound=mean_rho-rho_floor,energy_bound=mean_egas-energy_floor,envelope_bound=slack;
+        for (int m=1;m<modes;++m) {
+            const double r=state[m*stride],e=gas[m*stride];
+            rho_bound-=std::abs(r);
+            energy_bound-=std::abs(e);
+            envelope_bound-=std::abs(std::fma(-maximum,r,e));
+        }
+        if (rho_bound<0 || energy_bound<0 || envelope_bound<0) {
+            double theta=1;
+            for (const auto& row:check_points(nodes)) {
+                const double rho=eval(state,stride,row),energy=eval(gas,stride,row);
+                if (rho<rho_floor) theta=std::min(theta,(mean_rho-rho_floor)/(mean_rho-rho));
+                if (energy<energy_floor) theta=std::min(theta,(mean_egas-energy_floor)/(mean_egas-energy));
+                const double excess=std::fma(-maximum,rho,energy);
+                if (excess>0) theta=std::min(theta,slack/(slack+excess));
+            }
+            if (theta<1) {
+                scale(state,stride,retreat*theta);
+                scale(gas,stride,retreat*theta);
+            }
+        }
     }
-    // The Lane-Emden atmosphere is a bound on the prescribed profile.
-    // Keep the supplied mean even if a different restart profile is used.
-    // Scaling only the nonconstant modes prevents the rescaled HLLC states
-    // from dividing by spurious near-zero reference traces at the surface.
-    auto enforce_atmosphere=[&](double* coeff,double floor) {
-        const double mean=coeff[0];
-        if (mean<floor || mean-variation(coeff,stride)>=floor) return;
-        double smallest=mean;
-        for (const auto& row:check_points(nodes))
-            smallest=std::min(smallest,eval(coeff,stride,row));
-        if (smallest<floor)
-            scale(coeff,stride,retreat*(mean-floor)/(mean-smallest));
-    };
-    enforce_atmosphere(state,atmosphere.density);
-    enforce_atmosphere(gas,atmosphere.energy);
     if (reference)
         for (int m=0; m<modes; ++m) reference[m*stride]=(gamma-1)*gas[m*stride];
     limit_positive_cell(state,stride,gamma,reference,nodes);

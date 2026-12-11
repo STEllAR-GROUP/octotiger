@@ -132,6 +132,27 @@ void coarse_star_atmosphere() {
     check(u[0]==mean.density && u[4*modes*stride]==mean.energy,"Changed coarse stellar averages");
 }
 
+void specific_energy_envelope() {
+    // This archive cell at the stellar surface gave e/rho=238.5 under
+    // independent density and energy limiting, while the center gives 0.0088.
+    const double dx=1./256;
+    const std::array<double,3> center{-.087890625,-.060546875,.064453125};
+    octotiger::test_problems::polytropic_star model(1.5,.03421139163291,.125,.0001220703125,
+        1.,1.e-10,0.,gamma_star,1.);
+    const auto mean=model.cell_average(center[0],center[1],center[2],dx);
+    const auto inner=model.cell_average(std::abs(center[0])-dx/2,std::abs(center[1])-dx/2,
+        std::abs(center[2])-dx/2,0.);
+    for (auto rule:{node_rule::legendre,node_rule::lobatto}) {
+        state_array u;
+        project_star_cell(model,center,dx,mean.density,mean.energy,u.data(),stride,gamma_star,nullptr,rule);
+        check(u[0]==mean.density && u[4*modes*stride]==mean.energy,"Changed stellar-surface means");
+        sample_points([&](const auto& x) {
+            const double rho=evaluate(u.data(),x),energy=evaluate(u.data()+4*modes*stride,x);
+            check(energy<=rho*(inner.energy/inner.density)*(1+1.e-8),"Created a hot stellar surface node");
+        });
+    }
+}
+
 void quarter_face() {
     // This polynomial is positive on all unsplit Gauss faces, volume nodes
     // and Lobatto nodes but negative at a quarter-face integration point.
@@ -193,6 +214,7 @@ void thermal_stage() {
 int main() {
     star_surface();
     coarse_star_atmosphere();
+    specific_energy_envelope();
     quarter_face();
     thermal_stage();
     std::puts("Pan stellar means, volume/face/mortar states, child means, and conservative thermal limiting passed");
