@@ -341,7 +341,7 @@ double advance_cuda(double* host_state,int n,double dx,double gamma,double dt,in
     const dim3 tile(32,8);
     const dim3 tiles((cells+31)/32,(dofs+31)/32);
     transpose<true><<<tiles,tile>>>(first.get(),base.get(),cells);
-    if (invalid) preserve_positivity<<<cells,threads>>>(base.get(),table.get(),gamma,invalid.get());
+    if (invalid) periodic_euler_positivity_cuda(base.get(),cells,gamma,options.nodes,true,invalid.get());
     check(cudaGetLastError());
     check(cudaDeviceSynchronize());
     ensure_admissible(invalid.get());
@@ -365,13 +365,11 @@ double advance_cuda(double* host_state,int n,double dx,double gamma,double dt,in
     };
     auto limit=[&](double* u,double* scratch,bool predictor) {
         if (!limited) return;
-        if (predictor) preserve_positivity<<<cells,threads>>>(u,table.get(),gamma,invalid.get());
-        else if (options.limiter==modal_limiter::oe)
-            periodic_oe(u,scratch,table.get(),n,dx,gamma,dt,invalid.get());
-        else {
-            limit_linear_periodic_cuda(u,scratch,n,gamma,true,invalid.get());
-            preserve_positivity<<<cells,threads>>>(u,table.get(),gamma,invalid.get());
+        if (!predictor) {
+            if (options.limiter==modal_limiter::oe) periodic_oe(u,scratch,n,dx,gamma,dt);
+            else limit_linear_periodic_cuda(u,scratch,n,gamma,true,invalid.get());
         }
+        periodic_euler_positivity_cuda(u,cells,gamma,options.nodes,true,invalid.get());
     };
     periodic_time_steps(base.get(),first.get(),second.get(),elements,dt,steps,options.integrator,
         extra,map,copy,evaluate,limit);

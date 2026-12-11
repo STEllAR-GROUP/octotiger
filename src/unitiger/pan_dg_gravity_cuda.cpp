@@ -522,6 +522,36 @@ __global__ void limit_stage(double* state,double* gas,const quadrature* table,si
     }
 }
 
+__global__ void positive_euler(double* u,int cells,double gamma,node_rule rule,
+        bool cell_major,int* invalid,const int* selected) {
+    __shared__ double coeff[fields*modes],factors[threads];
+    const int t=threadIdx.x,c=selected ? selected[blockIdx.x] : blockIdx.x;
+    const size_type stride=cell_major ? 1 : cells,offset=cell_major ? size_type(c)*fields*modes : c;
+    if (t<fields*modes) coeff[t]=u[offset+t*stride];
+    __syncthreads();
+    double mean[fields];
+    for (int f=0;f<fields;++f) mean[f]=coeff[f*modes];
+    double theta=1;
+    for (int q=t;q<nodes*(1+(rule==node_rule::lobatto));q+=threads) {
+        const auto* data=leaf_table(q<nodes ? node_rule::legendre : node_rule::lobatto);
+        double point[fields];
+        for (int f=0;f<fields;++f) {
+            double v=mean[f];
+            for (int m=1;m<modes;++m) v+=coeff[f*modes+m]*data->basis_value[m][q%nodes];
+            point[f]=v;
+        }
+        theta=fmin(theta,positivity_point(mean,point,gamma));
+    }
+    factors[t]=theta;
+    __syncthreads();
+    for (int s=threads/2;s;s/=2) {
+        if (t<s) factors[t]=fmin(factors[t],factors[t+s]);
+        __syncthreads();
+    }
+    if (factors[0]<0) { if (!t) atomicExch(invalid,1); }
+    else if (factors[0]<1 && t<fields*modes && t%modes)
+        u[offset+t*stride]=factors[0]*coeff[t];
+}
 __global__ void divide_pressure(double* out,const double* p,size_type count,double gamma) {
     const size_type i=size_type(blockIdx.x)*blockDim.x+threadIdx.x;
     if (i<count) out[i]=p[i]/(gamma-1);
@@ -986,6 +1016,10 @@ void copy_fv_device(double* dst,const double* src,size_type size) {
 }
 } // namespace
 
+void periodic_euler_positivity_cuda(double* state,int cells,double gamma,node_rule rule,
+        bool cell_major,int* invalid,const int* selected,int selected_count) {
+    positive_euler<<<selected ? selected_count : cells,threads>>>(state,cells,gamma,rule,cell_major,invalid,selected);
+}
 double advance_fv_euler_cuda(double* state,int n,double dx,double gamma,double dt,
         int steps,bool analytic,const evolution_options& options) {
     const int cells=n*n*n;
@@ -1004,8 +1038,7 @@ double advance_fv_euler_cuda(double* state,int n,double dx,double gamma,double d
             map_fv_device(size,repair_fv_thermal{sub,nullptr,nullptr,nullptr,selected,cells,gamma,invalid.get()});
             map_fv_device(size*fields,restore_fv_field{selected,sub,u,cells});
         }
-        limit_stage<true><<<size,threads>>>(u,nullptr,nullptr,cells,gamma,invalid.get(),options.nodes,selected);
-        limit_stage<false><<<size,threads>>>(u,u+4*span,nullptr,cells,gamma,invalid.get(),options.nodes,selected);
+        periodic_euler_positivity_cuda(u,cells,gamma,options.nodes,false,invalid.get(),selected,size);
     };
     auto filter=[&](double* u,double* scratch,bool predictor) {
         if (!limited) return;

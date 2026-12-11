@@ -29,7 +29,7 @@ int main() {
             const double w=std::sin(0.13*(f*modes+m+3)*(c+2));
             input[(f*modes+m)*cells+c]=m==0 ? uniform[f]+0.09*w : 0.003*w;
         }
-    for (int option=0; option<5; ++option) {
+    for (int option=0; option<9; ++option) {
         const bool analytic=option==1, oe=option>=2;
         // A positive mean with negative energy at one face must be limited
         // before the first Riemann solve.
@@ -51,15 +51,25 @@ int main() {
         }
         std::copy_n(input.get(),count,simd.get());
         std::copy_n(input.get(),count,cuda.get());
-        advance_simd(simd.get(),n,2.0/n,1.4,0.0025,2,1,analytic,oe);
-        advance_cuda(cuda.get(),n,2.0/n,1.4,0.0025,2,analytic,oe);
+        evolution_options settings;
+        settings.limiter=oe ? modal_limiter::oe : modal_limiter::none;
+        if (option>=5) {
+            settings.nodes=node_rule::lobatto;
+            settings.limiter=option==6 || option==8 ? modal_limiter::oe : modal_limiter::linear;
+            settings.fallback=option==5 || option==8 ? fv_fallback::off :
+                option==6 ? fv_fallback::always : fv_fallback::automatic;
+        }
+        const double dt=option>=5 ? .0001 : .0025;
+        advance_simd(simd.get(),n,2.0/n,1.4,dt,2,1,analytic,settings);
+        advance_cuda(cuda.get(),n,2.0/n,1.4,dt,2,analytic,settings);
         double error=0.0;
         for (int i=0; i<count; ++i) {
             const double diff=std::abs(simd[i]-cuda[i]);
             if (!std::isfinite(diff)) return 1;
             error=std::max(error,diff);
         }
-        std::printf("analytic=%d OE=%d maximum coefficient difference %.4g\n",analytic,oe,error);
+        std::printf("analytic=%d %s %s %s maximum coefficient difference %.4g\n",analytic,
+            node_names[int(settings.nodes)],limiter_names[int(settings.limiter)],fallback_names[int(settings.fallback)],error);
         if (error>2.e-12) return 1;
         if (!analytic) for (int f=0; f<fields; ++f) {
             double change=0.0;

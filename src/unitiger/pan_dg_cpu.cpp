@@ -5,7 +5,6 @@
 #include "octotiger/unitiger/pan_dg_wave.hpp"
 #include "octotiger/unitiger/pan_periodic_fv.hpp"
 #include "octotiger/unitiger/pan_linear.hpp"
-#include "octotiger/gravity/pan_projection.hpp"
 #include <array>
 #include <chrono>
 #include <string>
@@ -214,8 +213,7 @@ double advance_simd(double* state,int n,double dx,double gamma,double dt,
     if (threads != 1) throw std::invalid_argument("this build supports one DG CPU thread");
 #endif
     auto ensure_positive=[&](double* u) {
-        if (options.nodes==node_rule::legendre) apply_positivity(u,n,gamma,threads);
-        else for (std::size_t c=0;c<cells;++c) limit_positive_cell(u+c,cells,gamma,nullptr,options.nodes);
+        apply_periodic_positivity(u,n,gamma,threads,options.nodes);
     };
     if (limited) ensure_positive(state);
     const auto count=cells*fields*modes;
@@ -278,8 +276,7 @@ double advance_simd(double* state,int n,double dx,double gamma,double dt,
                 repair_fv_thermal{sub,nullptr,nullptr,nullptr,selected,int(cells),gamma,nullptr}(id);
             }
             map(size*fields,restore_fv_field{selected,sub,u,int(cells)});
-            for (int id=0;id<size;++id)
-                limit_positive_cell(u+selected[id],cells,gamma,nullptr,options.nodes);
+            apply_periodic_positivity(u,n,gamma,threads,options.nodes,selected,size);
         };
         periodic_fv_steps(state,cells,gamma,dt,steps,options.integrator,allocate_field,map,
             copy,energy,choose,host_fv_indices,mixed,limit,positive);

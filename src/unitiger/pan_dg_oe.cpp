@@ -10,30 +10,30 @@ namespace octotiger::pan_dg {
 namespace {
 struct limiter_basis {
     alignas(64) double phi[modes-1][quadrature_points];
-    constexpr limiter_basis() : phi{} {
+    constexpr limiter_basis(node_rule rule) : phi{} {
         for (int q=0; q<quadrature_points; ++q) {
             double x[3]{};
-            quadrature_position(q,x);
+            quadrature_position(q,x,rule);
             for (int m=1; m<modes; ++m) phi[m-1][q]=basis(m,x[0],x[1],x[2]);
         }
     }
 };
-constexpr limiter_basis quadrature{};
+constexpr limiter_basis quadrature{node_rule::legendre},lobatto{node_rule::lobatto};
 
 // Consecutive points occupy a SIMD vector. Modal sums retain their original
 // order and zero modes have no work on locally constant solution components.
-bool sample_field(const double* u, std::size_t stride, double constant, double* values) {
+bool sample_field(const double* u, std::size_t stride, double constant, double* values,const limiter_basis& points=quadrature) {
     int first=1;
     while (first<modes && u[first*stride]==0.0) ++first;
     if (first==modes) return false;
     const double initial=u[first*stride];
 #pragma omp simd
-    for (int q=0; q<quadrature_points; ++q) values[q]=constant+initial*quadrature.phi[first-1][q];
+    for (int q=0; q<quadrature_points; ++q) values[q]=constant+initial*points.phi[first-1][q];
     for (int m=first+1; m<modes; ++m) {
         const double coeff=u[m*stride];
         if (coeff==0.0) continue;
 #pragma omp simd
-        for (int q=0; q<quadrature_points; ++q) values[q]+=coeff*quadrature.phi[m-1][q];
+        for (int q=0; q<quadrature_points; ++q) values[q]+=coeff*points.phi[m-1][q];
     }
     return true;
 }
@@ -48,7 +48,7 @@ double maximum_deviation(const double* u, std::size_t stride, double global_mean
     return maximum;
 }
 
-double positivity_factor(const double* cell, std::size_t count, double gamma) {
+double positivity_factor(const double* cell, std::size_t count, double gamma,node_rule rule) {
     double mean[fields], variation[fields];
     for (int f=0; f<fields; ++f) {
         mean[f]=cell[f*modes*count];
@@ -69,15 +69,17 @@ double positivity_factor(const double* cell, std::size_t count, double gamma) {
         return 1.0;
 
     alignas(64) double samples[fields][quadrature_points];
-    for (int f=0; f<fields; ++f) {
-        if (!sample_field(cell+f*modes*count,count,mean[f],samples[f]))
-            std::fill_n(samples[f],quadrature_points,mean[f]);
-    }
     double theta=1.0;
-    for (int point=0; point<quadrature_points; ++point) {
-        double u[fields];
-        for (int f=0; f<fields; ++f) u[f]=samples[f][point];
-        theta=std::min(theta,positivity_point(mean,u,gamma));
+    for (int set=0;set<=(rule==node_rule::lobatto);++set) {
+        const auto& table=set ? lobatto : quadrature;
+        for (int f=0;f<fields;++f)
+            if (!sample_field(cell+f*modes*count,count,mean[f],samples[f],table))
+                std::fill_n(samples[f],quadrature_points,mean[f]);
+        for (int q=0;q<quadrature_points;++q) {
+            double u[fields];
+            for (int f=0;f<fields;++f) u[f]=samples[f][q];
+            theta=std::min(theta,positivity_point(mean,u,gamma));
+        }
     }
     return theta;
 }
@@ -88,19 +90,24 @@ double oe_deviation(const double* field,std::size_t stride,double global_mean) {
 }
 
 void apply_positivity(double* state, int n, double gamma, int threads) {
+    apply_periodic_positivity(state,n,gamma,threads,node_rule::legendre);
+}
+void apply_periodic_positivity(double* state,int n,double gamma,int threads,node_rule rule,
+        const int* selected,int selected_count) {
     const auto count=cell_count(n);
-    auto theta=allocate_field(count);
+    const auto size=selected ? std::size_t(selected_count) : count;
+    auto theta=allocate_field(size);
     bool invalid=false, limited=false;
 #pragma omp parallel for num_threads(threads) if(threads>1) schedule(static) reduction(||:invalid,limited)
-    for (std::size_t i=0; i<count; ++i) {
-        theta[i]=positivity_factor(state+i,count,gamma);
+    for (std::size_t i=0; i<size; ++i) {
+        theta[i]=positivity_factor(state+(selected ? selected[i] : i),count,gamma,rule);
         invalid|=theta[i]<0.0;
         limited|=theta[i]<1.0;
     }
     if (invalid) throw std::domain_error("Pan DG positivity limiter requires finite data and a positive cell mean");
     if (!limited) return;
 #pragma omp parallel for num_threads(threads) if(threads>1) schedule(static)
-    for (std::size_t i=0; i<count; ++i) scale_modes(state+i,count,theta[i]);
+    for (std::size_t i=0; i<size; ++i) scale_modes(state+(selected ? selected[i] : i),count,theta[i]);
 }
 
 void apply_gravity_oe(double* state,double* scratch,const double* rho_eq,const double* total_eq,

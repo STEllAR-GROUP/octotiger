@@ -1,7 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 
-#include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_nodes.hpp"
 #include <cstddef>
 #include <limits>
 
@@ -23,13 +23,13 @@ UNITIGER_HD constexpr double legendre_partial(int n, int order, double x) {
 
 inline constexpr int quadrature_points=nq*nq*nq+6*nq*nq;
 
-UNITIGER_HD constexpr void quadrature_position(int point, double* x) {
+UNITIGER_HD constexpr void quadrature_position(int point, double* x,node_rule rule=node_rule::legendre) {
     if (point < nq*nq*nq) {
-        x[0]=node(point/(nq*nq)); x[1]=node(point/nq%nq); x[2]=node(point%nq);
+        x[0]=node(point/(nq*nq),rule); x[1]=node(point/nq%nq,rule); x[2]=node(point%nq,rule);
     } else {
         const int face=(point-nq*nq*nq)/(nq*nq), axis=face/2;
         x[axis]=face%2 ? 1.0 : -1.0;
-        x[(axis+1)%3]=node(point/nq%nq); x[(axis+2)%3]=node(point%nq);
+        x[(axis+1)%3]=node(point/nq%nq,rule); x[(axis+2)%3]=node(point%nq,rule);
     }
 }
 
@@ -202,6 +202,8 @@ UNITIGER_HD inline void scale_modes(double* cell, std::size_t stride, double the
 
 double oe_deviation(const double* field,std::size_t stride,double global_mean);
 void apply_positivity(double* state, int n, double gamma, int threads=1);
+void apply_periodic_positivity(double* state,int n,double gamma,int threads,node_rule rule,
+    const int* selected=nullptr,int selected_count=0);
 void apply_oe(double* state, int n, double dx, double gamma, double dt, int threads=1);
 void apply_gravity_oe(double* state,double* scratch,const double* rho_eq,const double* total_eq,
     const double* gas,int n,double dx,double gamma,double dt,int threads);

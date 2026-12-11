@@ -131,36 +131,10 @@ __global__ void damp(double* state, int n, double gamma, double dt_dx, const dou
     }
 }
 
-// One factor per polynomial restores admissibility at every volume and
-// surface quadrature node while retaining the cell average exactly.
-__global__ void preserve_positivity(double* state, const matrices* table, double gamma, int* invalid) {
-    __shared__ double coeff[dofs], reduction[threads];
-    const int t=threadIdx.x;
-    double* u=state+std::size_t(blockIdx.x)*dofs;
-    if (t<dofs) coeff[t]=u[t];
-    __syncthreads();
-    double mean[fields];
-    for (int f=0; f<fields; ++f) mean[f]=coeff[f*modes];
-    double theta=1.0;
-    for (int q=t; q<volume_nodes+surface_nodes; q+=threads) {
-        double point[fields];
-        for (int f=0; f<fields; ++f) point[f]=mean[f];
-        for (int m=1; m<modes; ++m) {
-            const double phi=q<volume_nodes ? table->volume[m][q] : table->trace[m][q-volume_nodes];
-            for (int f=0; f<fields; ++f) point[f]+=coeff[f*modes+m]*phi;
-        }
-        theta=fmin(theta,positivity_point(mean,point,gamma));
-    }
-    theta=-reduce<true>(-theta,reduction);
-    if (theta<0.0) {
-        if (!t) atomicExch(invalid,1);
-    } else if (theta<1.0 && t<dofs && t%modes) {
-        u[t]=theta*coeff[t];
-    }
-}
-
-void periodic_oe(double* u, double* inactive, const matrices* table, int n,
-        double dx, double gamma, double dt, int* invalid) {
+// Use the same Gauss sampling of the OE normalization as the SIMD and
+// periodic gravity sensors. The Euler flux and positivity rule are selectable.
+void periodic_oe(double* u, double* inactive, int n,
+        double dx, double gamma, double dt) {
     const int cells=n*n*n, groups=cells<threads ? cells : threads;
     // The inactive RK stage is large enough even for a one-cell grid.
     double* sigma=inactive;
@@ -168,11 +142,10 @@ void periodic_oe(double* u, double* inactive, const matrices* table, int n,
     double* means=partials+fields*groups;
     double* scale=means+fields;
     const dim3 grid(groups,fields);
-    sensor_partials<false><<<grid,threads>>>(u,table,cells,means,partials);
+    sensor_partials<false><<<grid,threads>>>(u,nullptr,cells,means,partials);
     finish_scale<false><<<fields,threads>>>(u,cells,groups,partials,means,means,gamma);
-    sensor_partials<true><<<grid,threads>>>(u,table,cells,means,partials);
+    sensor_partials<true><<<grid,threads>>>(u,nullptr,cells,means,partials);
     finish_scale<true><<<fields,threads>>>(u,cells,groups,partials,means,scale,gamma);
     interface_sensor<<<dim3(cells,3),threads>>>(u,n,scale,sigma);
     damp<<<cells,threads>>>(u,n,gamma,dt/dx,sigma);
-    preserve_positivity<<<cells,threads>>>(u,table,gamma,invalid);
 }
