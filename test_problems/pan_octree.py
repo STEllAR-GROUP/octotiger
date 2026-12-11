@@ -85,7 +85,11 @@ def validate(config):
         # Octo-Tiger numbers stop_step from zero within each invocation.
         count = steps - (restart_step if restart else 0)
         cmd = prefix + [config.octotiger, f"--problem={problem}", *flags,
-                        f"--stop_time={steps * dt}", f"--stop_step={count - 1}"]
+                        f"--stop_time={steps * dt}", f"--stop_step={max(1, count - 1)}"]
+        if count == 1:
+            # An Octo-Tiger zero stop_step is initialization only. Request a
+            # one-step batch; hard_dt still sets the actual physical timestep.
+            cmd.append("--cfl=2")
         # Exercise both explicit and inherited output cadence across a restart.
         cadence = dt if restart and not config.fv else 2*dt
         if not restart or not config.fv:

@@ -843,6 +843,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             for (int f=0;f<4;++f) l.hydro_out[f]+=l.step_hydro[f];
             l.outflow+=l.step_outflow;
             l.base.swap(l.stage);
+            if (l.fv) l.fv->u.base.swap(l.fv->u.stage);
             inputs[b].gas=l.base.get();
         });
         result.elapsed_time+=dt;
