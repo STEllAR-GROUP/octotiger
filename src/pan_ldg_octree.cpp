@@ -2,6 +2,40 @@
 #include "pan_ldg_multilevel.hpp"
 
 namespace octotiger::pan_dg {
+namespace {
+// A P3 trace is a sum over at most four normal Legendre coefficients.
+template<int count>
+struct ldg_normal_modes {
+    const double* term[count];
+    ldg_normal_modes(const double* field,const ldg_column& col,std::size_t cells) {
+        for (int k=0;k<count;++k) term[k]=field+cells*col.mode[k];
+    }
+    template<bool upper>
+    double trace(std::size_t c) const {
+        double v=term[0][c];
+        if constexpr (count>=2) v+=upper ? term[1][c] : -term[1][c];
+        if constexpr (count>=3) v+=term[2][c];
+        if constexpr (count>=4) v+=upper ? term[3][c] : -term[3][c];
+        return v;
+    }
+    double jump(std::size_t lo,std::size_t hi) const {
+        double v=term[0][hi]-term[0][lo];
+        if constexpr (count>=2) v+=-term[1][hi]-term[1][lo];
+        if constexpr (count>=3) v+=term[2][hi]-term[2][lo];
+        if constexpr (count>=4) v+=-term[3][hi]-term[3][lo];
+        return v;
+    }
+};
+
+constexpr auto face_columns=[] {
+    std::array<std::array<ldg_column,face_modes>,3> columns{};
+    for (int d=0;d<3;++d) for (int m=0;m<modes;++m) if (!degree(m,d)) {
+        const int f=face_mode(degree(m,(d+1)%3),degree(m,(d+2)%3));
+        columns[d][f]=ldg_modes(m,d);
+    }
+    return columns;
+}();
+}
 struct octree_ldg::implementation {
     MPI_Comm comm;
     pan_exchange& exchange;
@@ -72,61 +106,80 @@ struct octree_ldg::implementation {
     // A face jump is common to all normal Legendre degrees. Form it once in
     // a contiguous stream per tangential mode, then lift into the volume
     // modes. The same scratch is reused for every axis, column and leaf.
-    template<bool gradient>
-    void block_operator(const double* phi,double* g,const ldg_octree_traces& traces,double inv_dx,double* action) {
-        const std::size_t area=std::size_t(n)*n, face_cells=cells+area;
-        double* jump=face_work.get();
-        double* djump=jump+face_cells;
-        for (int d=0;d<3;++d) {
-            const std::size_t stride=d==0 ? area : (d==1 ? n : 1), row=n*stride;
-            double* normal=g+d*span;
-            for (int mode=0;mode<modes;++mode) {
-                if (degree(mode,d)) continue;
-                const auto col=ldg_modes(mode,d);
-                const auto fm=face_mode(degree(mode,(d+1)%3),degree(mode,(d+2)%3))*area;
-                const double* lo=traces.ghost[2*d] ? traces.ghost[2*d] : traces.wall[2*d];
-                const double* hi=traces.ghost[2*d+1] ? traces.ghost[2*d+1] : traces.wall[2*d+1];
-                for (std::size_t strip=0,base=0,fb=0;base<cells;++strip,base+=row,fb+=row+stride) {
+    template<bool gradient,int d,int width>
+    void block_axis(const double* __restrict__ phi,double* __restrict__ g,
+            const ldg_octree_traces& traces,double inv_dx,double* __restrict__ action) {
+        const std::size_t wn=width ? width : n,area=wn*wn,ncells=area*wn;
+        const std::size_t stride=d==0 ? area : (d==1 ? wn : 1),row=wn*stride;
+        double* __restrict__ jump=face_work.get();
+        double* __restrict__ djump=jump+ncells+area;
+        double* normal=g+d*modes*ncells;
+        const double* lo=traces.ghost[2*d] ? traces.ghost[2*d] : traces.wall[2*d];
+        const double* hi=traces.ghost[2*d+1] ? traces.ghost[2*d+1] : traces.wall[2*d+1];
+        const double* g_hi=traces.ghost[2*d+1] ? traces.ghost[2*d+1]+face_modes*area : nullptr;
+        for (int face_mode=0;face_mode<face_modes;++face_mode) {
+            const auto& col=face_columns[d][face_mode];
+            const auto fm=face_mode*area;
+            auto build_jumps=[&](auto length) {
+                constexpr int count=decltype(length)::value;
+                const ldg_normal_modes<count> p(phi,col,ncells),vel(normal,col,ncells);
+                for (std::size_t strip=0,base=0,fb=0;base<ncells;++strip,base+=row,fb+=row+stride) {
                     for (std::size_t i=0;i<stride;++i) {
-                        const auto fi=fm+(d==1 ? i*n+strip : strip*stride+i);
+                        const auto fi=fm+(d==1 ? i*wn+strip : strip*stride+i);
                         const auto l=base+i,r=l+row-stride;
-                        jump[fb+i]=octree_cell_trace(phi,col,cells,l,false)-(lo ? lo[fi] : 0.);
-                        jump[fb+row+i]=(hi ? hi[fi] : 0.)-octree_cell_trace(phi,col,cells,r,true);
-                        if (!gradient) djump[fb+row+i]=traces.ghost[2*d+1] ?
-                            traces.ghost[2*d+1][face_modes*area+fi]-octree_cell_trace(normal,col,cells,r,true) : 0.;
+                        jump[fb+i]=p.template trace<false>(l)-(lo ? lo[fi] : 0.);
+                        jump[fb+row+i]=(hi ? hi[fi] : 0.)-p.template trace<true>(r);
+                        if constexpr (!gradient) djump[fb+row+i]=g_hi ? g_hi[fi]-vel.template trace<true>(r) : 0.;
                     }
+#pragma omp simd
                     for (std::size_t i=stride;i<row;++i) {
-                        jump[fb+i]=ldg_jump(phi,col,cells,base+i-stride,base+i);
-                        if (!gradient) djump[fb+i]=ldg_jump(normal,col,cells,base+i-stride,base+i);
+                        jump[fb+i]=p.jump(base+i-stride,base+i);
+                        if constexpr (!gradient) djump[fb+i]=vel.jump(base+i-stride,base+i);
                     }
                 }
-                for (int j=0;j<col.size;++j) {
-                    const auto* src=gradient ? phi : normal;
-                    const auto* p1=j+1<col.size ? src+col.mode[j+1]*cells : nullptr;
-                    const auto* p3=j+3<col.size ? src+col.mode[j+3]*cells : nullptr;
-                    auto derivative=[&](std::size_t c) {
-                        return p1 ? 2*(p1[c]+(p3 ? p3[c] : 0.)) : 0.;
-                    };
-                    const double parity=(j&1) ? -1 : 1;
-                    const double factor=(gradient ? 1 : -1)*(2*j+1)*inv_dx;
-                    double* out=(gradient ? normal : action)+col.mode[j]*cells;
-                    for (std::size_t base=0,fb=0;base<cells;base+=row,fb+=row+stride) {
-                        if constexpr (gradient) {
-                            for (std::size_t i=0;i<row;++i)
-                                out[base+i]=factor*(derivative(base+i)+parity*jump[fb+i]);
-                            if (!traces.ghost[2*d+1]) for (std::size_t i=row-stride;i<row;++i)
-                                out[base+i]+=factor*jump[fb+i+stride];
-                        } else {
-                            for (std::size_t i=0;i<row;++i) {
-                                const double value=factor*(derivative(base+i)+
-                                    djump[fb+i+stride]+jump[fb+i+stride]-parity*jump[fb+i]);
-                                out[base+i]=(d ? out[base+i] : 0.)+value;
-                            }
+            };
+            switch (col.size) {
+            case 1: build_jumps(std::integral_constant<int,1>{});break;
+            case 2: build_jumps(std::integral_constant<int,2>{});break;
+            case 3: build_jumps(std::integral_constant<int,3>{});break;
+            default: build_jumps(std::integral_constant<int,4>{});break;
+            }
+            for (int j=0;j<col.size;++j) {
+                const auto* src=gradient ? phi : normal;
+                const auto* p1=j+1<col.size ? src+col.mode[j+1]*ncells : nullptr;
+                const auto* p3=j+3<col.size ? src+col.mode[j+3]*ncells : nullptr;
+                auto derivative=[&](std::size_t c) {
+                    return p1 ? 2*(p1[c]+(p3 ? p3[c] : 0.)) : 0.;
+                };
+                const double parity=(j&1) ? -1 : 1;
+                const double factor=(gradient ? 1 : -1)*(2*j+1)*inv_dx;
+                double* out=(gradient ? normal : action)+col.mode[j]*ncells;
+                for (std::size_t base=0,fb=0;base<ncells;base+=row,fb+=row+stride) {
+                    if constexpr (gradient) {
+                        for (std::size_t i=0;i<row;++i)
+                            out[base+i]=factor*(derivative(base+i)+parity*jump[fb+i]);
+                        if (!traces.ghost[2*d+1]) for (std::size_t i=row-stride;i<row;++i)
+                            out[base+i]+=factor*jump[fb+i+stride];
+                    } else {
+                        for (std::size_t i=0;i<row;++i) {
+                            const double value=factor*(derivative(base+i)+
+                                djump[fb+i+stride]+jump[fb+i+stride]-parity*jump[fb+i]);
+                            out[base+i]=(d ? out[base+i] : 0.)+value;
                         }
                     }
                 }
             }
         }
+    }
+    template<bool gradient>
+    void block_operator(const double* phi,double* g,const ldg_octree_traces& traces,double inv_dx,double* action) {
+        auto apply_axes=[&](auto width) {
+            block_axis<gradient,0,width.value>(phi,g,traces,inv_dx,action);
+            block_axis<gradient,1,width.value>(phi,g,traces,inv_dx,action);
+            block_axis<gradient,2,width.value>(phi,g,traces,inv_dx,action);
+        };
+        if (n==8) apply_axes(std::integral_constant<int,8>{});
+        else apply_axes(std::integral_constant<int,0>{});
     }
     void apply(const std::vector<double*>& phi,const std::vector<double*>& g,const wall_data* wall,bool laplace) {
         for (auto b:leaves) { in[b].phi=phi[b]; in[b].g=g[b]; }

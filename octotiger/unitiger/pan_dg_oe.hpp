@@ -78,6 +78,37 @@ UNITIGER_HD inline double derivative_jump_average(const double* traces, int dn, 
     return average;
 }
 
+// The bitangential contractions are independent of the first quadrature
+// coordinate. P3 needs at most four four-point rows. Specializing each of
+// the 20 derivative triples makes all degree bounds and indices constant.
+template<int dn,int dt,int db>
+inline void integrate_jump(const double* traces,double* score) {
+    constexpr int order=dn+dt+db,remaining=3-order;
+    if constexpr (!remaining) {
+        score[order]+=::fabs(traces[mode_index(dn,dt,db)]
+            *legendre_partial(dt,dt,1.0)*legendre_partial(db,db,1.0));
+    } else {
+        double rows[remaining+1][nq];
+        for (int b=0;b<=remaining;++b) for (int j=0;j<nq;++j) {
+            double row=0.0;
+            for (int c=db;c<=3-dn-dt-b;++c)
+                row+=traces[mode_index(dn,dt+b,c)]*legendre_partial(c,db,node(j));
+            rows[b][j]=row;
+        }
+        double average=0.0;
+        for (int i=0;i<nq;++i) for (int j=0;j<nq;++j) {
+            double jump=0.0;
+            for (int b=0;b<=remaining;++b)
+                jump+=rows[b][j]*legendre_partial(dt+b,dt,node(i));
+            average+=0.25*weight(i)*weight(j)*::fabs(jump);
+        }
+        score[order]+=average;
+    }
+    if constexpr (order<3) integrate_jump<dn,dt,db+1>(traces,score);
+    else if constexpr (dn+dt<3) integrate_jump<dn,dt+1,0>(traces,score);
+    else if constexpr (dn<3) integrate_jump<dn+1,0,0>(traces,score);
+}
+
 // Left is the cell on the negative side of a shared Cartesian face. For
 // each normal derivative, form the two-dimensional polynomial of its jump
 // once. Its tangential derivatives give every mixed jump in equation (3.37).
@@ -105,6 +136,7 @@ UNITIGER_HD inline void field_jump(const double* left,std::size_t left_stride,
     if (!nonzero) return;
 
     double by_order[4] = {0.0,0.0,0.0,0.0}; // sums of absolute face integrals
+#ifdef __CUDA_ARCH__
     for (int dn=0; dn<=3; ++dn) {
         for (int dt=0; dt<=3-dn; ++dt) {
             for (int db=0; db<=3-dn-dt; ++db) {
@@ -112,6 +144,9 @@ UNITIGER_HD inline void field_jump(const double* left,std::size_t left_stride,
             }
         }
     }
+#else
+    integrate_jump<0,0,0>(traces,by_order);
+#endif
     for (int k=0;k<4;++k) scores[k]+=by_order[k];
 }
 
