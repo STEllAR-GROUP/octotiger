@@ -1,9 +1,59 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/gravity/pan_octree_oe.hpp"
+#include "octotiger/unitiger/pan_linear.hpp"
 #include "octotiger/unitiger/pan_dg.hpp"
 #include "octotiger/unitiger/pan_octree_oe_kernel.hpp"
 
 namespace octotiger::pan_dg {
+
+void apply_octree_linear(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_oe_block>& blocks,
+        int n,double gamma,bool cuda) {
+    const int cells=n*n*n;
+    auto view=[&](const octree_oe_block& b) {
+        return linear_state{b.state,b.gas_energy,b.rho_eq,b.gas_energy_eq,std::size_t(cells),gamma};
+    };
+    std::vector<std::size_t> troubled;
+    for (std::size_t i=0;i<blocks.size();++i) if (blocks[i].state) {
+        const auto v=view(blocks[i]);
+        for (int c=0;c<cells;++c) if (linear_troubled(v,c)) {
+            troubled.push_back(i);
+            break;
+        }
+    }
+    int active=!troubled.empty();
+    MPI_Allreduce(MPI_IN_PLACE,&active,1,MPI_INT,MPI_MAX,comm);
+    if (!active) return;
+    std::vector<octree_rhs_input> exchanged(blocks.size());
+    for (std::size_t i=0;i<blocks.size();++i) {
+        const auto& b=blocks[i];
+        if (!b.state) continue;
+        const auto v=view(b);
+        for (int c=0;c<cells;++c) {
+            double w[fields];
+            linear_mean(v,c,w);
+            for (int f=0;f<fields;++f) b.scratch[f*cells+c]=w[f];
+        }
+        exchanged[i].gas=b.scratch;
+    }
+    halo.fill_means(exchanged);
+    for (const auto i:troubled) {
+        const auto& b=blocks[i];
+        const auto v=view(b);
+        const auto& in=exchanged[i];
+        linear_leaf_faces faces;
+        faces.outflow=b.outflow;
+        std::copy_n(in.ghost,6,faces.ghost);
+        std::copy_n(in.finer,6,faces.finer);
+        std::copy_n(in.coarser,6,faces.coarser);
+        if (cuda) {
+#ifdef OCTOTIGER_HAVE_PAN_CUDA
+            limit_linear_leaf_cuda(v,b.scratch,faces,n);
+#else
+            throw std::logic_error("Pan CUDA linear limiter is unavailable");
+#endif
+        } else for (int c=0;c<cells;++c) linear_cell(v,c,linear_leaf_neighbor{v,b.scratch,faces,n,c});
+    }
+}
 
 void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_oe_block>& local,
         int n,double dx,double gamma,double dt,bool cuda) {

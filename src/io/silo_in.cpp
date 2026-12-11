@@ -11,6 +11,7 @@
 //101 - fixed units bug in momentum
 #include "octotiger/io/silo.hpp"
 #include "octotiger/io/pan_model.hpp"
+#include "octotiger/io/pan_fv_state.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
@@ -79,7 +80,7 @@ static dir_map_type node_dir_;
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
-	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,4> read_pan_grid) {
+	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,8> read_pan_grid) {
 	const auto func = [&]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
 			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
@@ -175,6 +176,20 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
                 if (read_pan_grid[1]) opts().reflect_bc=read_switch("pan_reflect_bc",1);
                 if (read_pan_grid[2]) opts().star_cell_average=read_switch("pan_star_cell_average",0);
                 if (read_pan_grid[3]) opts().star_fixed_refinement=read_switch("pan_star_fixed_refinement",0);
+                using namespace octotiger::pan_dg;
+                auto restore=[&](int slot,const char* key,auto& setting,int maximum) {
+                    if (!read_pan_grid[slot] || !DBInqVarExists(db,key)) return;
+                    int value;
+                    if (DBGetVarType(db,key)!=DB_INT || DBGetVarLength(db,key)!=1 ||
+                        DBReadVar(db,key,&value)!=0 || value<0 || value>maximum)
+                        throw std::runtime_error(std::string("Invalid Pan checkpoint option ")+key);
+                    setting=static_cast<std::decay_t<decltype(setting)>>(value);
+                };
+                if (read_pan_grid[5]) opts().pan_limiter=opts().pan_oe ? modal_limiter::oe : modal_limiter::none;
+                restore(4,"pan_integrator",opts().pan_time_integrator,int(time_integrator::ader));
+                restore(5,"pan_limiter",opts().pan_limiter,int(modal_limiter::linear));
+                restore(6,"pan_nodes",opts().pan_nodes,int(node_rule::lobatto));
+                restore(7,"pan_fallback",opts().pan_fallback,int(fv_fallback::always));
             }
             if (opts().use_pan_dg()) visit_pan_model(opts(), [&](const char* name,real& value) {
 				if (DBInqVarExists(db,name) && (DBGetVarType(db,name)!=DB_DOUBLE ||
@@ -284,6 +299,12 @@ void node_server::reconstruct_tree() {
 					DBReadVar(db,path.c_str(),grid_ptr->allocate_pan_state()) != 0) {
 					DBClose(db);
 					throw std::runtime_error("Invalid or missing Pan DG coefficients in " + this_file + ":" + path);
+				}
+				try {
+					octotiger::pan_dg::read_fv_state(db,suffix,INX*INX*INX,grid_ptr->pan_subcells());
+				} catch (...) {
+					DBClose(db);
+					throw;
 				}
 			}
 			const auto read_field = [&](const std::string &name) {

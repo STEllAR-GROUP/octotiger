@@ -24,6 +24,8 @@ public:
     // Pack the five complete modal fields on each neighboring layer into the
     // hydro ghost storage, for derivative jumps in the oscillation filter.
     void fill_oe(std::vector<octree_rhs_input>& local);
+    void fill_means(std::vector<octree_rhs_input>& local);
+    void prepare_fv(std::vector<octree_rhs_input>& local);
 private:
     struct implementation;
     std::unique_ptr<implementation> impl_;

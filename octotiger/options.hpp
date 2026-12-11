@@ -13,6 +13,7 @@
 #include "octotiger/options_enum.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/unitiger/ssprk104.hpp"
+#include "octotiger/unitiger/pan_dg_config.hpp"
 
 #include <hpx/include/naming.hpp>
 
@@ -55,6 +56,10 @@ public:
 	bool multigrid_cuda = false;
 	bool pan_equilibrium_initial = false;
 	bool pan_oe = true;
+    octotiger::pan_dg::time_integrator pan_time_integrator = octotiger::pan_dg::time_integrator::ssprk3;
+    octotiger::pan_dg::modal_limiter pan_limiter = octotiger::pan_dg::modal_limiter::oe;
+    octotiger::pan_dg::node_rule pan_nodes = octotiger::pan_dg::node_rule::legendre;
+    octotiger::pan_dg::fv_fallback pan_fallback = octotiger::pan_dg::fv_fallback::off;
 	bool hydro;
 	hydro_scheme::reconstruction hydro_reconstruction = hydro_scheme::legacy;
 	bool use_ppm4() const {
@@ -258,6 +263,10 @@ public:
 		arc & hydro_reconstruction;
 		arc & pan_equilibrium_initial;
 		arc & pan_oe;
+        arc & pan_time_integrator;
+        arc & pan_limiter;
+        arc & pan_nodes;
+        arc & pan_fallback;
 		arc & gravity;
 		arc & gravity_backend;
 		arc & multigrid_gravity_only;

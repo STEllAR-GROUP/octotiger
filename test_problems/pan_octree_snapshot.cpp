@@ -1,9 +1,12 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include <silo.h>
+#include "octotiger/unitiger/pan_nodes.hpp"
+#include "octotiger/unitiger/pan_fv_checkpoint.hpp"
 #ifdef PAN_TEST_CUDA
 #include <cuda_runtime_api.h>
 #endif
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -33,10 +36,85 @@ struct snapshot {
     long double mass=0,gas=0,binding=0,mean_binding=0,outflow=0,mass_outflow=0,modal_mass=0;
     std::set<int> levels;
     double high_mode=0;
-    int shared=0;
+    int shared=0,cells=0,fv_common=0;
+    double fv_drift=0;
     double pmin=std::numeric_limits<double>::infinity(),pmax=-std::numeric_limits<double>::infinity();
     double time=0;
+    double min_density=std::numeric_limits<double>::infinity();
+    double min_internal=std::numeric_limits<double>::infinity();
 };
+namespace pan=octotiger::pan_dg;
+using node_basis=std::array<std::array<double,pan::modes>,pan::nq*pan::nq*pan::nq>;
+
+node_basis selected_nodes(DBfile* master) {
+    int index=0;
+    if (DBInqVarExists(master,"pan_nodes"))
+        require(DBGetVarType(master,"pan_nodes")==DB_INT && DBGetVarLength(master,"pan_nodes")==1 &&
+            DBReadVar(master,"pan_nodes",&index)==0 && index>=0 && index<=1,"invalid checkpoint node rule");
+    const auto rule=static_cast<pan::node_rule>(index);
+    node_basis table;
+    for (int i=0;i<pan::nq;++i) for (int j=0;j<pan::nq;++j) for (int k=0;k<pan::nq;++k) {
+        auto& row=table[(i*pan::nq+j)*pan::nq+k];
+        for (int m=0;m<pan::modes;++m)
+            row[m]=pan::basis(m,pan::node(i,rule),pan::node(j,rule),pan::node(k,rule));
+    }
+    return table;
+}
+
+pan::pan_fv_checkpoint read_subcells(DBfile* db,const std::string& dir,int cells) {
+    const auto selected=dir+"pan_fv_cells", data=dir+"pan_fv_gas";
+    pan::pan_fv_checkpoint out;
+    if (!DBInqVarExists(db,selected.c_str())) {
+        require(!DBInqVarExists(db,data.c_str()),"orphan FV checkpoint data");
+        return out;
+    }
+    const int n=DBGetVarLength(db,selected.c_str());
+    require(n>0 && n<=cells && DBGetVarType(db,selected.c_str())==DB_INT &&
+        DBGetVarType(db,data.c_str())==DB_DOUBLE && DBGetVarLength(db,data.c_str())==n*out.width,
+        "invalid FV checkpoint layout");
+    out.resize(n);
+    require(DBReadVar(db,selected.c_str(),out.selected.data())==0 &&
+        DBReadVar(db,data.c_str(),out.values.get())==0,"unreadable FV checkpoint");
+    for (int i=0;i<n;++i) {
+        require(out.selected[i]>=0 && out.selected[i]<cells && (!i || out.selected[i-1]<out.selected[i]),
+            "invalid FV cell ID");
+        const auto* u=out.values.get()+i*out.width;
+        for (int j=0;j<pan::subcells_per_cell;++j) {
+            const int stride=pan::subcells_per_cell;
+            const double rho=u[j],mx=u[stride+j],my=u[2*stride+j],mz=u[3*stride+j],energy=u[4*stride+j];
+            require(rho>0 && energy>0.5*(mx*mx+my*my+mz*mz)/rho,"nonpositive checkpoint subcell");
+        }
+    }
+    return out;
+}
+void compare_subcells(snapshot& s,const pan::pan_fv_checkpoint& a,const pan::pan_fv_checkpoint& b) {
+    std::size_t i=0,j=0;
+    while (i<a.selected.size() && j<b.selected.size()) {
+        if (a.selected[i]<b.selected[j]) { ++i; continue; }
+        if (a.selected[i]>b.selected[j]) { ++j; continue; }
+        for (int v=0;v<a.width;++v)
+            s.fv_drift=std::max(s.fv_drift,std::abs(a.values[i*a.width+v]-b.values[j*a.width+v]));
+        ++s.fv_common;
+        ++i; ++j;
+    }
+}
+
+void check_nodes(snapshot& s,const double* coefficients,int cells,const node_basis& table) {
+    for (int c=0;c<cells;++c) for (const auto& row:table) {
+        double state[pan::fields];
+        for (int f=0;f<pan::fields;++f) {
+            const auto* field=coefficients+(f*pan::modes)*cells+c;
+            double value=field[0];
+            for (int m=1;m<pan::modes;++m) value+=field[m*cells]*row[m];
+            state[f]=value;
+        }
+        const double kinetic=0.5*(state[1]*state[1]+state[2]*state[2]+state[3]*state[3])/state[0];
+        const double internal=state[4]-kinetic;
+        require(state[0]>0 && internal>0,"nonpositive checkpoint density or internal energy at a reconstruction node");
+        s.min_density=std::min(s.min_density,state[0]);
+        s.min_internal=std::min(s.min_internal,internal);
+    }
+}
 auto read_modes(DBfile* file,const std::string& variable,int cells) {
     require(DBGetVarType(file,variable.c_str())==DB_DOUBLE &&
         DBGetVarLength(file,variable.c_str())==100*cells,"missing P3 gas checkpoint");
@@ -44,8 +122,9 @@ auto read_modes(DBfile* file,const std::string& variable,int cells) {
     require(data!=nullptr,"cannot read P3 gas checkpoint");
     return std::unique_ptr<double[],decltype(&std::free)>(data,std::free);
 }
-snapshot read(const fs::path& path,const snapshot* before=nullptr) {
+snapshot read(const fs::path& path,bool positive,const snapshot* before=nullptr) {
     auto master=open(path);
+    const auto basis=selected_nodes(master.get());
     std::unique_ptr<DBmultimesh,decltype(&DBFreeMultimesh)> mesh(DBGetMultimesh(master.get(),"quadmesh"),DBFreeMultimesh);
     require(mesh && mesh->nblocks>0,"empty Octo-Tiger checkpoint");
     auto unit=[&](const char* key) {
@@ -79,6 +158,12 @@ snapshot read(const fs::path& path,const snapshot* before=nullptr) {
         require(s.files.emplace(dir,data_path).second,"duplicate checkpoint leaf");
         const auto name=dir+"pan_dg_state";
         const auto b=read_modes(file.get(),name,cells);
+        s.cells+=cells;
+        pan::pan_fv_checkpoint sub;
+        if (positive) {
+            check_nodes(s,b.get(),cells,basis);
+            sub=read_subcells(file.get(),dir,cells);
+        }
         for (int i=0;i<100*cells;++i) {
             require(std::isfinite(b[i]),"nonfinite modal coefficient");
             if ((i/cells)%20) s.high_mode=std::max(s.high_mode,std::abs(b[i]));
@@ -87,6 +172,7 @@ snapshot read(const fs::path& path,const snapshot* before=nullptr) {
         if (before && before->files.count(dir)) {
             auto previous=open(before->files.at(dir));
             const auto a=read_modes(previous.get(),name,cells);
+            if (!sub.selected.empty()) compare_subcells(s,read_subcells(previous.get(),dir,cells),sub);
             ++s.shared;
             for (int i=0;i<100*cells;++i) s.drift=std::max(s.drift,std::abs(b[i]-a[i]));
         }
@@ -137,12 +223,16 @@ int main(int argc,char** argv) {
         return 0;
     }
 #endif
-    if (argc!=3) return 2;
+    const bool positive=argc==4 && std::string(argv[3])=="--check-nodes";
+    if (argc!=3 && !positive) return 2;
     try {
-        const auto before=read(argv[1]), after=read(argv[2],&before);
+        const auto before=read(argv[1],positive), after=read(argv[2],positive,&before);
+        if (positive) std::cout<<std::setprecision(17)<<"min_node_density="<<after.min_density
+            <<" min_node_internal="<<after.min_internal<<' ';
         std::cout<<std::setprecision(17)<<"time="<<after.time<<" initial_time="<<before.time
             <<" initial_leaves="<<before.files.size()<<" leaves="<<after.files.size()
             <<" initial_levels="<<before.levels.size()<<" levels="<<after.levels.size()
+            <<" cells="<<after.cells<<" fv_common="<<after.fv_common<<" fv_drift="<<after.fv_drift
             <<" common_leaves="<<after.shared<<" max_high_mode="<<after.high_mode
             <<" mass_outflow_change="<<after.mass_outflow-before.mass_outflow
             <<" modal_mass_error="<<after.modal_mass-after.mass

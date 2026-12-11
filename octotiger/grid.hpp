@@ -39,6 +39,7 @@
 //#include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_fv_checkpoint.hpp"
 
 //#include "octotiger/unitiger/hydro.hpp"
 
@@ -180,6 +181,7 @@ private:
 	boost::container::vector<real> dphi_dt;
 	std::unique_ptr<double[]> hanawa_phi;
 	std::unique_ptr<double[]> pan_modes;
+	octotiger::pan_dg::pan_fv_checkpoint pan_fv;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -287,6 +289,8 @@ public:
 	const double* hanawa_potential() const { return hanawa_phi.get(); }
 	static constexpr std::size_t pan_state_size =
 		std::size_t(INX)*INX*INX*octotiger::pan_dg::fields*octotiger::pan_dg::modes;
+	auto& pan_subcells() { return pan_fv; }
+	const auto& pan_subcells() const { return pan_fv; }
 	double* pan_state() { return pan_modes.get(); }
 	const double* pan_state() const { return pan_modes.get(); }
 	double* allocate_pan_state() {
@@ -512,6 +516,14 @@ void grid::load(Archive &arc, const unsigned) {
 		arc >> has_modes;
 		if (has_modes) arc >> hpx::serialization::make_array(allocate_pan_state(), pan_state_size);
 		else pan_modes.reset();
+		std::size_t fv_cells;
+		arc >> fv_cells;
+		if (fv_cells>INX*INX*INX) throw std::runtime_error("Invalid Pan FV migration count");
+		pan_fv.resize(fv_cells);
+		if (fv_cells) {
+			arc >> hpx::serialization::make_array(pan_fv.selected.data(),fv_cells);
+			arc >> hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width);
+		}
 	}
 }
 
@@ -541,6 +553,12 @@ void grid::save(Archive &arc, const unsigned) const {
 		const bool has_modes = bool(pan_modes);
 		arc << has_modes;
 		if (has_modes) arc << hpx::serialization::make_array(pan_modes.get(), pan_state_size);
+		const auto fv_cells=pan_fv.selected.size();
+		arc << fv_cells;
+		if (fv_cells) {
+			arc << hpx::serialization::make_array(pan_fv.selected.data(),fv_cells);
+			arc << hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width);
+		}
 	}
 }
 

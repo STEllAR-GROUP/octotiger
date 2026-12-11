@@ -13,6 +13,7 @@
 
 #include "octotiger/io/silo.hpp"
 #include "octotiger/io/pan_model.hpp"
+#include "octotiger/io/pan_fv_state.hpp"
 #include "octotiger/node_registry.hpp"
 
 static const auto &localities = options::all_localities;
@@ -58,6 +59,8 @@ struct mesh_vars_t {
 	std::vector<silo_var_t> ghost_vars;
 	const double* pan_modes = nullptr;
 	std::vector<double> pan_snapshot;
+	const octotiger::pan_dg::pan_fv_checkpoint* pan_subcells = nullptr;
+	std::unique_ptr<octotiger::pan_dg::pan_fv_checkpoint> pan_fv_snapshot;
 	std::vector<std::string> var_names;
 	std::vector<std::pair<std::string, real>> outflow;
 	std::string mesh_name;
@@ -240,6 +243,18 @@ void output_stage1(std::string fname, int cycle, bool blocking) {
 					// Synchronous output can write the frozen leaf in place.
 					if (!blocking) rc.pan_snapshot.assign(modes, modes + grid::pan_state_size);
 					rc.pan_modes = blocking ? modes : rc.pan_snapshot.data();
+					const auto& fv=gridref.pan_subcells();
+					if (!fv.selected.empty()) {
+						if (blocking) rc.pan_subcells=&fv;
+						else {
+							rc.pan_fv_snapshot=std::make_unique<octotiger::pan_dg::pan_fv_checkpoint>();
+							auto& copy=*rc.pan_fv_snapshot;
+							copy.resize(fv.selected.size());
+							std::copy(fv.selected.begin(),fv.selected.end(),copy.selected.begin());
+							std::copy_n(fv.values.get(),fv.selected.size()*fv.width,copy.values.get());
+							rc.pan_subcells=&copy;
+						}
+					}
 				}
 				if (opts().silo_ghost_zones) {
 					rc.ghost_vars = gridref.hydro_ghost_data();
@@ -378,6 +393,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				if (DBWrite(db, "pan_dg_state", mesh_vars.pan_modes, dims, 3, DB_DOUBLE) < 0)
 					throw std::runtime_error("Failed to save Pan DG coefficients");
 			}
+			if (mesh_vars.pan_subcells) octotiger::pan_dg::write_fv_state(db,*mesh_vars.pan_subcells);
 			if (!mesh_vars.ghost_vars.empty()) {
 				write_hydro_ghosts(db, mesh_vars, cycle, dtime);
 			}
@@ -516,17 +532,20 @@ void output_stage4(std::string fname, int cycle) {
 				if (DBWrite(db,name,&value,&one,1,DB_DOUBLE) < 0)
 					throw std::runtime_error(std::string("Could not save Pan model parameter ") + name);
 			});
-			auto write_switch = [&](const char* name, bool enabled) {
-				const int value = enabled;
+			auto write_setting = [&](const char* name, int value) {
 				if (DBWrite(db,name,&value,&one,1,DB_INT)<0)
 					throw std::runtime_error(std::string("Could not write Pan checkpoint option ") + name);
 			};
-			write_switch("pan_equilibrium_initial",opts().pan_equilibrium_initial);
-			write_switch("pan_oe",opts().pan_oe);
-			write_switch("pan_unigrid",opts().unigrid);
-			write_switch("pan_reflect_bc",opts().reflect_bc);
-			write_switch("pan_star_cell_average",opts().star_cell_average);
-			write_switch("pan_star_fixed_refinement",opts().star_fixed_refinement);
+			write_setting("pan_equilibrium_initial",opts().pan_equilibrium_initial);
+			write_setting("pan_oe",opts().pan_oe);
+			write_setting("pan_unigrid",opts().unigrid);
+			write_setting("pan_reflect_bc",opts().reflect_bc);
+			write_setting("pan_star_cell_average",opts().star_cell_average);
+			write_setting("pan_star_fixed_refinement",opts().star_fixed_refinement);
+            write_setting("pan_integrator",int(opts().pan_time_integrator));
+            write_setting("pan_limiter",int(opts().pan_limiter));
+            write_setting("pan_nodes",int(opts().pan_nodes));
+            write_setting("pan_fallback",int(opts().pan_fallback));
 		}
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);

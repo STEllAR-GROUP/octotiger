@@ -871,7 +871,7 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 			for (int f=0;f<fields;++f)
 				transfer_cell<true>((x%2)+2*(y%2)+4*(z%2),pan_state()+f*modes*cells+parent,
 					cells,out+f*modes*cells,cells);
-			limit_positive_cell(out,cells,get_fgamma());
+			limit_positive_cell(out,cells,get_fgamma(),nullptr,opts().pan_nodes);
 			const int h=hindex(x/2+H_BW,y/2+H_BW,z/2+H_BW);
 			data[pot_i*cells+child]=U[pot_i][h]*(out[0]/U[rho_i][h]);
 			data[rho_i*cells+child]=data[spc_i*cells+child]=out[0];
@@ -953,6 +953,9 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 		constexpr int cells=INX*INX*INX, half=INX/2;
 		if (data.size()!=index+pan_state_size/8+opts().n_fields)
 			throw std::runtime_error("Invalid restricted Pan coefficient count");
+		// The new parent owns a different subcell partition. Its conservative
+		// P3 restriction supplies the initial data if this region reenters FV.
+		pan_subcells().resize(0);
 		double* out=allocate_pan_state();
 		for (int fm=0;fm<octotiger::pan_dg::fields*octotiger::pan_dg::modes;++fm)
 			for (int i=0;i<half;++i) for (int j=0;j<half;++j) {
@@ -1221,6 +1224,7 @@ void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflo
 	if (data.size()>std::size_t(index)) {
 		if (data.size()!=index+pan_state_size)
 			throw std::runtime_error("Invalid prolonged Pan coefficient count");
+		pan_subcells().resize(0);
 		std::copy_n(data.data()+index,pan_state_size,allocate_pan_state());
 	}
 

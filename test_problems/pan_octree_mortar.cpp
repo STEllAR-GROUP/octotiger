@@ -27,13 +27,48 @@ void check(bool cuda,int rank,int ranks) {
     }
     pan_exchange exchange(MPI_COMM_WORLD,nodes,xyz,2,n,levels);
     std::vector<octree_rhs_input> in(nodes.size());
+    // Evaluate the limiter's neighboring primitive means for a linear
+    // coordinate field. Across a coarse face the area-weighted mean samples
+    // the same tangential physical center, with the fine normal center.
+    std::vector<std::vector<double>> primitive(nodes.size());
+    for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
+        auto& data=primitive[b];data.resize(fields*cells);
+        const double h=1.0/(n*(1<<levels[b]));
+        for (int c=0;c<cells;++c) {
+            const int at[]={c/n/n,c/n%n,c%n};
+            for (int f=0;f<fields;++f) data[f*cells+c]=(xyz[b][f%3]*n+at[f%3]+0.5)*h;
+        }
+        in[b].gas=data.data();
+    }
+    exchange.fill_means(in);
+    double mean_error=0;
+    for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
+        const double h=1.0/(n*(1<<levels[b]));
+        for (int side=0;side<6;++side) if (in[b].ghost[side]) {
+            const int axis=side/2,t=(axis+1)%3,bt=(axis+2)%3;
+            const double other_h=h*(in[b].finer[side]?0.5:in[b].coarser[side]?2:1);
+            for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
+                double x[3];
+                x[axis]=(xyz[b][axis]*n+((side&1)?n:0))*h+((side&1)?0.5:-0.5)*other_h;
+                x[t]=(xyz[b][t]*n+i+0.5)*h;x[bt]=(xyz[b][bt]*n+j+0.5)*h;
+                if (in[b].coarser[side]) for (int d:{t,bt}) x[d]=(std::floor(x[d]/other_h)+0.5)*other_h;
+                for (int f=0;f<fields;++f)
+                    mean_error=std::max(mean_error,std::abs(x[f%3]-in[b].ghost[side][(f*n+i)*n+j]));
+            }
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE,&mean_error,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+    if (mean_error>2e-15) throw std::runtime_error("incorrect AMR limiter mean");
     std::vector<std::vector<double>> storage(nodes.size());
     std::vector<double> rhs(fields*span),mass(span),host(fields*span);
     rhs_fn assemble=octree_rhs_simd;
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
     if (cuda) assemble=octree_rhs_cuda;
 #endif
-    for (int scenario=0;scenario<5;++scenario) {
+    struct retained {subcell_layout layout;std::vector<double> state,rhs;};
+    std::vector<retained> fv(nodes.size());
+    for (int test=0;test<8;++test) {
+        const int scenario=test<5 ? test : test==5 ? 3 : test==6 ? 1 : 2;
         // 0 = discontinuous polynomial equilibrium on every interface,
         // 1 = nonstationary discontinuous data, 2 = uniform diode-outflow test.
         double defects[fields]{},balance=0,parity=0,escape=0;
@@ -70,6 +105,22 @@ void check(bool cuda,int rank,int ranks) {
                     }
                 }
             }
+        }
+        if (test>=5) {
+            for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
+                auto& v=in[b];auto& data=fv[b];
+                auto& l=data.layout;
+                l.selected.clear();l.index.assign(cells,-1);
+                for (int c=0;c<cells;++c) if ((c+nodes[b].position)%4==0 || test==7) {
+                    l.index[c]=int(l.selected.size());l.selected.push_back(c);
+                }
+                data.state.resize(l.selected.size()*fields*343);
+                data.rhs.resize(data.state.size());
+                subcell_initialize(v.gas,v.energy,cells,l,v.gamma,data.state.data());
+                v.fv={l.index.data(),l.selected.data(),int(l.selected.size()),data.state.data(),
+                    nullptr,data.rhs.data()};
+            }
+            exchange.prepare_fv(in);
         }
         exchange.fill(in,0,8);
         exchange.fill(in,8,10);
@@ -109,8 +160,8 @@ void check(bool cuda,int rank,int ranks) {
         // Projected reference-pressure jump terms are nonconservative
         // momentum sources in the first case. Only the residual should vanish.
         if (!rank) std::printf("case %d equilibrium %.3g closure %.3g parity %.3g mass out %.9g\n",
-            scenario,balance,defect,parity,escape);
-        if ((!scenario && balance>2e-11) || (scenario==3 && balance!=0.0) ||
+            test,balance,defect,parity,escape);
+        if ((!scenario && balance>2e-11) || ((test==3 || test==5) && balance!=0.0) ||
                 (scenario==4 && balance<1e-12) || defect>2e-12 ||
                 parity>2e-10 ||
                 (scenario==2 && std::abs(escape-0.6)>1e-12))

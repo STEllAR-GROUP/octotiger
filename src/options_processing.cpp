@@ -130,6 +130,10 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
 	("hydro", po::value<std::string>()->default_value("on"), "hydro on/off, or pan_dg")    //
+	("pan_integrator", po::value<std::string>()->default_value("ssprk3"), "Pan time integration: ssprk3, ssprk54, ssprk104, ader")
+	("pan_limiter", po::value<std::string>()->default_value("oe"), "Pan modal limiter: oe, linear, none")
+	("pan_nodes", po::value<std::string>()->default_value("legendre"), "Pan four-point reconstruction nodes: legendre or lobatto")
+	("pan_fallback", po::value<std::string>()->default_value("off"), "Pan HLLC subcell fallback: off, auto, always")
 	("pan_oe", po::value<bool>(&pan_oe)->default_value(true), "Apply the Pan oscillation-eliminating filter to the perturbation after each SSPRK stage")
 	("pan_equilibrium_initial", po::value<bool>(&pan_equilibrium_initial)->default_value(false), "Use density and thermal pressure of the stationary ideal-gas initial model as the Pan hydrostatic reference")
 	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), ppm4_ssprk104 (SSPRK(10,4)), or pan_dg (P3 SSPRK3 with multigrid gravity)")
@@ -288,11 +292,23 @@ bool options::process_options(int argc, char *argv[]) {
 		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted(),
 			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
 			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted(),
-			{vm["unigrid"].defaulted(), vm["reflect_bc"].defaulted(), vm["star_cell_average"].defaulted(), vm["star_fixed_refinement"].defaulted()});
+			{vm["unigrid"].defaulted(), vm["reflect_bc"].defaulted(), vm["star_cell_average"].defaulted(), vm["star_fixed_refinement"].defaulted(),
+			 vm["pan_integrator"].defaulted(), vm["pan_limiter"].defaulted() && vm["pan_oe"].defaulted(), vm["pan_nodes"].defaulted(), vm["pan_fallback"].defaulted()});
 	}
 	if (pan_equilibrium_initial && !use_pan_dg())
 		throw std::invalid_argument("--pan_equilibrium_initial requires --hydro_reconstruction=pan_dg");
 	if (use_pan_dg()) {
+        using namespace octotiger::pan_dg;
+        if (!vm["pan_integrator"].defaulted())
+            pan_time_integrator=parse_option<time_integrator>(vm["pan_integrator"].as<std::string>(),integrator_names);
+        if (!vm["pan_nodes"].defaulted()) pan_nodes=parse_option<node_rule>(vm["pan_nodes"].as<std::string>(),node_names);
+        if (!vm["pan_fallback"].defaulted()) pan_fallback=parse_option<fv_fallback>(vm["pan_fallback"].as<std::string>(),fallback_names);
+        if (!vm["pan_limiter"].defaulted()) {
+            pan_limiter=parse_option<modal_limiter>(vm["pan_limiter"].as<std::string>(),limiter_names);
+            if (!vm["pan_oe"].defaulted() && (pan_limiter==modal_limiter::oe)!=pan_oe)
+                throw std::invalid_argument("Conflicting --pan_oe and --pan_limiter selections");
+        } else if (!vm["pan_oe"].defaulted()) pan_limiter=pan_oe ? modal_limiter::oe : modal_limiter::none;
+        pan_oe=(pan_limiter==modal_limiter::oe);
 		if (vm["gravity"].defaulted() && restart_filename.empty()) gravity_backend = gravity_solver::multigrid;
 		if (!hydro || !gravity || gravity_backend != gravity_solver::multigrid)
 			throw std::invalid_argument("Pan DG requires hydro and --gravity=multigrid");
@@ -417,7 +433,14 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(hard_dt);
 		SHOW(hydro);
 		SHOW(hydro_reconstruction);
-		if (use_pan_dg()) { SHOW(pan_equilibrium_initial); SHOW(pan_oe); }
+		if (use_pan_dg()) {
+            using namespace octotiger::pan_dg;
+            SHOW(pan_equilibrium_initial);
+            std::cout << "pan_integrator = " << integrator_names[int(pan_time_integrator)]
+                << "\npan_limiter = " << limiter_names[int(pan_limiter)]
+                << "\npan_nodes = " << node_names[int(pan_nodes)]
+                << "\npan_fallback = " << fallback_names[int(pan_fallback)] << '\n';
+        }
 		SHOW(inflow_bc);
 		SHOW(input_file);
 		SHOW(min_level);

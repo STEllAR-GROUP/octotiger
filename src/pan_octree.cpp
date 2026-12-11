@@ -11,6 +11,8 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
 #include "octotiger/unitiger/pan_dg.hpp"
+#include "octotiger/unitiger/pan_periodic_time.hpp"
+#include "octotiger/unitiger/pan_nodes.hpp"
 #include "octotiger/unitiger/pan_dg_gravity.hpp"
 #include "octotiger/unitiger/pan_dg_octree_rhs.hpp"
 #include <algorithm>
@@ -27,17 +29,130 @@ constexpr int cells=INX*INX*INX, count=modes*cells, points=nq*nq*nq;
 constexpr double four_pi=12.56637061435917295385;
 using field=std::unique_ptr<double[]>;
 
+struct time_fields {
+    field base,stage,rhs;
+    std::array<field,3> extra;
+    std::size_t length=0;
+    void resize(std::size_t size,time_integrator method,bool evolving) {
+        if (size==length) return;
+        length=size;
+        const int registers=evolving ? (method==time_integrator::ader ? 3 : int(rk_needs_partial(method))) : 0;
+        base=size ? allocate_field(size) : field{};
+        stage=size ? allocate_field(size) : field{};
+        rhs=size ? allocate_field(size) : field{};
+        for (int i=0;i<3;++i) extra[i]=size && i<registers ? allocate_field(size) : field{};
+    }
+    field& time_state(int slot) { return slot<0 ? base : slot==0 ? stage : extra[slot-1]; }
+    void rk(int slot,rk_stage rule,double dt) {
+        const rk_update update{base.get(),time_state(slot).get(),rhs.get(),stage.get(),extra[0].get(),rule,dt};
+        for (std::size_t i=0;i<length;++i) update(i);
+    }
+    void ader(ader4::operation op,double dt) {
+        const ader_update update{base.get(),rhs.get(),{stage.get(),extra[0].get(),extra[1].get(),extra[2].get()},op,dt};
+        for (std::size_t i=0;i<length;++i) update(i);
+    }
+};
+struct subcell_block {
+    subcell_layout layout;
+    time_fields u;
+    field gas;
+
+    bool initialize(double* modal,const double* gas_modal,const double* ref_rho,const double* ref_energy,
+            double gamma,time_integrator method,bool forced,node_rule nodes,const pan_fv_checkpoint* saved) {
+        auto old_selected=std::move(layout.selected);
+        layout.choose(modal,gas_modal,ref_rho,ref_energy,cells,gamma,forced);
+        if (old_selected==layout.selected && (!saved || saved->selected.empty())) return false;
+        // Keep the evolution on the FV grid while a cell remains troubled
+        // (Dumbser et al., JCP 278, 2014, doi:10.1016/j.jcp.2014.08.009).
+        // Only newly troubled cells are projected. Keep old data
+        // until the last overlapping cell has been copied.
+        auto old=std::move(u.base);
+        const double* previous=old.get();
+        const auto& prior_selection=saved ? saved->selected : old_selected;
+        if (saved) previous=saved->values.get();
+        std::array<int,cells> old_index;
+        if (previous) {
+            old_index.fill(-1);
+            for (std::size_t i=0;i<prior_selection.size();++i) old_index[prior_selection[i]]=int(i);
+        }
+        const auto n=layout.selected.size()*subcells_per_cell;
+        if (fields*n!=u.length) {
+            u.resize(fields*n,method,true);
+            gas=n ? allocate_field(n) : field{};
+        } else if (n) u.base=allocate_field(fields*n);
+        bool remapped=subcell_initialize(modal,gas_modal,cells,layout,gamma,u.base.get(),
+            previous ? old_index.data() : nullptr);
+        for (std::size_t i=0;i<layout.selected.size() && previous;++i) {
+            const int c=layout.selected[i],prior=old_index[c];
+            if (prior<0) continue;
+            double* cell=u.base.get()+i*pan_fv_checkpoint::width;
+            std::copy_n(previous+prior*pan_fv_checkpoint::width,pan_fv_checkpoint::width,cell);
+            if (saved) {
+                // The checkpoint stores physical gas energy. Restore the
+                // current LDG energy convention, including any mesh remap.
+                double correction[modes];
+                auto* energy=cell+4*subcells_per_cell;
+                for (int m=0;m<modes;++m)
+                    correction[m]=modal[4*count+m*cells+c]-gas_modal[m*cells+c];
+                correction[0]+=gas_modal[c]-subcell_mean(energy);
+                for (int j=0;j<subcells_per_cell;++j) energy[j]+=subcell_average(correction,1,j);
+            }
+            const double theta=subcell_limit_density(cell);
+            if (theta<0) throw std::domain_error("Inadmissible retained Pan FV mean density");
+            remapped|=theta<1;
+        }
+        if (remapped) {
+            subcell_restore(layout,u.base.get(),modal,cells);
+            for (int c:layout.selected) limit_density_cell(modal+c,cells,nodes);
+        }
+        return remapped;
+    }
+
+    void recover(double* modal,double* gas_modal,int slot,double gamma,node_rule nodes) {
+        auto* compact=u.time_state(slot).get();
+        subcell_thermal(layout,modal+4*count,gas_modal,cells,compact,gas.get());
+        for (std::size_t id=0;id<layout.selected.size();++id) {
+            const int c=layout.selected[id];
+            auto* cell=compact+id*pan_fv_checkpoint::width;
+            auto* thermal=gas.get()+id*subcells_per_cell;
+            const double theta=subcell_limit_thermal(cell,thermal,gamma);
+            if (theta<0) throw std::domain_error("Inadmissible Pan FV mean internal energy");
+            if (theta==1) continue;
+            // Carry the compact correction over to its P3 readout. The
+            // restricted gas and total energies retain their binding offset.
+            double old[modes];
+            for (int m=0;m<modes;++m) old[m]=modal[4*count+m*cells+c];
+            for (int f=1;f<fields;++f)
+                subcell_reconstruct(cell+f*subcells_per_cell,modal+f*count+c,cells);
+            for (int m=0;m<modes;++m) gas_modal[m*cells+c]+=modal[4*count+m*cells+c]-old[m];
+            limit_thermal_cell(modal+c,gas_modal+c,cells,gamma,nodes);
+        }
+    }
+    void store(pan_fv_checkpoint& saved) {
+        for (std::size_t id=0;id<layout.selected.size();++id)
+            std::copy_n(gas.get()+id*subcells_per_cell,subcells_per_cell,
+                u.base.get()+(id*fields+4)*subcells_per_cell);
+        saved.selected=std::move(layout.selected);
+        saved.values=std::move(u.base);
+    }
+    subcell_view view(int slot) {
+        return {layout.index.data(),layout.selected.data(),int(layout.selected.size()),
+            u.time_state(slot).get(),gas.get(),u.rhs.get(),
+            layout.reference_scale.empty() ? nullptr : layout.reference_scale.data()};
+    }
+};
 // Local temporaries last for one batch, and only exist on uncovered leaves.
 // The native grid owns the persistent, checkpointed gas modes.
-struct leaf {
-    field base=allocate_field(fields*count), stage=allocate_field(fields*count);
-    field rhs=allocate_field(fields*count), gas=allocate_field(count);
-    field density_eq;  // allocated only for a supplied nonuniform reference model
+struct leaf: time_fields {
+    field gas=allocate_field(count);
+    field density_eq;
     field pressure_eq=allocate_field(count), phi_eq, g_eq;
     field phi=allocate_field(count), gradient=allocate_field(3*count), delta=allocate_field(3*count);
     field dot=allocate_field(count), grad_dot=allocate_field(3*count);
-    field energy_eq;
+    field energy_eq,thermal_eq;
+    std::unique_ptr<subcell_block> fv;
     std::array<field,6> wall;
+    std::array<double,fields> partial_flux;
     double wall_flux=0,step_outflow=0,outflow=0;
     std::array<double,4> hydro_flux{},step_hydro{},hydro_out{};
 };
@@ -123,7 +238,17 @@ void project_initial(grid& block,leaf& l,double* state,bool reference,bool pertu
             const double ref_rho=(means.density*density_unit)/density_unit;
             const double ref_gas=(means.energy*energy_unit)/energy_unit;
             project_star_cell(*model,x,dx,ref_rho,ref_gas,state+c,cells,gamma,
-                l.density_eq ? l.pressure_eq.get()+c : nullptr);
+                l.density_eq ? l.pressure_eq.get()+c : nullptr,opts().pan_nodes);
+            if (l.density_eq && opts().pan_fallback!=fv_fallback::off) {
+                const double theta=subcell_equilibrium_scale(state,state+4*count,cells,c,gamma);
+                if (theta<0) throw std::domain_error("Inadmissible Pan FV reference mean");
+                if (theta<1) for (int m=1;m<modes;++m) {
+                    const int i=m*cells+c;
+                    state[i]*=theta;
+                    state[4*count+i]*=theta;
+                    l.pressure_eq[i]=(gamma-1)*state[4*count+i];
+                }
+            }
             if (l.density_eq) for (int m=0;m<modes;++m) {
                 const int i=m*cells+c;
                 save_density(i,state[i]);
@@ -133,12 +258,12 @@ void project_initial(grid& block,leaf& l,double* state,bool reference,bool pertu
                 const auto h=hindex(i+H_BW,j+H_BW,k+H_BW);
                 const double rho=block.get_field(rho_i)[h],gas=block.get_field(egas_i)[h];
                 if (rho!=ref_rho || gas!=ref_gas)
-                    project_star_cell(*model,x,dx,rho,gas,state+c,cells,gamma);
+                    project_star_cell(*model,x,dx,rho,gas,state+c,cells,gamma,nullptr,opts().pan_nodes);
                 // A stationary STAR import carries the same shell-averaged
                 // thermodynamic means as the prescribed initial model.
                 for (int d=0;d<3;++d)
                     state[(1+d)*count+c]=block.get_field(sx_i+d)[h];
-                limit_positive_cell(state+c,cells,gamma);
+                limit_positive_cell(state+c,cells,gamma,nullptr,opts().pan_nodes);
             }
         }
         return;
@@ -174,6 +299,14 @@ void project_initial(grid& block,leaf& l,double* state,bool reference,bool pertu
             }
             for (int f=0;f<fields;++f) for (int m=0;m<modes;++m)
                 coeff[f][m]+=quad.project[q][m]*u[f];
+        }
+        if (l.density_eq && opts().pan_fallback!=fv_fallback::off) {
+            const double theta=subcell_equilibrium_scale(coeff[0],equilibrium_energy,1,0,gamma);
+            if (theta<0) throw std::domain_error("Inadmissible Pan FV reference mean");
+            if (theta<1) for (int m=1;m<modes;++m) {
+                equilibrium_energy[m]*=theta;
+                for (auto& field:coeff) field[m]*=theta;
+            }
         }
         for (int m=0;m<modes;++m) {
             if (l.density_eq) {
@@ -235,20 +368,49 @@ void stage_energy(double* out,const double* gas,const double* rho,const leaf& l,
 
 // This bound uses the same volume quadrature as the DG flux, and includes
 // the P3 CFL factor and the sum of the three directional signal speeds.
-double inverse_step(const double* state,const double* gas,double dx,double gamma,double G4) {
+double inverse_step(const double* state,const double* gas,double dx,double gamma,double G4,
+        node_rule nodes,const subcell_view& fv) {
     double largest=0;
-    for (int c=0;c<cells;++c) for (const auto& row:quad.basis_value) {
-        double u[fields]{};
-        for (int m=0;m<modes;++m) {
-            for (int f=0;f<4;++f) u[f]+=row[m]*state[(f*modes+m)*cells+c];
-            u[4]+=row[m]*gas[m*cells+c];
-        }
+    auto sample=[&](const double u[fields]) {
         const double p=pressure(u,1.0/u[0],gamma);
-        if (!(p>0 && u[0]>0 && std::isfinite(p+u[0])))
-            return std::numeric_limits<double>::infinity();
-        const double speed=(std::abs(u[1])+std::abs(u[2])+std::abs(u[3]))/u[0]+
-            3*std::sqrt(gamma*p/u[0]);
+        if (!(p>0 && u[0]>0 && std::isfinite(p+u[0]))) {
+            largest=std::numeric_limits<double>::infinity();
+            return;
+        }
+        const double speed=(std::abs(u[1])+std::abs(u[2])+std::abs(u[3]))/u[0]+3*std::sqrt(gamma*p/u[0]);
         largest=std::max(largest,std::max(7*speed/dx,std::sqrt(G4*u[0])));
+    };
+    for (int c=0;c<cells;++c) {
+        const int id=fv.index ? fv.index[c] : -1;
+        if (id>=0) {
+            const auto* sub=fv.conserved+id*fields*subcells_per_cell;
+            for (int s=0;s<subcells_per_cell;++s) {
+                double u[fields];
+                for (int f=0;f<4;++f) u[f]=sub[f*subcells_per_cell+s];
+                u[4]=fv.gas_energy[id*subcells_per_cell+s];
+                sample(u);
+            }
+        } else if (nodes==node_rule::lobatto) {
+            double values[fields][points];
+            for (int f=0;f<fields;++f) {
+                double coeff[modes];
+                const auto* field=f==4 ? gas : state+f*count;
+                for (int m=0;m<modes;++m) coeff[m]=field[m*cells+c];
+                lobatto_volume(coeff,values[f]);
+            }
+            for (int q=0;q<points;++q) {
+                double u[fields];
+                for (int f=0;f<fields;++f) u[f]=values[f][q];
+                sample(u);
+            }
+        } else for (const auto& row:quad.basis_value) {
+            double u[fields]{};
+            for (int m=0;m<modes;++m) {
+                for (int f=0;f<4;++f) u[f]+=row[m]*state[(f*modes+m)*cells+c];
+                u[4]+=row[m]*gas[m*cells+c];
+            }
+            sample(u);
+        }
     }
     return largest;
 }
@@ -290,7 +452,8 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     };
     const bool supplied_reference=opts().pan_equilibrium_initial && !reference;
     const bool have_reference=reference || supplied_reference;
-    const bool limiting=steps && opts().pan_oe;
+    const bool limiting=steps && opts().pan_limiter!=modal_limiter::none;
+    const auto method=opts().pan_time_integrator;
     constexpr int plane=face_modes*INX*INX;
     cached_reference* cache=nullptr;
     bool matches=false;
@@ -312,6 +475,8 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         if (!matches) saved=cached_reference{};
         for (std::size_t b=0;b<size;++b) if (grids[b]) {
             auto& l=*(storage[b]=std::make_unique<leaf>());
+            l.resize(fields*count,method,steps!=0);
+            if (steps && opts().pan_fallback!=fv_fallback::off) l.fv=std::make_unique<subcell_block>();
             if (cache && !saved.local.empty()) {
                 auto& old=saved.local[b];
                 l.density_eq=std::move(old.density);
@@ -403,6 +568,11 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         each([&](std::size_t b,grid& block,leaf& l) {
             if (!supplied_reference) for (int i=0;i<count;++i)
                 l.pressure_eq[i]=(i<cells ? 1.0 : 0.0)-l.phi_eq[i];
+            if (reference && opts().pan_fallback!=fv_fallback::off) for (int c=0;c<cells;++c) {
+                const double theta=subcell_equilibrium_scale(unit_density.get(),l.pressure_eq.get(),cells,c,gamma,true);
+                if (theta<0) throw std::domain_error("Inadmissible Pan FV reference mean");
+                if (theta<1) for (int m=1;m<modes;++m) l.pressure_eq[m*cells+c]*=theta;
+            }
             if (!block.pan_state() && time!=0)
                 throw std::runtime_error("Missing Pan DG coefficients for a noninitial leaf");
             const double* gas=block.pan_state();
@@ -414,17 +584,22 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             }
             const double* rho_ref=supplied_reference ? l.density_eq.get() : unit_density.get();
             std::copy_n(gas,fields*count,l.base.get());
-            for (int c=0;c<cells;++c) limit_positive_cell(l.base.get()+c,cells,gamma);
-            gravity_cells(l.base.get(),rho_ref,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1);
+            for (int c=0;c<cells;++c) limit_positive_cell(l.base.get()+c,cells,gamma,nullptr,opts().pan_nodes);
+            gravity_cells(l.base.get(),rho_ref,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1,opts().pan_nodes);
             inputs[b]={l.base.get(),l.gas.get(),rho_ref,l.pressure_eq.get(),
                 l.phi.get(),l.gradient.get(),l.delta.get(),nullptr,nullptr,{},INX,block.get_dx(),gamma,G4};
             if (supplied_reference) inputs[b].eq_energy=l.energy_eq.get();
             inputs[b].outflow=!opts().reflect_bc;
+            inputs[b].nodes=opts().pan_nodes;
             inputs[b].outward_hydro=l.hydro_flux.data();
             for (int f=0;f<6;++f) inputs[b].wall_phi[f]=l.wall[f].get();
             if (limiting) {
                 if (reference) {
                     for (int i=0;i<count;++i) l.energy_eq[i]=l.pressure_eq[i]/(gamma-1);
+                    if (opts().pan_limiter==modal_limiter::linear) {
+                        l.thermal_eq=allocate_field(count);
+                        std::copy_n(l.energy_eq.get(),count,l.thermal_eq.get());
+                    }
                     convert_energy(l.energy_eq.get(),l.energy_eq.get(),rho_ref,l.phi_eq.get(),0,1,cells,1);
                 }
                 oe[b]={nullptr,have_reference ? rho_ref : nullptr,l.energy_eq.get(),l.gas.get(),l.rhs.get()};
@@ -482,7 +657,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 const double change=l.gas[c]+distribute*(thermal(l,c)+l.gas[c]);
                 if (change==0) continue;
                 l.base[4*count+c]+=change;
-                limit_positive_cell(l.base.get()+c,cells,gamma);
+                limit_positive_cell(l.base.get()+c,cells,gamma,nullptr,opts().pan_nodes);
             }
         }); });
     }
@@ -499,24 +674,55 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         octree_rhs_simd(inputs[b],l.rhs.get(),&l.wall_flux);
     };
 
-    constexpr double beta[]={1,0.25,2.0/3.0};
+    // Both explicit time methods evaluate exactly this same conservative
+    // spatial residual, including phi(rho) and phi_dot(rho_dot).
     for (int step=0;step<steps;++step) {
         double dt=0;
-        for (int rk=0;rk<3;++rk) {
+        auto evaluate=[&](int slot) {
+            const bool initial=slot<0;
             each([&](std::size_t b,grid&,leaf& l) {
-                inputs[b].gas=rk==0 ? l.base.get() : l.stage.get();
+                inputs[b].gas=l.time_state(slot).get();
                 inputs[b].phi_dot=nullptr;
                 inputs[b].g_dot=nullptr;
             });
-            if (step || rk) potential();
-            double rate=0;
-            collective_phase(comm,[&] { each([&](std::size_t,grid& block,leaf& l) {
-                double* u=rk==0 ? l.base.get() : l.stage.get();
+            if (step || !initial) potential();
+            auto gas_state=[&](std::size_t,grid&,leaf& l) {
+                double* u=l.time_state(slot).get();
                 stage_energy(l.gas.get(),u+4*count,u,l,supplied_reference,-1);
-                for (int c=0;c<cells;++c) limit_thermal_cell(u+c,l.gas.get()+c,cells,gamma);
-                if (!rk) rate=std::max(rate,inverse_step(u,l.gas.get(),block.get_dx(),gamma,G4));
-            }); });
-            if (!rk) {
+                for (int c=0;c<cells;++c) limit_thermal_cell(u+c,l.gas.get()+c,cells,gamma,opts().pan_nodes);
+            };
+            collective_phase(comm,[&] { each(gas_state); });
+            if (opts().pan_fallback!=fv_fallback::off) {
+                int remapped=0;
+                collective_phase(comm,[&] { each([&](std::size_t b,grid& grid_block,leaf& l) {
+                    auto& fv=*l.fv;
+                    auto* u=l.time_state(slot).get();
+                    if (initial) {
+                        auto* ref=supplied_reference ? l.energy_eq.get() : nullptr;
+                        if (reference) {
+                            ref=l.rhs.get()+4*count;
+                            for (int i=0;i<count;++i) ref[i]=l.pressure_eq[i]/(gamma-1);
+                        }
+                        remapped|=fv.initialize(u,l.gas.get(),have_reference ? inputs[b].rho_eq : nullptr,
+                            ref,gamma,method,opts().pan_fallback==fv_fallback::always,opts().pan_nodes,
+                            step==0 ? &grid_block.pan_subcells() : nullptr);
+                    }
+                    inputs[b].fv=fv.view(slot);
+                }); });
+                if (initial) {
+                    MPI_Allreduce(MPI_IN_PLACE,&remapped,1,MPI_INT,MPI_MAX,comm);
+                    if (remapped) { potential(); collective_phase(comm,[&] { each(gas_state); }); }
+                    halo.prepare_fv(inputs);
+                }
+                collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
+                    l.fv->recover(l.time_state(slot).get(),l.gas.get(),slot,gamma,opts().pan_nodes);
+                }); });
+            }
+            if (initial) {
+                double rate=0;
+                each([&](std::size_t b,grid& block,leaf& l) {
+                    rate=std::max(rate,inverse_step(l.base.get(),l.gas.get(),block.get_dx(),gamma,G4,inputs[b].nodes,inputs[b].fv));
+                });
                 MPI_Allreduce(MPI_IN_PLACE,&rate,1,MPI_DOUBLE,MPI_MAX,comm);
                 if (!(rate>0 && std::isfinite(rate))) throw std::domain_error("Invalid Pan DG stage state");
                 dt=opts().cfl/rate;
@@ -533,37 +739,103 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 inputs[b].g_dot=l.grad_dot.get();
             });
             halo.fill(inputs,8,10);
-            collective_phase(comm,[&] {
-                each([&](std::size_t b,grid& block,leaf& l) {
-                    residual(b,block,l);
-                    l.step_outflow=beta[rk]*((rk ? l.step_outflow : 0.0)+dt*l.wall_flux);
-                    for (int f=0;f<4;++f)
-                        l.step_hydro[f]=beta[rk]*((rk ? l.step_hydro[f] : 0.0)+dt*l.hydro_flux[f]);
-                    const auto* u=inputs[b].gas;
-                    for (int i=0;i<fields*count;++i)
-                        l.stage[i]=l.base[i]+beta[rk]*((u[i]-l.base[i])+dt*l.rhs[i]);
-                });
-            });
-            if (limiting) {
+            collective_phase(comm,[&] { each(residual); });
+        };
+        auto restrict_density=[&](leaf& l,int slot) {
+            double* u=l.time_state(slot).get();
+            // Selected cells evolve their subcell means throughout this
+            // timestep. Reconstruct those after any DG-only filter.
+            if (l.fv) {
+                auto* compact=l.fv->u.time_state(slot).get();
+                for (std::size_t i=0;i<l.fv->layout.selected.size();++i)
+                    if (subcell_limit_density(compact+i*pan_fv_checkpoint::width)<0)
+                        throw std::domain_error("Inadmissible Pan FV mean density after a time stage");
+                subcell_restore(l.fv->layout,compact,u,cells);
+            }
+            for (int c=0;c<cells;++c) limit_density_cell(u+c,cells,opts().pan_nodes);
+        };
+        auto limit=[&](int slot) {
+            if (limiting && opts().pan_limiter==modal_limiter::oe) {
                 each([&](std::size_t b,grid&,leaf& l) {
-                    oe[b].state=l.stage.get();
+                    const auto* u=l.time_state(slot).get();
+                    oe[b].state=l.time_state(slot).get();
+                    oe[b].scratch=l.rhs.get();
                     for (int c=0;c<cells;++c) {
                         double binding=0;
                         for (int m=0;m<modes;++m) {
                             const int i=m*cells+c;
                             binding+=(supplied_reference ?
-                                (l.stage[i]-l.density_eq[i])*l.phi[i]+l.density_eq[i]*(l.phi[i]-l.phi_eq[i]) :
-                                l.stage[i]*l.phi[i])/inv_mass(m);
+                                (u[i]-l.density_eq[i])*l.phi[i]+l.density_eq[i]*(l.phi[i]-l.phi_eq[i]) :
+                                u[i]*l.phi[i])/inv_mass(m);
                         }
-                        l.gas[c]=l.stage[4*count+c]-0.5*binding;
+                        l.gas[c]=u[4*count+c]-0.5*binding;
                     }
                 });
                 apply_octree_oe(comm,halo,oe,INX,dx,gamma,dt,
                     opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA);
             }
+            if (limiting && opts().pan_limiter==modal_limiter::linear) {
+                collective_phase(comm,[&] { each([&](std::size_t b,grid&,leaf& l) {
+                    restrict_density(l,slot);
+                    inputs[b].gas=l.time_state(slot).get();
+                }); });
+                potential();
+                collective_phase(comm,[&] { each([&](std::size_t b,grid&,leaf& l) {
+                    double* u=l.time_state(slot).get();
+                    stage_energy(l.gas.get(),u+4*count,u,l,supplied_reference,-1);
+                    oe[b].state=u;
+                    oe[b].scratch=l.rhs.get();
+                    oe[b].gas_energy_eq=supplied_reference ? l.energy_eq.get() : l.thermal_eq.get();
+                }); });
+                apply_octree_linear(comm,halo,oe,INX,gamma,
+                    opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA);
+            }
             collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
-                for (int c=0;c<cells;++c) limit_density_cell(l.stage.get()+c,cells);
+                restrict_density(l,slot);
             }); });
+        };
+        if (method==time_integrator::ader) {
+            ader4::step([&](int node,double,bool corrector) {
+                evaluate(node);
+                each([&](std::size_t,grid&,leaf& l) {
+                    if (node<0) {
+                        l.step_outflow=0;
+                        l.step_hydro.fill(0);
+                    } else {
+                        // Keep each full RHS without an extra modal field copy.
+                        l.time_state(node).swap(l.rhs);
+                        if (l.fv) l.fv->u.time_state(node).swap(l.fv->u.rhs);
+                        if (corrector) {
+                            const double w=dt*ader4::weight(node);
+                            l.step_outflow+=w*l.wall_flux;
+                            for (int f=0;f<4;++f) l.step_hydro[f]+=w*l.hydro_flux[f];
+                        }
+                    }
+                });
+            },[&](ader4::operation op) {
+                each([&](std::size_t,grid&,leaf& l) {
+                    l.ader(op,dt);
+                    if (l.fv) l.fv->u.ader(op,dt);
+                });
+                if (op==ader4::operation::correct) limit(0);
+                else collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
+                    for (int i=0;i<ader4::nodes;++i) restrict_density(l,i);
+                }); });
+            });
+        } else {
+            for (int rk=0;rk<rk_stages(method);++rk) {
+                const int slot=rk==0 ? -1 : 0;
+                evaluate(slot);
+                const auto rule=rk_stage_at(method,rk);
+                each([&](std::size_t,grid&,leaf& l) {
+                    l.rk(slot,rule,dt);
+                    if (l.fv) l.fv->u.rk(slot,rule,dt);
+                    l.step_outflow=rule.update(0.,rk ? l.step_outflow : 0.,dt*l.wall_flux,&l.partial_flux[4]);
+                    for (int f=0;f<4;++f)
+                        l.step_hydro[f]=rule.update(0.,rk ? l.step_hydro[f] : 0.,dt*l.hydro_flux[f],&l.partial_flux[f]);
+                });
+                limit(0);
+            }
         }
         each([&](std::size_t b,grid&,leaf& l) {
             for (int f=0;f<4;++f) l.hydro_out[f]+=l.step_hydro[f];
@@ -580,9 +852,10 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     collective_phase(comm,[&] {
         each([&](std::size_t b,grid& block,leaf& l) {
             stage_energy(l.gas.get(),l.base.get()+4*count,l.base.get(),l,supplied_reference,-1);
-            for (int c=0;c<cells;++c) limit_thermal_cell(l.base.get()+c,l.gas.get()+c,cells,gamma);
+            for (int c=0;c<cells;++c) limit_thermal_cell(l.base.get()+c,l.gas.get()+c,cells,gamma,opts().pan_nodes);
+            if (l.fv) l.fv->recover(l.base.get(),l.gas.get(),-1,gamma,opts().pan_nodes);
             std::copy_n(l.gas.get(),count,l.base.get()+4*count);
-            gravity_cells(l.base.get(),inputs[b].rho_eq,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1);
+            gravity_cells(l.base.get(),inputs[b].rho_eq,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1,opts().pan_nodes);
             block.allocate_pan_state();
         });
     });
@@ -592,6 +865,8 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         block.add_energy_outflow(l.outflow);
         sums[2]+=l.outflow;
         std::copy_n(l.base.get(),fields*count,block.pan_state());
+        if (l.fv) l.fv->store(block.pan_subcells());
+        else if (steps) block.pan_subcells().resize(0);
         for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k) {
             const int c=(i*INX+j)*INX+k, h=hindex(i+H_BW,j+H_BW,k+H_BW);
             const double rho=l.base[c];

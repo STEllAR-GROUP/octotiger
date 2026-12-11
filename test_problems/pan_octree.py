@@ -15,7 +15,7 @@ def checked(command, cwd=None):
 
 
 def metrics(checker, first, last):
-    row = checked([checker, first, last])
+    row = checked([checker, first, last, "--check-nodes"])
     values = dict((key, float(value)) for key, value in re.findall(r"(\w+)=([^\s]+)", row))
     if not values or not all(math.isfinite(x) for x in values.values()):
         raise ValueError(f"Invalid Silo measurements: {row}")
@@ -65,7 +65,10 @@ def validate(config):
             adaptive_star(config, Path(temp))
         return 0
     dt = 0.0005
-    flags = ["--hpx:threads=2", "--hpx:bind=none", "--min_level=1", "--max_level=1",
+    target_steps = 2 if config.fv else 4
+    level = 0 if config.fv else 1
+    leaves = 8**level
+    flags = ["--hpx:threads=2", "--hpx:bind=none", f"--min_level={level}", f"--max_level={level}",
              "--gravity=multigrid", "--hydro_reconstruction=pan_dg", f"--hard_dt={dt}",
              "--xscale=1", "--odt=0.001", "--disable_diagnostics=on"]
     if config.cuda:
@@ -74,15 +77,28 @@ def validate(config):
     if prefix:
         flags += ["--hpx:localities=2", "--hpx:ini=hpx.parcel.mpi.enable!=1"]
 
-    def run(work, problem, steps, restart=None):
+    def run(work, problem, steps, restart=None, force_fv=True, restart_step=2):
         work.mkdir()
         # Octo-Tiger numbers stop_step from zero within each invocation.
-        count = steps - (2 if restart else 0)
+        count = steps - (restart_step if restart else 0)
         cmd = prefix + [config.octotiger, f"--problem={problem}", *flags,
                         f"--stop_time={steps * dt}", f"--stop_step={count - 1}"]
+        if config.fv and not restart:
+            cmd.append("--pan_fallback=always" if force_fv else "--pan_fallback=off")
+        if config.nodes and not restart:
+            cmd.append(f"--pan_nodes={config.nodes}")
+        if config.limiter and not restart:
+            cmd.append(f"--pan_limiter={config.limiter}")
+        if config.integrator and not restart:
+            cmd.append(f"--pan_integrator={config.integrator}")
         if restart:
             cmd.append(f"--restart_filename={restart}")
         output = checked(cmd, work)
+        expected = {"pan_integrator": config.integrator or "ssprk3", "pan_nodes": config.nodes or "legendre",
+                    "pan_limiter": config.limiter or "oe", "pan_fallback": "always" if config.fv and force_fv else "off"}
+        for name, value in expected.items():
+            if not re.search(rf"^\s*{name} = {value}\s*$", output, re.MULTILINE):
+                raise ValueError(f"Expected {name}={value} for {work.name}")
         lines = [row for row in output.splitlines() if "pan_boundary_energy=" in row]
         if not lines:
             raise ValueError(f"Missing Pan/MG evolution diagnostics\n{output}")
@@ -92,19 +108,20 @@ def validate(config):
         root = Path(temp)
         for moving, problem in enumerate(("PAN_HYDROSTATIC", "PAN_PERTURBED")):
             work = root / problem
-            outward = run(work, problem, 4)
+            steps = 1 if config.fv and not moving else target_steps
+            outward = run(work, problem, steps)
             m = metrics(config.checker, work / "X.0.silo", work / "final.silo")
             print(problem, m, "outward_energy", outward, flush=True)
-            if m["initial_leaves"] != 8 or m["leaves"] != 8 or m["common_leaves"] != 8:
-                raise ValueError("Expected the same eight leaves in the uniform test")
-            if abs(m["time"] - 4 * dt) > 5e-12 or abs(m["initial_time"]) > 5e-12:
-                raise ValueError("Simulation did not complete four fixed steps")
+            if m["initial_leaves"] != leaves or m["leaves"] != leaves or m["common_leaves"] != leaves:
+                raise ValueError(f"Expected the same {leaves} leaves in the uniform test")
+            if abs(m["time"] - steps * dt) > 5e-12 or abs(m["initial_time"]) > 5e-12:
+                raise ValueError(f"Simulation did not complete {steps} fixed steps")
             if m["egas_range"] < 1e-3 or m["binding"] >= -1e-3:
                 raise ValueError("Expected a resolved, self-gravitating pressure profile")
             if abs(m["mass_change"]) > 1e-11 * abs(m["mass"]):
                 raise ValueError("Mass drift at reflecting boundaries")
             if abs(m["outflow_change"] - outward) > 2e-13:
-                raise ValueError("Checkpoint missed boundary energy from a Runge–Kutta stage")
+                raise ValueError("Checkpoint and time-integrated boundary energy disagree")
             budget = m["gas_change"] + m["binding_change"] + m["outflow_change"]
             if not math.isfinite(budget) or abs(budget) > 2e-13 * max(1, abs(m["gas"])):
                 raise ValueError(f"Energy budget residual {budget}")
@@ -114,6 +131,24 @@ def validate(config):
             else:
                 if m["modal_drift"] <= 1e-6 or abs(m["binding_change"]) <= 1e-8 or abs(m["gas_change"]) <= 1e-8:
                     raise ValueError("Expected evolving gas and binding energies")
+                if config.fv:
+                    control = root / "dg"
+                    run(control, problem, target_steps, force_fv=False)
+                    difference = metrics(config.checker, control / "final.silo", work / "final.silo")
+                    if difference["modal_drift"] <= 1e-8:
+                        raise ValueError("Forced FV produced the same moving solution as pure DG")
+                    print("forced-FV versus DG modal difference", difference["modal_drift"], flush=True)
+                    resumed = root / "resumed-fv"
+                    split = root / "split-fv"
+                    run(split, problem, 1)
+                    run(resumed, problem, 2, split / "final.silo", restart_step=1)
+                    saved = metrics(config.checker, work / "final.silo", resumed / "final.silo")
+                    if (abs(saved["time"] - 2*dt) > 5e-12 or saved["modal_drift"] > 3e-11
+                            or saved["fv_common"] != saved["cells"] or saved["fv_drift"] > 3e-11
+                            or abs(saved["outflow_change"]) > 2e-13):
+                        raise ValueError(f"Restart lost a retained FV state: {saved}")
+                    print("restart maximum subcell difference", saved["fv_drift"], flush=True)
+                    continue
                 # Compare checkpoints from the full run and a two-step restart.
                 split = root / "split"
                 run(split, problem, 2)
@@ -132,6 +167,10 @@ if __name__ == "__main__":
     parser.add_argument("checker", type=Path)
     parser.add_argument("--cuda", action="store_true")
     parser.add_argument("--amr-star", action="store_true")
+    parser.add_argument("--integrator", choices=("ssprk54", "ssprk104", "ader"))
+    parser.add_argument("--nodes", choices=("legendre", "lobatto"))
+    parser.add_argument("--limiter", choices=("none", "oe", "linear"))
+    parser.add_argument("--fv", action="store_true", help="one-block forced finite-volume test against a DG control")
     parser.add_argument("--mpi", nargs=argparse.REMAINDER, help="two-rank MPI launcher command and flags")
     args = parser.parse_args()
     args.octotiger = args.octotiger.resolve()
