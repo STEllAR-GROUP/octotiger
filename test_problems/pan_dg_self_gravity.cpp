@@ -68,6 +68,34 @@ void check(bool condition,const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
+void check_preflight() {
+    double u[fields*modes]{},rho_ref[modes]{},p_ref[modes]{};
+    u[0]=rho_ref[0]=p_ref[0]=1;
+    auto accepts=[&](node_rule rule,const double* density,const double* pressure) {
+        try { return gravity_cells(u,density,pressure,1,1.,gamma_gas,1.,1.,1,rule)==1; }
+        catch (const std::domain_error&) { return false; }
+    };
+    // Positive throughout the cell even though the coefficient envelope
+    // crosses zero. The exact nodal fallback must accept it.
+    u[4*modes]=2;
+    u[4*modes+4]=3;
+    check(accepts(node_rule::lobatto,nullptr,nullptr),"valid quadratic rejected");
+    u[4*modes+4]=0;
+    // .93-xy is positive on the Gauss volume and face nodes, and negative
+    // at two tensor Lobatto corners. Exercise both gas and reference checks.
+    u[4*modes]=.93;
+    u[4*modes+5]=-1;
+    check(accepts(node_rule::legendre,nullptr,nullptr) &&
+        !accepts(node_rule::lobatto,nullptr,nullptr),"wrong gas-pressure node set");
+    u[4*modes+5]=0;
+    p_ref[0]=.93;
+    p_ref[5]=-1;
+    check(accepts(node_rule::legendre,rho_ref,p_ref) &&
+        !accepts(node_rule::lobatto,rho_ref,p_ref),"wrong reference-pressure node set");
+    u[modes+12]=std::numeric_limits<double>::quiet_NaN();
+    check(!accepts(node_rule::legendre,nullptr,nullptr),"nonfinite momentum accepted");
+}
+
 void run(bool cuda,bool rest,time_integrator method) {
     auto state=allocate_field(fields*count), initial=allocate_field(fields*count);
     auto rho=allocate_field(count), p=allocate_field(count), cosine=allocate_field(count);
@@ -155,7 +183,7 @@ int main(int argc,char** argv) {
 #else
     if (cuda) return 77;
 #endif
-    try { run(cuda,true,method); run(cuda,false,method); }
+    try { check_preflight(); run(cuda,true,method); run(cuda,false,method); }
     catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
     return 0;
 }

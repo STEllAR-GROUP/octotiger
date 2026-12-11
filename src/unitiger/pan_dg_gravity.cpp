@@ -96,6 +96,31 @@ std::size_t gravity_cells(const double* state, const double* rho_eq, const doubl
             || !std::isfinite(dx+dt+gamma+four_pi_G) || steps<1)
         throw std::invalid_argument("invalid Pan DG gravity parameters");
     for (std::size_t c=0; c<cells; ++c) {
+        // Each tensor Legendre basis function is bounded by one. These
+        // intervals certify every point at once. The margin covers rounding
+        // in both the modal bound and the twenty-term nodal evaluation.
+        const double* field[]={state+c,state+modes*cells+c,state+2*modes*cells+c,
+            state+3*modes*cells+c,state+4*modes*cells+c,rho_eq ? rho_eq+c : nullptr,p_eq ? p_eq+c : nullptr};
+        double center[7],radius[7];
+        constexpr double margin=64*std::numeric_limits<double>::epsilon();
+        for (int f=0;f<(rho_eq ? 7 : 5);++f) {
+            center[f]=*field[f];
+            double spread=0;
+            for (int m=1;m<modes;++m) spread+=std::abs(field[f][m*cells]);
+            radius[f]=spread+(std::abs(center[f])+spread)*margin;
+        }
+        const double rho_min=center[0]-radius[0],energy_min=center[4]-radius[4];
+        double momentum2=0;
+        for (int d=1;d<=3;++d) {
+            const double bound=std::abs(center[d])+radius[d];
+            momentum2+=bound*bound;
+        }
+        const double ref_max=rho_eq ? center[5]+radius[5]+center[6]+radius[6] : 0.;
+        const double max_sum=center[0]+radius[0]+ref_max+(gamma-1)*(center[4]+radius[4]);
+        if (rho_min>std::numeric_limits<double>::min() && std::isfinite(max_sum)
+                && (!rho_eq || (center[5]>radius[5] && center[6]>radius[6]))
+                && (gamma-1)*(energy_min-0.5*(momentum2/rho_min)*(1+margin))>std::numeric_limits<double>::min())
+            continue;
         for (int set=0;set<=(rule==node_rule::lobatto);++set)
         for (const auto& row : (set ? lobatto_check : table).value) {
             const double density=rho_eq ? evaluate(rho_eq+c,cells,row) : 0.0;

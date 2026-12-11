@@ -28,7 +28,8 @@ double advance_gravity_cuda(double* state, const double* rho_eq, const double* p
 void convert_energy(double* out,const double* energy,const double* rho,const double* phi,
     double mean,double sign,std::size_t cells,int threads);
 
-// Common host-side preflight, including the equilibrium and gas traces used by HLLC.
+// Validate gas and optional equilibrium traces. Pass two null reference fields
+// for a reference-free octree. Periodic equilibrium evolution requires both.
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
     int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule=node_rule::legendre);
 }
