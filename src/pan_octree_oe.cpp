@@ -1,5 +1,6 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/gravity/pan_octree_oe.hpp"
+#include <cstdio>
 #include "octotiger/unitiger/pan_linear.hpp"
 #include "octotiger/unitiger/pan_dg.hpp"
 #include "octotiger/unitiger/pan_octree_oe_kernel.hpp"
@@ -56,7 +57,7 @@ void apply_octree_linear(MPI_Comm comm,pan_exchange& halo,const std::vector<octr
 }
 
 void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_oe_block>& local,
-        int n,double dx,double gamma,double dt,bool cuda) {
+        int n,double dx,double gamma,double dt,bool cuda,const oe_stage_context* context) {
     const int cells=n*n*n, count=modes*cells, face_count=(n+1)*n*n;
     // Perturbation means, physical means, absolute total energy, cell count,
     // and a collective error indicator fit into one small reduction.
@@ -80,7 +81,22 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
         for (int c=0;c<cells;++c) {
             const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
                 b.state[3*count+c],b.gas_energy[c]};
-            if (!admissible_mean(mean,gamma)) stats[invalid]=1;
+            if (!stats[invalid] && !admissible_mean(mean,gamma)) {
+                stats[invalid]=1;
+                const std::size_t i=&b-local.data();
+                const auto xyz=context ? context->leaf_coordinates[i] : std::array<int,3>{-1,-1,-1};
+                const double p=mean[0]!=0 ? pressure(mean,1.0/mean[0],gamma)
+                    : std::numeric_limits<double>::quiet_NaN();
+                int rank;
+                MPI_Comm_rank(comm,&rank);
+                std::fprintf(stderr,"Pan OE inadmissible mean rank=%d level=%d leaf=(%d,%d,%d) "
+                    "cell=(%d,%d,%d) time=%.17g dt=%.17g batch_step=%d integrator=%s stage=%d "
+                    "rho=%.17g mx=%.17g my=%.17g mz=%.17g conserved_energy=%.17g "
+                    "gas_energy=%.17g pressure=%.17g\n",rank,halo.level(i),xyz[0],xyz[1],xyz[2],
+                    c/(n*n),c/n%n,c%n,context ? context->time : 0.,dt,context ? context->step : -1,
+                    context ? context->integrator : "unknown",context ? context->stage : -1,
+                    mean[0],mean[1],mean[2],mean[3],b.state[4*count+c],mean[4],p);
+            }
             stats[energy_scale]+=volume*std::abs(b.state[4*count+c]);
         }
         stats[cell_count]+=volume*cells;

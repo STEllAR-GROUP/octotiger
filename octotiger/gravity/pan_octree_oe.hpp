@@ -14,8 +14,14 @@ struct octree_oe_block {
     bool outflow=false;
     const double* gas_energy_eq=nullptr;
 };
+struct oe_stage_context {
+    const std::vector<std::array<int,3>>& leaf_coordinates;
+    const char* integrator;
+    double time;
+    int step,stage;
+};
 void apply_octree_linear(MPI_Comm,pan_exchange&,const std::vector<octree_oe_block>&,
     int n,double gamma,bool cuda=false);
 void apply_octree_oe(MPI_Comm,pan_exchange&,const std::vector<octree_oe_block>&,
-    int n,double dx,double gamma,double dt,bool cuda);
+    int n,double dx,double gamma,double dt,bool cuda,const oe_stage_context* context=nullptr);
 }

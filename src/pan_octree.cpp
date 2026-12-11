@@ -756,7 +756,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             }
             for (int c=0;c<cells;++c) limit_density_cell(u+c,cells,opts().pan_nodes);
         };
-        auto limit=[&](int slot) {
+        auto limit=[&](int slot,int stage) {
             if (limiting && opts().pan_limiter==modal_limiter::oe) {
                 each([&](std::size_t b,grid&,leaf& l) {
                     const auto* u=l.time_state(slot).get();
@@ -773,8 +773,9 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                         l.gas[c]=u[4*count+c]-0.5*binding;
                     }
                 });
+                const oe_stage_context context{coords,integrator_names[int(method)],time+result.elapsed_time,step+1,stage};
                 apply_octree_oe(comm,halo,oe,INX,dx,gamma,dt,
-                    opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA);
+                    opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA,&context);
             }
             if (limiting && opts().pan_limiter==modal_limiter::linear) {
                 collective_phase(comm,[&] { each([&](std::size_t b,grid&,leaf& l) {
@@ -819,7 +820,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                     l.ader(op,dt);
                     if (l.fv) l.fv->u.ader(op,dt);
                 });
-                if (op==ader4::operation::correct) limit(0);
+                if (op==ader4::operation::correct) limit(0,1);
                 else collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
                     for (int i=0;i<ader4::nodes;++i) restrict_density(l,i);
                 }); });
@@ -836,7 +837,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                     for (int f=0;f<4;++f)
                         l.step_hydro[f]=rule.update(0.,rk ? l.step_hydro[f] : 0.,dt*l.hydro_flux[f],&l.partial_flux[f]);
                 });
-                limit(0);
+                limit(0,rk+1);
             }
         }
         each([&](std::size_t b,grid&,leaf& l) {
