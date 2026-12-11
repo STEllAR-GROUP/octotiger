@@ -6,6 +6,7 @@
 #include "octotiger/unitiger/pan_dg_octree_rhs.hpp"
 
 #include <cuda_runtime.h>
+#include "octotiger/unitiger/pan_mortar.hpp"
 #include <type_traits>
 #include <chrono>
 #include <cmath>
@@ -126,6 +127,10 @@ struct leaf_boundary {
     const double* trace[6];
     const double* wall_phi[6];
     double* outward;
+    double* outward_hydro;
+    bool outflow;
+    bool reference_energy;
+    bool finer[6];
 };
 
 __device__ int coordinate(size_type cell,int n,int axis) {
@@ -137,6 +142,7 @@ struct face_point {
     int qleft, qright, axis, side, point, ij, n;
     bool edge;
     const double* ghost;
+    int child=-1;
     // At the exterior of a leaf, the neighbor supplied its face polynomial.
     // A physical wall reflects the interior state and its normal momentum.
     template<bool octree>
@@ -150,9 +156,115 @@ struct face_point {
                 return slot==axis+1 ? -inside : inside;
             }
         }
+        if constexpr (octree) if (child>=0) {
+            double x[3];
+            x[axis]=(side&1) ? 1 : -1;
+            x[(axis+1)%3]=(node(point/nq)+(child/2 ? 1 : -1))*0.5;
+            x[(axis+2)%3]=(node(point%nq)+(child%2 ? 1 : -1))*0.5;
+            double value=field[from_right ? right : left];
+            for (int m=1;m<modes;++m)
+                value+=field[m*cells+(from_right ? right : left)]*basis(m,x[0],x[1],x[2]);
+            return value;
+        }
         return evaluate(field,*table,cells,from_right ? right : left,from_right ? qright : qleft);
     }
 };
+
+template<bool mass_only,bool octree>
+__device__ void numerical_face(const face_point& face,const double* state,const double* gas,
+        gravity_data grav,const quadrature* table,size_type cells,double mean_ratio,
+        double gamma,double four_pi_G,const leaf_boundary& boundary,double* ff) {
+    const int side=face.side,axis=face.axis,n=face.n;
+    const bool high=side&1;
+    const size_type length=modes*cells;
+        double ul[fields],ur[fields];
+        for (int f=0; f<fields; ++f) {
+            const auto* field=f==4 ? gas : state+f*length;
+            ul[f]=face.value<octree>(false,field,f,table,cells);
+            ur[f]=face.value<octree>(true,field,f,table,cells);
+        }
+        const double pl=face.value<octree>(false,grav.p_eq,5,table,cells);
+        const double pr=face.value<octree>(true,grav.p_eq,5,table,cells);
+        const bool balanced=octree && boundary.reference_energy;
+        if (octree && face.edge && !face.ghost && boundary.outflow) {
+            const auto* inside=high ? ul : ur;
+            diode_flux(inside,axis,high,gamma,ff);
+            if (balanced) {
+                const double ref=high ? pl : pr,v=inside[axis+1];
+                const double advective=(high ? v : -v)<0 ? 0.0 : v*v/inside[0];
+                ff[axis+1]=advective+pressure_perturbation(inside,ref,gamma)+(1-mean_ratio)*(gamma-1)*ref;
+            }
+        } else {
+            if (balanced) equilibrium_hllc(ul,ur,pl,pr,axis,gamma,mean_ratio,ff);
+            else gravity_hllc(ul,ur,pl,pr,axis,gamma,ff);
+            if (octree && face.edge && !face.ghost) ff[0]=ff[4]=0;
+        }
+        if constexpr (!mass_only) {
+            double ph=face.value<octree>(false,grav.phi,6,table,cells);
+            double pd=face.value<octree>(false,grav.phi_dot,8,table,cells);
+            double gh=face.value<octree>(true,grav.g_eq+axis*length,7,table,cells);
+            double gd=face.value<octree>(true,grav.g_dot+axis*length,9,table,cells);
+            if constexpr (!octree) gh+=evaluate(grav.g_delta+axis*length,*table,cells,face.right,face.qright);
+            if (octree && face.edge && !face.ghost) {
+                // Dirichlet LDG boundary flux with C11=1. At the wall both
+                // Riemann states have the same interior gravitational traces.
+                if (const auto* wall=boundary.wall_phi[side]) {
+                    const auto x=node(face.point/nq), y=node(face.point%nq);
+                    const double prescribed=face_trace(wall,0,face.ij,n,x,y);
+                    const double prescribed_dot=face_trace(wall,1,face.ij,n,x,y);
+                    const double normal=high ? 1 : -1;
+                    gh+=normal*(prescribed-ph);
+                    gd+=normal*(prescribed_dot-pd);
+                    ph=prescribed;
+                    pd=prescribed_dot;
+                }
+            } else {
+                // Interior alternating LDG traces share the gradient jump
+                // penalty used by the Poisson operator.
+                gh+=face.value<octree>(true,grav.phi,6,table,cells)-ph;
+                gd+=face.value<octree>(true,grav.phi_dot,8,table,cells)-pd;
+            }
+            if (!balanced) ff[axis+1]-=mean_ratio*equilibrium_face_pressure(pl,pr);
+            ff[4]+=gravity_energy_flux(ff[0],ph,gh,pd,gd,four_pi_G);
+        }
+}
+
+// One block owns the four fine panels of a single coarse cell face. Both
+// sides integrate the same ordered Riemann states at the same physical nodes.
+template<bool mass_only>
+__global__ void add_mortar(const double* state,const double* gas,double* rhs,gravity_data grav,
+        leaf_boundary boundary,int side,int n,size_type cells,double inv_dx,double gamma,double four_pi_G) {
+    constexpr int nf=mass_only ? 1 : fields;
+    __shared__ double fluxes[nf][4*face_nodes];
+    const int tid=threadIdx.x,ij=blockIdx.x,axis=side/2,a=(axis+1)%3,b=(axis+2)%3;
+    const bool high=side&1;
+    const int stride[3]={n*n,n,1};
+    const int cell=(high ? n-1 : 0)*stride[axis]+ij/n*stride[a]+ij%n*stride[b];
+    if (tid<4*face_nodes) {
+        const int child=tid/face_nodes,p=tid%face_nodes;
+        int panel;
+        const int id=mortar_cell(ij,child,n,panel);
+        const int slots=mass_only ? 6 : trace_fields;
+        const auto* ghost=boundary.trace[side]+panel*slots*face_modes*n*n;
+        face_point point{size_type(cell),size_type(cell),0,0,axis,side,p,id,n,true,ghost,child};
+        const double ratio=mass_only ? 1 : state[cell]/grav.rho_eq[cell];
+        double ff[fields];
+        numerical_face<mass_only,true>(point,state,gas,grav,&leaf_quadrature,cells,ratio,gamma,four_pi_G,boundary,ff);
+        for (int f=0;f<nf;++f) fluxes[f][tid]=(high ? -1 : 1)*weight(p/nq)*weight(p%nq)*ff[f]/16;
+    }
+    __syncthreads();
+    if (tid<nf*modes) {
+        const int f=tid/modes,m=tid%modes;
+        double sum=0;
+        for (int k=0;k<4*face_nodes;++k) {
+            const int child=k/face_nodes,p=k%face_nodes;
+            const double x=(node(p/nq)+(child/2 ? 1 : -1))*0.5;
+            const double y=(node(p%nq)+(child%2 ? 1 : -1))*0.5;
+            sum+=fluxes[f][k]*legendre(degree(m,a),x)*legendre(degree(m,b),y);
+        }
+        rhs[tid*cells+cell]+=inv_mass(m)*inv_dx*(high || !(degree(m,axis)&1) ? sum : -sum);
+    }
+}
 
 template<bool mass_only,bool octree=false>
 __global__ void stage(const double* state, const double* gas, const double* base, double* next,
@@ -173,7 +285,10 @@ __global__ void stage(const double* state, const double* gas, const double* base
             double u[fields];
             for (int f=0; f<fields-1; ++f) u[f]=evaluate(state+f*length,*table,cells,c,q);
             u[4]=evaluate(gas,*table,cells,c,q);
-            const double pe=evaluate(grav.p_eq,*table,cells,c,q);
+            const double ref=evaluate(grav.p_eq,*table,cells,c,q);
+            const bool balanced=octree && boundary.reference_energy;
+            const double scale=balanced ? gamma-1 : 1;
+            const double pe=scale*ref;
             const double re=evaluate(grav.rho_eq,*table,cells,c,q);
             const double phi=evaluate(grav.phi,*table,cells,c,q);
             const double phi_dot=evaluate(grav.phi_dot,*table,cells,c,q);
@@ -184,8 +299,10 @@ __global__ void stage(const double* state, const double* gas, const double* base
                 const double g=(octree ? 0.0 : gd)+evaluate(grav.g_eq+d*length,*table,cells,c,q);
                 const double gdot=evaluate(grav.g_dot+d*length,*table,cells,c,q);
                 source[d][q]=table->w[q]*gravity_momentum_source(u[0],re,mean_ratio,
-                    gradient_pressure(grav.p_eq,*table,cells,c,q,d,inv_dx),gd);
-                fv[d+1]-=mean_ratio*pe;
+                    scale*gradient_pressure(grav.p_eq,*table,cells,c,q,d,inv_dx),gd);
+                if (balanced)
+                    fv[d+1]=u[d+1]*u[d+1]/u[0]+pressure_perturbation(u,ref,gamma)+(1-mean_ratio)*pe;
+                else fv[d+1]-=mean_ratio*pe;
                 fv[4]+=gravity_energy_flux(fv[0],phi,g,phi_dot,gdot,four_pi_G);
                 for (int f=0; f<nf; ++f) volume[d][f][q]=fv[f]*table->w[q];
             }
@@ -203,57 +320,28 @@ __global__ void stage(const double* state, const double* gas, const double* base
             face.ghost=boundary.trace[side];
             face.ij=coordinate(c,n,(axis+1)%3)*n+coordinate(c,n,(axis+2)%3);
         }
-        double ul[fields],ur[fields],ff[fields];
-        for (int f=0; f<fields; ++f) {
-            const auto* field=f==4 ? gas : state+f*length;
-            ul[f]=face.value<octree>(false,field,f,table,cells);
-            ur[f]=face.value<octree>(true,field,f,table,cells);
-        }
-        const double pl=face.value<octree>(false,grav.p_eq,5,table,cells);
-        const double pr=face.value<octree>(true,grav.p_eq,5,table,cells);
-        gravity_hllc(ul,ur,pl,pr,axis,gamma,ff);
-        if constexpr (octree) {
-            if (face.edge && !face.ghost) ff[0]=ff[4]=0;
-        }
-        if constexpr (!mass_only) {
-            double ph=face.value<octree>(false,grav.phi,6,table,cells);
-            double pd=face.value<octree>(false,grav.phi_dot,8,table,cells);
-            double gh=face.value<octree>(true,grav.g_eq+axis*length,7,table,cells);
-            double gd=face.value<octree>(true,grav.g_dot+axis*length,9,table,cells);
-            if constexpr (!octree) gh+=evaluate(grav.g_delta+axis*length,*table,cells,right,qright);
-            if (octree && face.edge && !face.ghost) {
-                // Dirichlet LDG boundary flux with C11=1. At the wall both
-                // Riemann states have the same interior gravitational traces.
-                if (const auto* wall=boundary.wall_phi[side]) {
-                    const auto x=node(face.point/nq), y=node(face.point%nq);
-                    const double prescribed=face_trace(wall,0,face.ij,n,x,y);
-                    const double prescribed_dot=face_trace(wall,1,face.ij,n,x,y);
-                    const double normal=high ? 1 : -1;
-                    gh+=normal*(prescribed-ph);
-                    gd+=normal*(prescribed_dot-pd);
-                    ph=prescribed;
-                    pd=prescribed_dot;
-                }
-            } else {
-                // Interior alternating LDG traces share the gradient jump
-                // penalty used by the Poisson operator.
-                gh+=face.value<octree>(true,grav.phi,6,table,cells)-ph;
-                gd+=face.value<octree>(true,grav.phi_dot,8,table,cells)-pd;
-            }
-            ff[axis+1]-=mean_ratio*equilibrium_face_pressure(pl,pr);
-            ff[4]+=gravity_energy_flux(ff[0],ph,gh,pd,gd,four_pi_G);
-        }
+        double ff[fields];
+        if (octree && face.edge && boundary.finer[side]) {
+            for (int f=0;f<nf;++f) ff[f]=0;
+        } else numerical_face<mass_only,octree>(face,state,gas,grav,table,cells,mean_ratio,
+            gamma,four_pi_G,boundary,ff);
         for (int f=0; f<nf; ++f) surface[f][q]=table->face_w[q]*ff[f];
     }
     __syncthreads();
     if constexpr (octree && !mass_only) {
-        if (q==0 && boundary.outward) {
-            double wall_flux=0;
-            for (int side=0; side<6; ++side) {
-                if (!boundary.trace[side] && coordinate(c,n,side/2)==(side%2 ? n-1 : 0))
-                    for (int v=0; v<face_nodes; ++v) wall_flux-=surface[4][side*face_nodes+v];
+        if ((q==4 && boundary.outward) || (q<4 && boundary.outward_hydro)) {
+            double escaped=0;
+            for (int side=0;side<6;++side) {
+                if (boundary.trace[side] || coordinate(c,n,side/2)!=(side%2 ? n-1 : 0)) continue;
+                for (int v=0;v<face_nodes;++v) {
+                    const int p=side*face_nodes+v;
+                    escaped-=surface[q][p];
+                    if (q==side/2+1) escaped-=mean_ratio*(boundary.reference_energy ? gamma-1 : 1)*table->face_w[p]*
+                        evaluate(grav.p_eq,*table,cells,c,volume_nodes+p);
+                }
             }
-            boundary.outward[c]=wall_flux/(inv_dx*inv_dx);
+            double* total=q==4 ? boundary.outward : boundary.outward_hydro+q*cells;
+            total[c]=escaped/(inv_dx*inv_dx);
         }
     }
     if (q<nf*modes) {
@@ -545,7 +633,8 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
     // Pack only the data this residual uses. One allocation bounds memory by
     // the active leaf, independent of the number of leaves on the locality.
     size_type size=(mass_only ? 6 : 18)*length+output_length+(!mass_only && outward ? cells : 0);
-    for (const auto* face:leaf.ghost) if (face) size+=trace_length;
+    if (!mass_only && leaf.outward_hydro) size+=4*cells;
+    for (int s=0;s<6;++s) if (leaf.ghost[s]) size+=(leaf.finer[s]?4:1)*trace_length;
     const size_type wall_length=2*face_modes*leaf.n*leaf.n;
     if (!mass_only) for (const auto* wall:leaf.wall_phi) if (wall) size+=wall_length;
     auto storage=allocate<double>(size);
@@ -559,7 +648,7 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
     const auto* state=upload(leaf.gas,4*length);
     const auto* gas=upload(leaf.energy,length);
     gravity_data gravity{};
-    gravity.p_eq=upload(leaf.p_eq,length);
+    gravity.p_eq=upload(leaf.eq_energy ? leaf.eq_energy : leaf.p_eq,length);
     if (!mass_only) {
         gravity.rho_eq=upload(leaf.rho_eq,length);
         gravity.phi=upload(leaf.phi,length);
@@ -569,8 +658,14 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
         gravity.g_dot=upload(leaf.g_dot,3*length);
     }
     leaf_boundary boundary{};
-    for (int face=0; face<6; ++face)
-        if (leaf.ghost[face]) boundary.trace[face]=upload(leaf.ghost[face],trace_length);
+    boundary.outflow=leaf.outflow;
+    boundary.reference_energy=leaf.eq_energy!=nullptr;
+    for (int face=0;face<6;++face) if (leaf.ghost[face]) {
+        boundary.finer[face]=leaf.finer[face];
+        boundary.trace[face]=cursor;
+        for (int k=0;k<(leaf.finer[face]?4:1);++k)
+            upload(leaf.ghost[face]+k*trace_fields*face_modes*leaf.n*leaf.n,trace_length);
+    }
     if (!mass_only) for (int side=0; side<6; ++side)
         if (leaf.wall_phi[side]) boundary.wall_phi[side]=upload(leaf.wall_phi[side],wall_length);
     double* output=cursor;
@@ -580,12 +675,24 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
         if (outward) *outward=0;
     } else {
         if (outward) boundary.outward=output+output_length;
+        if (leaf.outward_hydro) boundary.outward_hydro=output+output_length+(outward ? cells : 0);
         stage<false,true><<<cells,threads>>>(state,gas,nullptr,output,nullptr,gravity,leaf.n,cells,
             1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
+        if (leaf.outward_hydro) for (int f=0;f<4;++f) {
+            double* sums=boundary.outward_hydro+f*cells;
+            reduce_sum<<<1,threads>>>(sums,int(cells));
+            check(cudaMemcpy(leaf.outward_hydro+f,sums,sizeof(double),cudaMemcpyDeviceToHost));
+        }
         if (outward) {
             reduce_sum<<<1,threads>>>(boundary.outward,int(cells));
             check(cudaMemcpy(outward,boundary.outward,sizeof(double),cudaMemcpyDeviceToHost));
         }
+    }
+    for (int side=0;side<6;++side) if (leaf.finer[side]) {
+        if (mass_only) add_mortar<true><<<leaf.n*leaf.n,threads>>>(state,gas,output,gravity,boundary,
+            side,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G);
+        else add_mortar<false><<<leaf.n*leaf.n,threads>>>(state,gas,output,gravity,boundary,
+            side,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G);
     }
     check(cudaGetLastError());
     check(cudaMemcpy(rhs,output,output_length*sizeof(double),cudaMemcpyDeviceToHost));

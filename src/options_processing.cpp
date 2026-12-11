@@ -87,6 +87,8 @@ bool options::process_options(int argc, char *argv[]) {
         ("solid_sphere_radius", po::value<real>(&(opts().solid_sphere_radius))->default_value(1.0 / 3.0), "radius of the sphere")     //
         ("solid_sphere_mass", po::value<real>(&(opts().solid_sphere_mass))->default_value(1.0), "total mass enclosed inside the sphere")     //
         ("solid_sphere_rho_min", po::value<real>(&(opts().solid_sphere_rho_min))->default_value(1.0e-12), "minimal density outside (and within) the sphere")     //
+        ("star_cell_average", po::value<bool>(&star_cell_average)->default_value(false), "initialize an ideal-gas polytropic STAR with cell-averaged fields")
+        ("star_fixed_refinement", po::value<bool>(&star_fixed_refinement)->default_value(false), "refine STAR wherever density exceeds refinement_floor at every level")
         ("star_xcenter", po::value<real>(&(opts().star_xcenter))->default_value(0.0), "x-position of the star center")     //
         ("star_ycenter", po::value<real>(&(opts().star_ycenter))->default_value(0.0), "y-position of the star center")     //
         ("star_zcenter", po::value<real>(&(opts().star_zcenter))->default_value(0.0), "z-position of the star center")     //
@@ -285,7 +287,8 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted(),
 			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
-			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted());
+			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted(),
+			{vm["unigrid"].defaulted(), vm["reflect_bc"].defaulted(), vm["star_cell_average"].defaulted(), vm["star_fixed_refinement"].defaulted()});
 	}
 	if (pan_equilibrium_initial && !use_pan_dg())
 		throw std::invalid_argument("--pan_equilibrium_initial requires --hydro_reconstruction=pan_dg");
@@ -293,12 +296,11 @@ bool options::process_options(int argc, char *argv[]) {
 		if (vm["gravity"].defaulted() && restart_filename.empty()) gravity_backend = gravity_solver::multigrid;
 		if (!hydro || !gravity || gravity_backend != gravity_solver::multigrid)
 			throw std::invalid_argument("Pan DG requires hydro and --gravity=multigrid");
-		if (vm["unigrid"].defaulted()) unigrid = true;
-		if (vm["reflect_bc"].defaulted()) reflect_bc = true;
-		if (!restart_filename.empty() && extra_regrid != 0)
-			throw std::invalid_argument("Pan DG restarts must preserve the checkpoint leaf topology");
-		if (!unigrid || !reflect_bc || inflow_bc)
-			throw std::invalid_argument("Pan DG requires a uniform leaf level and reflecting hydro boundaries");
+		if (restart_filename.empty() && (problem == PAN_HYDROSTATIC || problem == PAN_PERTURBED)) {
+			if (vm["unigrid"].defaulted()) unigrid = true;
+			if (vm["reflect_bc"].defaulted()) reflect_bc = true;
+		}
+		if (inflow_bc) throw std::invalid_argument("Pan DG supports reflecting and outflow boundaries");
 		if (vm["n_species"].defaulted() && restart_filename.empty()) n_species = 1;
 		if (eos != IDEAL || radiation || n_species != 1 || omega != 0 || driving_rate != 0 || entropy_driving_rate != 0)
 			throw std::invalid_argument("Pan DG evolves a single ideal gas in a nonrotating frame without driving or radiation");
@@ -313,7 +315,7 @@ bool options::process_options(int argc, char *argv[]) {
 		if (!vm["multigrid_order"].defaulted() && multigrid_order != 4)
 			throw std::invalid_argument("Pan DG requires --multigrid_order=4");
 		multigrid_order = 4;
-	} else if (problem == PAN_HYDROSTATIC || problem == PAN_PERTURBED) {
+	} else if (restart_filename.empty() && (problem == PAN_HYDROSTATIC || problem == PAN_PERTURBED)) {
 		throw std::invalid_argument("Pan gravity test problems require --hydro_reconstruction=pan_dg");
 	}
 	n_fields = n_species + spc_i;

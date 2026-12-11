@@ -13,6 +13,7 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
     double stats[2*fields+3]{};
     constexpr int energy_scale=2*fields, cell_count=energy_scale+1, invalid=cell_count+1;
     for (const auto& b:local) if (b.state) {
+        const double h=b.dx>0 ? b.dx : dx, volume=h*h*h;
         for (int f=0;f<fields;++f) {
             const auto* ref=f==0 ? b.rho_eq : f==4 ? b.total_energy_eq : nullptr;
             const double* state=b.state+f*count;
@@ -22,17 +23,17 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
                 for (int i=0;i<count;++i) perturb[i]=state[i]-ref[i];
             } else std::copy_n(state,count,perturb);
             for (int c=0;c<cells;++c) {
-                stats[f]+=perturb[c];
-                stats[fields+f]+=f==4 ? b.gas_energy[c] : state[c];
+                stats[f]+=volume*perturb[c];
+                stats[fields+f]+=volume*(f==4 ? b.gas_energy[c] : state[c]);
             }
         }
         for (int c=0;c<cells;++c) {
             const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
                 b.state[3*count+c],b.gas_energy[c]};
             if (!admissible_mean(mean,gamma)) stats[invalid]=1;
-            stats[energy_scale]+=std::abs(b.state[4*count+c]);
+            stats[energy_scale]+=volume*std::abs(b.state[4*count+c]);
         }
-        stats[cell_count]+=cells;
+        stats[cell_count]+=volume*cells;
     }
     MPI_Allreduce(MPI_IN_PLACE,stats,2*fields+3,MPI_DOUBLE,MPI_SUM,comm);
     if (stats[invalid]!=0 || stats[cell_count]==0)
@@ -74,6 +75,9 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
         const auto& b=local[i];
         if (!b.state) continue;
         std::copy_n(faces_by_leaf[i].ghost,6,faces.ghost);
+        std::copy_n(faces_by_leaf[i].finer,6,faces.finer);
+        faces.outflow=b.outflow;
+        const double dt_over_dx=dt/(b.dx>0 ? b.dx : dx);
         for (int c=0;c<cells;++c) {
             const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
                 b.state[3*count+c],b.gas_energy[c]};
@@ -81,7 +85,7 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
             for (int d=0;d<3;++d) speeds[d*cells+c]=std::abs(mean[d+1]*inv_rho)+cs;
         }
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
-        if (cuda) octree_oe_factors_cuda(b.scratch,faces,speeds.get(),n,dt/dx,factors.get());
+        if (cuda) octree_oe_factors_cuda(b.scratch,faces,speeds.get(),n,dt_over_dx,factors.get());
         else
 #endif
         {
@@ -89,7 +93,7 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
             for (int d=0;d<3;++d) {
                 for (int face=0;face<face_count;++face)
                     oe_face(b.scratch,faces,n,d,face,scores.get()+4*face);
-                for (int c=0;c<cells;++c) oe_accumulate(factors.get(),scores.get(),speeds.get(),n,d,c,dt/dx);
+                for (int c=0;c<cells;++c) oe_accumulate(factors.get(),scores.get(),speeds.get(),n,d,c,dt_over_dx);
             }
         }
         for (int m=1;m<modes;++m) {

@@ -7,6 +7,49 @@
 
 using namespace octotiger::pan_dg;
 
+
+// Replacing one octant by its eight children must leave the isolated
+// potential on the other octants unchanged for exactly representable data.
+std::array<double,3*face_modes> mixed_boundary(bool refined) {
+    int rank,size;
+    MPI_Comm_rank(MPI_COMM_WORLD,&rank);
+    MPI_Comm_size(MPI_COMM_WORLD,&size);
+    std::vector<std::array<int,3>> xyz;
+    std::vector<int> level;
+    std::vector<std::array<double,modes>> density;
+    int output=-1;
+    auto add=[&](const std::array<int,3>& loc,int depth,int owner,bool measure) {
+        if (owner%size!=rank) return;
+        if (measure) output=int(level.size());
+        xyz.push_back(loc);
+        level.push_back(depth);
+        const double h=std::ldexp(2.,-depth);
+        auto& r=density.emplace_back();
+        r.fill(0);
+        r[0]=1.0;
+        for (int d=0;d<3;++d) {
+            r[0]+=(d+1)*(-1+(loc[d]+0.5)*h);
+            r[d+1]=(d+1)*h*0.5;
+        }
+    };
+    for (int i=0;i<8;++i) {
+        const std::array<int,3> loc{i&1,(i>>1)&1,i>>2};
+        if (refined && i==0) {
+            for (int j=0;j<8;++j) add({j&1,(j>>1)&1,j>>2},2,8+j,false);
+        } else add(loc,1,i,i==7);
+    }
+    const int depth=refined ? 2 : 1;
+    isolated_dg_boundary boundary(MPI_COMM_WORLD,8,depth,1,std::ldexp(2.,-depth),xyz,level);
+    std::vector<const double*> source;
+    for (const auto& r:density) source.push_back(r.data());
+    std::vector<std::array<double*,6>> faces(xyz.size());
+    std::array<double,3*face_modes> result{};
+    if (output>=0) for (int d=0;d<3;++d) faces[output][2*d+1]=result.data()+d*face_modes;
+    boundary.project(source,faces);
+    MPI_Bcast(result.data(),int(result.size()),MPI_DOUBLE,7%size,MPI_COMM_WORLD);
+    return result;
+}
+
 int main(int argc,char** argv) {
     MPI_Init(&argc,&argv);
     // Cell [-1,1]^3. Every nonconstant P3 source moment contributes but the
@@ -66,6 +109,11 @@ int main(int argc,char** argv) {
         }
     }
     std::printf("isolated modal multipole max trace error %.3g, amplitude %.3g\n",worst,amplitude);
+    const auto coarse=mixed_boundary(false), refined=mixed_boundary(true);
+    double difference=0;
+    for (std::size_t i=0;i<coarse.size();++i)
+        difference=std::max(difference,std::abs(refined[i]-coarse[i]));
+    std::printf("isolated trace change after refinement %.3g\n",difference);
     MPI_Finalize();
-    return worst<2e-12 && amplitude>0.01 ? 0 : 1;
+    return worst<2e-12 && amplitude>0.01 && difference<1e-12 && std::abs(coarse[0])>0.1 ? 0 : 1;
 }

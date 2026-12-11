@@ -141,6 +141,8 @@ public:
 	real solid_sphere_mass;
 	real solid_sphere_rho_min;
 
+	bool star_cell_average;
+	bool star_fixed_refinement;
 	real star_xcenter;
 	real star_ycenter;
 	real star_zcenter;
@@ -213,6 +215,8 @@ public:
 		arc & solid_sphere_radius;
 		arc & solid_sphere_mass;
 		arc & solid_sphere_rho_min;
+		arc & star_cell_average;
+		arc & star_fixed_refinement;
 		arc & star_xcenter;
 		arc & star_ycenter;
 		arc & star_zcenter;

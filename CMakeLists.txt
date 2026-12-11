@@ -583,6 +583,8 @@ endfunction()
 octotiger_require_strict_fp(
   src/grid.cpp
   src/problem.cpp
+  src/pan_projection.cpp
+  src/pan_octree.cpp
   src/test_problems/wd_equilibrium.cpp)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM")
   set_property(SOURCE src/hanawa_sources.cpp APPEND PROPERTY COMPILE_OPTIONS -fopenmp-simd ${OCTOTIGER_ARCH_FLAG})
@@ -1234,7 +1236,7 @@ if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
   target_compile_definitions(optionslib PUBLIC OCTOTIGER_HAVE_MULTIGRID_GRAVITY)
   target_sources(octolib PRIVATE src/node_multigrid_gravity.cpp src/node_multigrid_mpi.cpp)
   target_sources(octolib PRIVATE src/pan_octree.cpp src/pan_exchange.cpp src/pan_octree_oe.cpp
-    src/pan_isolated_boundary.cpp src/pan_ldg_octree.cpp)
+    src/pan_isolated_boundary.cpp src/pan_ldg_octree.cpp src/pan_projection.cpp)
   target_link_libraries(octolib PUBLIC octotiger_multigrid_gravity PRIVATE unitiger_pan_dg)
   if(OCTOTIGER_WITH_CUDA OR OCTOTIGER_WITH_PAN_CUDA)
     target_compile_definitions(octolib PRIVATE OCTOTIGER_HAVE_PAN_CUDA)

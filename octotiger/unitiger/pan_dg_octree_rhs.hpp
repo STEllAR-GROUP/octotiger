@@ -18,6 +18,14 @@ struct octree_rhs_input {
     double dx,gamma,four_pi_G;
     // Physical LDG Dirichlet data [phi, phi_dot][face_mode][i][j].
     const double* wall_phi[6]{};
+    bool outflow=false;
+    double* outward_hydro=nullptr;
+    // On a coarse hydro face ghost holds four consecutive fine leaf panels.
+    // Scalar LDG exchanges always return a single panel in the local basis.
+    bool finer[6]{};
+    // Optional equilibrium gas energy. On this path slot 5 carries energy
+    // so gas and reference traces use identical interpolation arithmetic.
+    const double* eq_energy=nullptr;
 };
 inline constexpr int face_modes=10, trace_fields=10;
 UNITIGER_HD constexpr int face_mode(int b,int c) { return (b+c)*(b+c+1)/2+c; }

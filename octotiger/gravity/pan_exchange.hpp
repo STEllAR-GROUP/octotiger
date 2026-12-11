@@ -11,7 +11,10 @@ namespace octotiger::pan_dg {
 class pan_exchange {
 public:
     pan_exchange(MPI_Comm, const std::vector<multigrid::mesh_block>&,
-        const std::vector<std::array<int,3>>& locations, int level, int n);
+        const std::vector<std::array<int,3>>& locations, int level, int n,
+        const std::vector<int>& levels = {});
+    int level(std::size_t node) const;
+    std::pair<int,int> owner_level_at(const std::array<int,3>& fine_block) const;
     ~pan_exchange();
     pan_exchange(const pan_exchange&) = delete;
     pan_exchange& operator=(const pan_exchange&) = delete;

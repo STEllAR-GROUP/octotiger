@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/gravity/pan_octree_oe.hpp"
 #include <algorithm>
+#include "octotiger/unitiger/pan_octree_oe_kernel.hpp"
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -102,6 +103,68 @@ void evaluate(bool cuda) {
     if (rank==0) std::printf("OE decomposition error %.3e\n",error);
     if (error>3.e-13) throw std::runtime_error("Inconsistent shared-face OE damping");
 }
+// A single smooth physical cubic has zero jumps through its third derivative
+// when viewed from either side of a nonconforming face, in either cell size.
+void smooth_amr(bool cuda) {
+    int rank,ranks;
+    MPI_Comm_rank(MPI_COMM_WORLD,&rank);MPI_Comm_size(MPI_COMM_WORLD,&ranks);
+    constexpr int n=3,cells=n*n*n;
+    std::vector<octotiger::multigrid::mesh_block> nodes;
+    std::vector<std::array<int,3>> coords;
+    std::vector<int> levels;
+    std::vector<std::vector<double>> data;
+    std::vector<octree_rhs_input> input;
+    for (int pos=0;pos<17;++pos) if (pos*ranks/17==rank) {
+        const int level=pos==0?0:pos>=2 && pos<10?2:1;
+        const int k=pos<2?0:pos<10?pos-2:pos-9;
+        nodes.push_back({pos,pos<2});levels.push_back(level);
+        coords.push_back({k&1,(k>>1)&1,(k>>2)&1});
+        input.emplace_back();data.emplace_back();
+        if (pos<2) continue;
+        const double h=1.0/(n*(1<<level));
+        auto& u=data.back();
+        u.resize(fields*modes*cells);
+        input.back().gas=u.data();
+        for (int c=0;c<cells;++c) {
+            int at[]={c/n/n,c/n%n,c%n};
+            for (int i=0;i<nq;++i) for (int j=0;j<nq;++j) for (int k=0;k<nq;++k) {
+                const double ref[]={node(i),node(j),node(k)};
+                double x[3];
+                for (int a=0;a<3;++a) x[a]=h*(coords.back()[a]*n+at[a]+0.5*(1+ref[a]));
+                const double poly=x[0]*x[1]*x[2]+x[1]*x[1]*x[0]+x[2]*x[2]*x[2]+x[0];
+                const double w=poly*weight(i)*weight(j)*weight(k)*0.125;
+                for (int m=0;m<modes;++m)
+                    u[m*cells+c]+=inv_mass(m)*basis(m,ref[0],ref[1],ref[2])*w;
+            }
+        }
+    }
+    pan_exchange ex(MPI_COMM_WORLD,nodes,coords,2,n,levels);
+    ex.fill_oe(input);
+    double error=0;
+    for (std::size_t b=0;b<input.size();++b) if (input[b].gas) {
+        oe_faces faces{};
+        faces.outflow=true;
+        faces.inverse[0]=1;
+        std::copy_n(input[b].ghost,6,faces.ghost);
+        std::copy_n(input[b].finer,6,faces.finer);
+        for (int a=0;a<3;++a) for (int f=0;f<(n+1)*n*n;++f) {
+            double jump[4];
+            oe_face(input[b].gas,faces,n,a,f,jump);
+            for (double value:jump) error=std::max(error,std::abs(value));
+        }
+#ifdef OCTOTIGER_HAVE_PAN_CUDA
+        if (cuda) {
+            std::vector<double> wave(3*cells,1.0),factors(3*cells);
+            octree_oe_factors_cuda(input[b].gas,faces,wave.data(),n,0.1,factors.data());
+            for (double value:factors) error=std::max(error,std::abs(value));
+        }
+#endif
+    }
+    MPI_Allreduce(MPI_IN_PLACE,&error,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+    if (!rank) std::printf("Smooth coarse/fine P3 derivative jump %.3e\n",error);
+    if (error>2e-11) throw std::runtime_error("Incorrect OE coarse/fine derivative scaling");
+}
+
 }
 int main(int argc,char** argv) {
     MPI_Init(&argc,&argv);
@@ -116,7 +179,7 @@ int main(int argc,char** argv) {
 #endif
     }
     MPI_Allreduce(MPI_IN_PLACE,&status,1,MPI_INT,MPI_MAX,MPI_COMM_WORLD);
-    try { if (!status) evaluate(cuda); }
+    try { if (!status) {evaluate(cuda);smooth_amr(cuda);} }
     catch (const std::exception& e) { std::fprintf(stderr,"%s\n",e.what()); status=1; }
     MPI_Finalize();
     return status;

@@ -516,11 +516,17 @@ void output_stage4(std::string fname, int cycle) {
 				if (DBWrite(db,name,&value,&one,1,DB_DOUBLE) < 0)
 					throw std::runtime_error(std::string("Could not save Pan model parameter ") + name);
 			});
-			const int reference = opts().pan_equilibrium_initial;
-			const int oe = opts().pan_oe;
-			if (DBWrite(db, "pan_oe", &oe, &one, 1, DB_INT) < 0 ||
-				DBWrite(db, "pan_equilibrium_initial", &reference, &one, 1, DB_INT) < 0)
-				throw std::runtime_error("Could not write Pan equilibrium selection");
+			auto write_switch = [&](const char* name, bool enabled) {
+				const int value = enabled;
+				if (DBWrite(db,name,&value,&one,1,DB_INT)<0)
+					throw std::runtime_error(std::string("Could not write Pan checkpoint option ") + name);
+			};
+			write_switch("pan_equilibrium_initial",opts().pan_equilibrium_initial);
+			write_switch("pan_oe",opts().pan_oe);
+			write_switch("pan_unigrid",opts().unigrid);
+			write_switch("pan_reflect_bc",opts().reflect_bc);
+			write_switch("pan_star_cell_average",opts().star_cell_average);
+			write_switch("pan_star_fixed_refinement",opts().star_fixed_refinement);
 		}
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);

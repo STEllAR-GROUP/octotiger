@@ -31,7 +31,7 @@ void octree_oe_factors_cuda(const double* perturb,const oe_faces& faces,const do
     const int cells=n*n*n, faces_per_axis=(n+1)*n*n;
     const int face_words=fields*modes*n*n;
     int halo_count=0;
-    for (auto* side:faces.ghost) halo_count+=side!=nullptr;
+    for (int side=0;side<6;++side) if (faces.ghost[side]) halo_count+=faces.finer[side]?4:1;
     const std::size_t words=(fields*modes+6)*std::size_t(cells)+4*faces_per_axis+halo_count*face_words;
     double* ptr;
     cuda_check(cudaMalloc(&ptr,words*sizeof(double)));
@@ -49,9 +49,10 @@ void octree_oe_factors_cuda(const double* perturb,const oe_faces& faces,const do
     cuda_check(cudaMemcpy(speeds,wave,3*cells*sizeof(double),cudaMemcpyHostToDevice));
     oe_faces device_faces=faces;
     for (int side=0;side<6;++side) if (faces.ghost[side]) {
-        cuda_check(cudaMemcpy(halos,faces.ghost[side],face_words*sizeof(double),cudaMemcpyHostToDevice));
+        const int words=face_words*(faces.finer[side]?4:1);
+        cuda_check(cudaMemcpy(halos,faces.ghost[side],words*sizeof(double),cudaMemcpyHostToDevice));
         device_faces.ghost[side]=halos;
-        halos+=face_words;
+        halos+=words;
     }
     for (int axis=0;axis<3;++axis) {
         score_faces<<<(faces_per_axis+threads-1)/threads,threads>>>(ptr,device_faces,n,axis,scores);

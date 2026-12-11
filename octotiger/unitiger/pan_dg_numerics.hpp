@@ -88,23 +88,23 @@ UNITIGER_HD inline void flux(const T* u, int axis, double gamma, T* f) {
 // Pan et al., JCP 556 (2026) 114807, sect. 3.2, equations (3.4)-(3.7).
 // The equilibrium pressure multipliers in (3.20) equal one for homogeneous
 // Euler. Tangential velocity is continuous through each acoustic wave.
-template<class T>
-UNITIGER_HD inline void hllc(const T* l, const T* r, int axis, double gamma, T* f) {
+template<bool balanced,class T>
+UNITIGER_HD inline void hllc_pressure(const T* l,const T* r,int axis,double gamma,T* f,
+        T il,T ir,T dp_l,T dp_r,T reference,T momentum_background) {
     using std::sqrt;
-    const T il = T(1.0)/l[0], ir = T(1.0)/r[0];
-    const T pl = pressure(l,il,gamma), pr = pressure(r,ir,gamma);
+    const T pl=reference+dp_l,pr=reference+dp_r;
     const T vl = l[axis+1]*il, vr = r[axis+1]*ir;
     const T cl = sqrt(gamma*pl*il), cr = sqrt(gamma*pr*ir);
     const T sl = select(vl-cl < vr-cr, vl-cl, vr-cr);
     const T sr = select(vl+cl > vr+cr, vl+cl, vr+cr);
 
-    if constexpr (std::is_arithmetic_v<T>) {
+    if constexpr (!balanced && std::is_arithmetic_v<T>) {
         if (sl >= 0.0) { flux(l,axis,gamma,f); return; }
         if (sr <= 0.0) { flux(r,axis,gamma,f); return; }
     }
 
     const T ql = l[0]*(sl-vl), qr = r[0]*(sr-vr);
-    const T contact = (pr-pl + ql*vl - qr*vr)/(ql-qr);
+    const T contact = (dp_r-dp_l + ql*vl - qr*vr)/(ql-qr);
     const auto exterior = (sl >= 0.0) | (sr <= 0.0);
     const auto left = (sl >= 0.0) | ((sr > 0.0) & (contact >= 0.0));
     const T v = select(left,vl,vr), wave = select(left,sl,sr);
@@ -117,10 +117,19 @@ UNITIGER_HD inline void hllc(const T* l, const T* r, int axis, double gamma, T* 
     const T transport = mass*select(left,il,ir);
     for (int d=1; d<=3; ++d) f[d] = transport*select(left,l[d],r[d]);
     f[0] = mass;
-    f[axis+1] = mass*select(exterior,v,contact)+select(exterior,p,pstar);
+    if constexpr (balanced)
+        f[axis+1]=mass*select(exterior,v,contact)+select(left,dp_l,dp_r)
+            +select(exterior,T(0.0),q*delta)+momentum_background;
+    else f[axis+1] = mass*select(exterior,v,contact)+select(exterior,p,pstar);
     const T energy = select(left,l[4],r[4]);
     const T estar = ((wave-v)*energy-p*v+pstar*contact)*inv_jump;
     f[4] = select(exterior,v*(energy+p),contact*(estar+pstar));
+}
+
+template<class T>
+UNITIGER_HD inline void hllc(const T* l,const T* r,int axis,double gamma,T* f) {
+    const T il=T(1.0)/l[0],ir=T(1.0)/r[0];
+    hllc_pressure<false>(l,r,axis,gamma,f,il,ir,pressure(l,il,gamma),pressure(r,ir,gamma),T(0.0),T(0.0));
 }
 
 } // namespace octotiger::pan_dg

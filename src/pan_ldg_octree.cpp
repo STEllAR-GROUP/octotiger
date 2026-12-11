@@ -6,7 +6,8 @@ struct octree_ldg::implementation {
     MPI_Comm comm;
     pan_exchange& exchange;
     int n, ranks, limit;
-    double inv_dx;
+    struct leaf_scale { double inv_dx,volume; std::array<double,modes> diagonal[8]; };
+    std::vector<leaf_scale> scale;
     std::size_t cells,span;
     bool cuda;
     ldg_multilevel coarse;
@@ -14,14 +15,15 @@ struct octree_ldg::implementation {
     std::unique_ptr<double[]> work, face_work;
     std::vector<double*> residual,direction,action;
     std::vector<octree_rhs_input> in;
-    double diagonal[modes];
+    std::vector<int> local_level;
+    std::vector<unsigned char> upper_wall;
 
     implementation(MPI_Comm c,pan_exchange& halo,int width,double dx,
             const std::vector<std::array<int,3>>& xyz,int level,
-            const std::vector<multigrid::mesh_block>& blocks,bool device)
-      :comm(c),exchange(halo),n(width),limit(256+128*n*(1<<level)),inv_dx(1/dx),
-        cells(cell_count(n)),span(modes*cells),cuda(device),coarse(c,n,dx,level,xyz,blocks),
-        residual(blocks.size()),direction(blocks.size()),action(blocks.size()),in(blocks.size()) {
+            const std::vector<multigrid::mesh_block>& blocks,bool device,const std::vector<int>& levels)
+      :comm(c),exchange(halo),n(width),limit(256+128*n*(1<<level)),scale(level+1),
+        cells(cell_count(n)),span(modes*cells),cuda(device),coarse(c,halo,n,dx,level,xyz,blocks),
+        residual(blocks.size()),direction(blocks.size()),action(blocks.size()),in(blocks.size()),local_level(levels),upper_wall(blocks.size()) {
         MPI_Comm_size(comm,&ranks);
 #ifndef OCTOTIGER_HAVE_PAN_CUDA
         if (cuda) throw std::invalid_argument("Pan LDG CUDA kernels are unavailable");
@@ -35,7 +37,24 @@ struct octree_ldg::implementation {
             direction[b]=residual[b]+span;
             action[b]=direction[b]+span;
         }
-        for (int m=0;m<modes;++m) diagonal[m]=ldg_inverse_diagonal(m,inv_dx);
+        if (local_level.empty()) {
+            local_level.resize(blocks.size());
+            for (auto b:leaves) local_level[b]=halo.level(b);
+        }
+        if (local_level.size()!=blocks.size()) throw std::invalid_argument("inconsistent Pan LDG geometry");
+        for (auto b:leaves) {
+            const int l=local_level[b];
+            if (l<0 || l>level || l!=halo.level(b)) throw std::invalid_argument("inconsistent Pan leaf level");
+            const int edge=(1<<l)-1;
+            upper_wall[b]=(xyz[b][0]==edge)+2*(xyz[b][1]==edge)+4*(xyz[b][2]==edge);
+        }
+        for (int l=0;l<=level;++l) {
+            auto& data=scale[l];
+            data.inv_dx=std::ldexp(1/dx,l-level);
+            data.volume=std::ldexp(1.0,3*(level-l));
+            for (unsigned mask=0;mask<8;++mask) for (int m=0;m<modes;++m)
+                data.diagonal[mask][m]=octree_ldg_inverse_diagonal(m,data.inv_dx,mask);
+        }
     }
     double global(double sum) const {
         if (ranks>1) MPI_Allreduce(MPI_IN_PLACE,&sum,1,MPI_DOUBLE,MPI_SUM,comm);
@@ -54,7 +73,7 @@ struct octree_ldg::implementation {
     // a contiguous stream per tangential mode, then lift into the volume
     // modes. The same scratch is reused for every axis, column and leaf.
     template<bool gradient>
-    void block_operator(const double* phi,double* g,const ldg_octree_traces& traces,double* action) {
+    void block_operator(const double* phi,double* g,const ldg_octree_traces& traces,double inv_dx,double* action) {
         const std::size_t area=std::size_t(n)*n, face_cells=cells+area;
         double* jump=face_work.get();
         double* djump=jump+face_cells;
@@ -114,19 +133,21 @@ struct octree_ldg::implementation {
         exchange.fill(in,6,7);
         for (auto b:leaves) {
             const auto t=traces(b,wall);
+            const double inv_dx=scale[local_level[b]].inv_dx;
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
             if (cuda) { octree_ldg_gradient_cuda(phi[b],t,n,inv_dx,g[b]); continue; }
 #endif
-            block_operator<true>(phi[b],g[b],t,nullptr);
+            block_operator<true>(phi[b],g[b],t,inv_dx,nullptr);
         }
         if (!laplace) return;
         exchange.fill(in,7,8);
         for (auto b:leaves) {
             const auto t=traces(b,wall);
+            const double inv_dx=scale[local_level[b]].inv_dx;
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
             if (cuda) { octree_ldg_action_cuda(phi[b],g[b],t,n,inv_dx,action[b]); continue; }
 #endif
-            block_operator<false>(phi[b],g[b],t,action[b]);
+            block_operator<false>(phi[b],g[b],t,inv_dx,action[b]);
         }
     }
     double dot(const std::vector<double*>& u,const std::vector<double*>& v) const {
@@ -136,7 +157,7 @@ struct octree_ldg::implementation {
             const auto* r=v[b]+m*cells;
             double mode=0;
             for (std::size_t k=0;k<cells;++k) mode+=l[k]*r[k];
-            out+=mode/inv_mass(m);
+            out+=mode*scale[local_level[b]].volume/inv_mass(m);
         }
         return global(out);
     }
@@ -144,7 +165,22 @@ struct octree_ldg::implementation {
         for (auto b:leaves) for (int m=0;m<modes;++m) {
             const auto* r=residual[b]+m*cells;
             auto* z=out[b]+m*cells;
-            for (std::size_t k=0;k<cells;++k) z[k]=diagonal[m]*r[k];
+            const auto& diag=scale[local_level[b]].diagonal;
+            const unsigned wall=upper_wall[b];
+            if (wall==0) {
+                const double factor=diag[0][m];
+                for (std::size_t k=0;k<cells;++k) z[k]=factor*r[k];
+            } else {
+                const bool upper_z=wall&4;
+                const int length=n-int(upper_z);
+                std::size_t cell=0;
+                for (int i=0;i<n;++i) for (int j=0;j<n;++j,cell+=n) {
+                    const unsigned mask=wall&((i==n-1)+2*(j==n-1));
+                    const double factor=diag[mask][m];
+                    for (int k=0;k<length;++k) z[cell+k]=factor*r[cell+k];
+                    if (upper_z) z[cell+length]=diag[mask|4][m]*r[cell+length];
+                }
+            }
         }
         coarse.add(residual,out);
         return dot(residual,out);
@@ -180,8 +216,8 @@ struct octree_ldg::implementation {
 };
 octree_ldg::octree_ldg(MPI_Comm comm,pan_exchange& halo,int n,double dx,
         const std::vector<std::array<int,3>>& locations,int level,
-        const std::vector<multigrid::mesh_block>& blocks,bool cuda)
-  :impl_(std::make_unique<implementation>(comm,halo,n,dx,locations,level,blocks,cuda)) {}
+        const std::vector<multigrid::mesh_block>& blocks,bool cuda,const std::vector<int>& levels)
+  :impl_(std::make_unique<implementation>(comm,halo,n,dx,locations,level,blocks,cuda,levels)) {}
 octree_ldg::~octree_ldg()=default;
 void octree_ldg::solve(const std::vector<const double*>& rhs,const std::vector<double*>& phi,
         const std::vector<double*>& g,const std::vector<std::array<const double*,6>>& boundary) {

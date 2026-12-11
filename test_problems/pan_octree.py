@@ -22,11 +22,48 @@ def metrics(checker, first, last):
     return values
 
 
+def adaptive_star(config, work):
+    dt = 5e-5
+    flags = ["--hpx:threads=1", "--hpx:bind=none", "--problem=STAR", "--gravity=multigrid",
+             "--hydro_reconstruction=pan_dg", "--pan_equilibrium_initial=on", "--pan_oe=on",
+             "--reflect_bc=off", "--min_level=1", "--max_level=2", "--unigrid=off",
+             "--cfl=0.4", f"--hard_dt={dt}", f"--odt={5*dt}", f"--stop_time={6*dt}",
+             "--stop_step=5", "--star_cell_average=on", "--star_fixed_refinement=on",
+             "--xscale=1", "--star_xcenter=0.45", "--star_ycenter=0.45", "--star_zcenter=0.45",
+             "--star_rho_center=1", "--star_rmax=0.36", "--star_alpha=0.098526", "--star_dr=0.002",
+             "--star_n=1.5", "--star_rho_out=1e-5", "--star_egas_out=1e-7",
+             "--refinement_floor=0.02", "--ngrids=2", "--disable_diagnostics=on"]
+    # This target raises the density threshold above the peak after step five.
+    # Exactly one initially refined octant must coarsen before step six.
+    if config.cuda:
+        flags.extend(["--hydro_device_kernel_type=CUDA", "--multigrid_cuda=on"])
+    log = checked([config.octotiger, *flags], work)
+    if not re.search(r"Pan DG step 5 ", log) or not re.search(r"Pan DG step 6 ", log):
+        raise ValueError(f"STAR did not advance across the regrid\n{log}")
+    m = metrics(config.checker, work / "X.0.silo", work / "final.silo")
+    print("STAR AMR", m, flush=True)
+    if (abs(m["time"]-6*dt) > 1e-13 or m["initial_levels"] != 2 or m["levels"] != 1
+            or m["initial_leaves"] != 15 or m["leaves"] != 8 or m["common_leaves"] != 7):
+        raise ValueError("Expected a 15-to-8-leaf topology change after five steps")
+    if abs(m["binding_correction"]) < 1e-6*abs(m["binding"]):
+        raise ValueError("Expected a resolved contribution from the nonconstant binding-energy modes")
+    if m["max_high_mode"] <= 0 or abs(m["modal_mass_error"]) > 1e-13*m["mass"]:
+        raise ValueError("Incorrect P3 checkpoint after topology change")
+    mass_budget = m["mass_change"] + m["mass_outflow_change"]
+    energy_budget = m["gas_change"] + m["binding_change"] + m["outflow_change"]
+    if abs(mass_budget) > 1e-11*abs(m["mass"]) or abs(energy_budget) > 1e-10*abs(m["gas"]):
+        raise ValueError(f"AMR STAR budget mass {mass_budget}, energy {energy_budget}")
+
+
 def validate(config):
     if config.cuda:
         probe = subprocess.run([config.checker, "--has-cuda"])
         if probe.returncode:
             return probe.returncode
+    if config.amr_star:
+        with tempfile.TemporaryDirectory(prefix="octotiger-pan-amr-") as temp:
+            adaptive_star(config, Path(temp))
+        return 0
     dt = 0.0005
     flags = ["--hpx:threads=2", "--hpx:bind=none", "--min_level=1", "--max_level=1",
              "--gravity=multigrid", "--hydro_reconstruction=pan_dg", f"--hard_dt={dt}",
@@ -58,6 +95,8 @@ def validate(config):
             outward = run(work, problem, 4)
             m = metrics(config.checker, work / "X.0.silo", work / "final.silo")
             print(problem, m, "outward_energy", outward, flush=True)
+            if m["initial_leaves"] != 8 or m["leaves"] != 8 or m["common_leaves"] != 8:
+                raise ValueError("Expected the same eight leaves in the uniform test")
             if abs(m["time"] - 4 * dt) > 5e-12 or abs(m["initial_time"]) > 5e-12:
                 raise ValueError("Simulation did not complete four fixed steps")
             if m["egas_range"] < 1e-3 or m["binding"] >= -1e-3:
@@ -92,6 +131,7 @@ if __name__ == "__main__":
     parser.add_argument("octotiger", type=Path)
     parser.add_argument("checker", type=Path)
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--amr-star", action="store_true")
     parser.add_argument("--mpi", nargs=argparse.REMAINDER, help="two-rank MPI launcher command and flags")
     args = parser.parse_args()
     args.octotiger = args.octotiger.resolve()

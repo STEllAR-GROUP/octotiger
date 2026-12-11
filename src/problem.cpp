@@ -18,6 +18,7 @@
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
+#include "octotiger/test_problems/polytropic_star.hpp"
 #include "octotiger/test_problems/wd_equilibrium.hpp"
 
 constexpr integer spc_ac_i = spc_i;
@@ -468,7 +469,7 @@ void initialize_wd_star() {
         model.mass_cgs(), model.radius_cgs(), model.central_density());
 }
 
-std::vector<real> star(real x, real y, real z, real) {
+std::vector<real> star(real x, real y, real z, real dx) {
 	const real fgamma = grid::get_fgamma();
 	const real rho_out = opts().star_rho_out;
 	std::vector<real> u(opts().n_fields, real(0));
@@ -496,6 +497,16 @@ std::vector<real> star(real x, real y, real z, real) {
 		x -= xshift;
 		y -= yshift;
 		z -= zshift;
+
+		if (opts().star_cell_average) {
+			static const octotiger::test_problems::polytropic_star model(n, alpha, rmax, dr,
+				rho_c, rho_out, opts().star_egas_out, fgamma, physcon().G);
+			auto const average = model.cell_average(x, y, z, dx);
+			u[rho_i] = u[spc_i] = average.density;
+			u[egas_i] = average.energy;
+			u[tau_i] = average.tracer;
+			return u;
+		}
 
 		const real r = std::sqrt(x * x + y * y + z * z);
 		real theta;

@@ -13,7 +13,7 @@ namespace octotiger::pan_dg {
 // BPX inverts the diagonal of that Galerkin stiffness on every dyadic grid.
 class ldg_multilevel {
     using key=std::array<int,4>; // level and x,y,z in that level's grid
-    struct leaf { std::size_t index; std::vector<int> vertex; };
+    struct leaf { std::size_t index; double volume; std::vector<int> vertex; };
     struct level { int begin,end; double inverse_diagonal; };
     struct transfer { int begin,end; double weight; };
     struct plan {
@@ -30,7 +30,7 @@ class ldg_multilevel {
     std::vector<leaf> leaves_;
     std::vector<level> levels_;
     std::vector<transfer> transfers_;
-    std::vector<int> parents_;
+    std::vector<int> parents_, hanging_;
     plan send_,receive_;
     MPI_Comm comm_;
     int n_,ranks_;
@@ -63,7 +63,7 @@ class ldg_multilevel {
             nodes_[send_.index[i]]=send_.values[i];
     }
 public:
-    ldg_multilevel(MPI_Comm comm,int n,double dx,int depth,const std::vector<std::array<int,3>>& xyz,
+    ldg_multilevel(MPI_Comm comm,const pan_exchange& mesh,int n,double dx,int depth,const std::vector<std::array<int,3>>& xyz,
             const std::vector<multigrid::mesh_block>& blocks)
       :send_(comm_size(comm)),receive_(comm_size(comm)),comm_(comm),n_(n),ranks_(comm_size(comm)) {
         const int width=n*(1<<depth);
@@ -75,15 +75,15 @@ public:
             if (inserted.second) points.push_back(k);
             return inserted.first->second;
         };
-        for (std::size_t b=0;b<blocks.size();++b) if (!blocks[b].refined) {
-            leaves_.push_back({b,{}});
-            auto& v=leaves_.back().vertex;
-            v.reserve(std::size_t(n+1)*(n+1)*(n+1));
-            for (int i=0;i<=n;++i) for (int j=0;j<=n;++j) for (int k=0;k<=n;++k)
-                v.push_back(vertex({0,xyz[b][0]*n+i,xyz[b][1]*n+j,xyz[b][2]*n+k},width));
-        }
         int begin=1;
         for (int grid=width,l=0,scale=1;;grid/=2,++l,scale*=2) {
+            for (std::size_t b=0;b<blocks.size();++b) if (!blocks[b].refined && depth-mesh.level(b)==l) {
+                leaves_.push_back({b,std::ldexp(1.,3*l),{}});
+                auto& v=leaves_.back().vertex;
+                v.reserve(std::size_t(n+1)*(n+1)*(n+1));
+                for (int i=0;i<=n;++i) for (int j=0;j<=n;++j) for (int k=0;k<=n;++k)
+                    v.push_back(vertex({l,xyz[b][0]*n+i,xyz[b][1]*n+j,xyz[b][2]*n+k},grid));
+            }
             const int end=int(points.size());
             // The 3D Q1 diagonal is (8/3)*H; DG's mass inner product is
             // normalized by fine cell volume, so invert (8/3)*H/dx^3.
@@ -102,41 +102,37 @@ public:
             begin=end;
         }
         nodes_=allocate_field(points.size());
-        if (ranks_==1) return;
-        // The owner is the rank holding the fine cell immediately below
-        // this vertex in all coordinates. It necessarily contributes to it.
+        // A level's trilinear correction vanishes at the edge of its
+        // refined subdomain. Such vertices still restrict to, and
+        // interpolate from, the coarser space. This enforces continuity
+        // even on hanging edges and corners shared by multiple ranks.
         int rank;
         MPI_Comm_rank(comm,&rank);
-        using position=std::int64_t;
-        const position range[2]={blocks.empty()?0:blocks.front().position,
-            blocks.empty()?0:blocks.back().position+1};
-        std::vector<std::array<position,2>> ranges(ranks_);
-        MPI_Allgather(range,2,MPI_INT64_T,ranges.data(),2,MPI_INT64_T,comm);
-        std::vector<std::pair<position,int>> owners;
-        for (int r=0;r<ranks_;++r) if (ranges[r][1]>ranges[r][0]) owners.emplace_back(ranges[r][1],r);
-        std::sort(owners.begin(),owners.end());
-        auto owner=[&](const key& v) {
-            const int scale=1<<v[0];
-            const int cell[3]={(v[1]*scale-1)/n,(v[2]*scale-1)/n,(v[3]*scale-1)/n};
-            position position_in_tree=0,subtree=0;
-            for (int bit=0;bit<depth;++bit) {
-                subtree=1+8*subtree;
-                int child=0;
-                for (int d=0;d<3;++d) child|=((cell[d]>>bit)&1)<<d;
-                position_in_tree+=1+child*subtree;
-            }
-            return std::upper_bound(owners.begin(),owners.end(),std::make_pair(position_in_tree,ranks_))->second;
-        };
+        std::vector<int> owners(points.size(),rank);
         for (std::size_t i=1;i<points.size();++i) {
-            const int r=owner(points[i]);
-            if (r!=rank) ++send_.count[r];
+            const auto& v=points[i];
+            const int factor=1<<v[0];
+            const std::array<int,3> below{(v[1]*factor-1)/n,(v[2]*factor-1)/n,(v[3]*factor-1)/n};
+            const std::array<int,3> above{v[1]*factor/n,v[2]*factor/n,v[3]*factor/n};
+            const auto first=mesh.owner_level_at(below);
+            bool active=first.second>=depth-v[0];
+            if (below!=above && v[0]<depth) {
+                for (int x=below[0];active && x<=above[0];++x)
+                    for (int y=below[1];active && y<=above[1];++y)
+                        for (int z=below[2];active && z<=above[2];++z)
+                            active=mesh.owner_level_at({x,y,z}).second>=depth-v[0];
+            }
+            if (!active) { hanging_.push_back(int(i)); continue; }
+            owners[i]=first.first;
+            if (first.first!=rank) ++send_.count[first.first];
         }
+        if (ranks_==1) return;
         MPI_Alltoall(send_.count.data(),1,MPI_INT,receive_.count.data(),1,MPI_INT,comm);
         send_.finalize(); receive_.finalize();
         std::vector<key> requests(send_.index.size()),incoming(receive_.index.size());
         auto cursor=send_.offset;
         for (std::size_t i=1;i<points.size();++i) {
-            int r=owner(points[i]);
+            int r=owners[i];
             if (r==rank) continue;
             int j=cursor[r]++;
             requests[j]=points[i]; send_.index[j]=int(i);
@@ -165,7 +161,7 @@ public:
                 if (restrict) {
                     for (int q=0;q<8;++q) {
                         const int m=q1_modes[q];
-                        v[q]=r[m*cells+cell]*(0.125/inv_mass(m));
+                        v[q]=r[m*cells+cell]*(leaf.volume*0.125/inv_mass(m));
                     }
                     corners(v,true);
                 }
@@ -190,6 +186,7 @@ public:
         }
         assemble_shared();
         for (const auto& l:levels_) for (int i=l.begin;i<l.end;++i) nodes_[i]*=l.inverse_diagonal;
+        for (int i:hanging_) nodes_[i]=0.0;
         for (std::size_t i=transfers_.size();i>0;--i) {
             const auto& t=transfers_[i-1];
             double sum=0;

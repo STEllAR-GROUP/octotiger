@@ -81,42 +81,49 @@ UNITIGER_HD inline double derivative_jump_average(const double* traces, int dn, 
 // Left is the cell on the negative side of a shared Cartesian face. For
 // each normal derivative, form the two-dimensional polynomial of its jump
 // once. Its tangential derivatives give every mixed jump in equation (3.37).
+UNITIGER_HD inline void field_jump(const double* left,std::size_t left_stride,
+        const double* right,std::size_t right_stride,int axis,int f,bool mirror_left,
+        bool mirror_right,double* scores) {
+    const int tangent=(axis+1)%3, bitangent=(axis+2)%3;
+    double traces[modes];
+    for (int m=0; m<modes; ++m) traces[m]=0.0;
+    for (int m=0; m<modes; ++m) {
+        const int a=degree(m,axis), b=degree(m,tangent), c=degree(m,bitangent);
+        const int idx=m;
+        double l=left[idx*left_stride], r=right[idx*right_stride];
+        if ((mirror_left || mirror_right) && ((a+(f==axis+1))&1)) {
+            if (mirror_left) l=-l;
+            if (mirror_right) r=-r;
+        }
+        for (int dn=0; dn<=a; ++dn) {
+            const double jump = (a-dn)%2 ? l+r : l-r;
+            traces[mode_index(dn,b,c)] += legendre_partial(a,dn,1.0)*jump;
+        }
+    }
+    bool nonzero=false;
+    for (double x:traces) nonzero|=x!=0.0;
+    if (!nonzero) return;
+
+    double by_order[4] = {0.0,0.0,0.0,0.0}; // sums of absolute face integrals
+    for (int dn=0; dn<=3; ++dn) {
+        for (int dt=0; dt<=3-dn; ++dt) {
+            for (int db=0; db<=3-dn-dt; ++db) {
+                by_order[dn+dt+db] += derivative_jump_average(traces,dn,dt,db);
+            }
+        }
+    }
+    for (int k=0;k<4;++k) scores[k]+=by_order[k];
+}
+
 UNITIGER_HD inline void face_sigma_strided(const double* left, std::size_t left_stride,
         const double* right, std::size_t right_stride, int axis, const double* inverse_scale,
         double* sigma, bool mirror_left=false, bool mirror_right=false) {
-    for (int k=0; k<=3; ++k) sigma[k]=0.0;
-    const int tangent=(axis+1)%3, bitangent=(axis+2)%3;
-    for (int f=0; f<fields; ++f) {
-        if (inverse_scale[f] == 0.0) continue;
-        double traces[modes];
-        for (int m=0; m<modes; ++m) traces[m]=0.0;
-        for (int m=0; m<modes; ++m) {
-            const int a=degree(m,axis), b=degree(m,tangent), c=degree(m,bitangent);
-            const int idx=f*modes+m;
-            double l=left[idx*left_stride], r=right[idx*right_stride];
-            if ((mirror_left || mirror_right) && ((a+(f==axis+1))&1)) {
-                if (mirror_left) l=-l;
-                if (mirror_right) r=-r;
-            }
-            for (int dn=0; dn<=a; ++dn) {
-                const double jump = (a-dn)%2 ? l+r : l-r;
-                traces[mode_index(dn,b,c)] += legendre_partial(a,dn,1.0)*jump;
-            }
-        }
-        bool nonzero=false;
-        for (double x:traces) nonzero|=x!=0.0;
-        if (!nonzero) continue;
-
-        double by_order[4] = {0.0,0.0,0.0,0.0}; // sums of absolute face integrals
-        for (int dn=0; dn<=3; ++dn) {
-            for (int dt=0; dt<=3-dn; ++dt) {
-                for (int db=0; db<=3-dn-dt; ++db) {
-                    by_order[dn+dt+db] += derivative_jump_average(traces,dn,dt,db);
-                }
-            }
-        }
-        for (int k=0; k<=3; ++k)
-            sigma[k] = ::fmax(sigma[k],oe_scale(k)*by_order[k]*inverse_scale[f]);
+    for (int k=0;k<4;++k) sigma[k]=0;
+    for (int f=0;f<fields;++f) if (inverse_scale[f]!=0) {
+        double score[4]{};
+        field_jump(left+f*modes*left_stride,left_stride,right+f*modes*right_stride,right_stride,
+            axis,f,mirror_left,mirror_right,score);
+        for (int k=0;k<4;++k) sigma[k]=::fmax(sigma[k],oe_scale(k)*score[k]*inverse_scale[f]);
     }
 }
 

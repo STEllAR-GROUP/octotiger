@@ -20,6 +20,6 @@ struct octree_result {
 // initializes or restores the modal state and publishes the initial gravity.
 octree_result advance_octree(MPI_Comm, const std::vector<multigrid::mesh_block>&,
     const std::vector<grid*>&, const std::vector<std::array<int,3>>&,
-    int level, int steps, double time);
+    const std::vector<int>& levels, int level, int steps, double time);
 
 } // namespace octotiger::pan_dg

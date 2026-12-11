@@ -8,7 +8,7 @@ class octree_ldg {
 public:
     octree_ldg(MPI_Comm,pan_exchange&,int n,double dx,
         const std::vector<std::array<int,3>>& locations,int level,
-        const std::vector<multigrid::mesh_block>& blocks,bool cuda=false);
+        const std::vector<multigrid::mesh_block>& blocks,bool cuda=false,const std::vector<int>& levels = {});
     ~octree_ldg();
     // Delta phi = rhs in all twenty modes. phi enters as an initial guess.
     // Arrays are in native node order. Non-leaf pointers can be null.

@@ -75,6 +75,25 @@ UNITIGER_HD inline double octree_ldg_action(const double* phi,const double* g,
     }
     return result;
 }
+// Diagonal on conforming cells, with a Dirichlet value imposed on the
+// indicated upper faces. At an upper wall the two prescribed traces turn
+// the local gradient into the weak derivative -(phi, grad v). A normal
+// mode j then contributes only through higher test degrees k=j+1,j+3,...
+// and no neighbor receives this cell's upper potential trace.
+inline double octree_ldg_inverse_diagonal(int mode,double inv_dx,unsigned upper_wall) {
+    if (!upper_wall) return ldg_inverse_diagonal(mode,inv_dx);
+    double diagonal=0;
+    for (int d=0;d<3;++d) {
+        const auto col=ldg_modes(mode,d);
+        int gradient_norm=2*col.size*col.size;
+        if (upper_wall&(1u<<d)) {
+            gradient_norm=0;
+            for (int k=col.order+1;k<col.size;k+=2) gradient_norm+=4*(2*k+1);
+        }
+        diagonal+=(2*col.order+1)*inv_dx*(2+inv_dx*gradient_norm);
+    }
+    return 1/diagonal;
+}
 void octree_ldg_gradient_cuda(const double*,const ldg_octree_traces&,int,double,double*);
 void octree_ldg_action_cuda(const double*,const double*,const ldg_octree_traces&,int,double,double*);
 }

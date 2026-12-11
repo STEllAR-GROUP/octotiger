@@ -72,13 +72,14 @@ static integer start_step = 0;
 static int timestamp;
 static int steps_elapsed;
 static DBfile *db_;
+static bool import_fv_initial;
 static dir_map_type node_dir_;
 
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
-	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe) {
+	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,4> read_pan_grid) {
 	const auto func = [&]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
 			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
@@ -168,7 +169,14 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
-			if (opts().use_pan_dg()) visit_pan_model(opts(), [&](const char* name,real& value) {
+			if (opts().use_pan_dg() && DBInqVarExists(db,"pan_equilibrium_initial")) {
+                // Earlier Pan checkpoints used reflecting, uniform meshes exclusively.
+                if (read_pan_grid[0]) opts().unigrid=read_switch("pan_unigrid",1);
+                if (read_pan_grid[1]) opts().reflect_bc=read_switch("pan_reflect_bc",1);
+                if (read_pan_grid[2]) opts().star_cell_average=read_switch("pan_star_cell_average",0);
+                if (read_pan_grid[3]) opts().star_fixed_refinement=read_switch("pan_star_fixed_refinement",0);
+            }
+            if (opts().use_pan_dg()) visit_pan_model(opts(), [&](const char* name,real& value) {
 				if (DBInqVarExists(db,name) && (DBGetVarType(db,name)!=DB_DOUBLE ||
 					DBGetVarLength(db,name)!=1 || DBReadVar(db,name,&value)!=0))
 					throw std::runtime_error(std::string("Invalid Pan model parameter ") + name + " in " + fname);
@@ -201,7 +209,7 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
 	// The root already resolved checkpoint, config, and command-line gravity options.
-	load_options_from_silo(fname, db_, false, false, false, false, false, false);
+	load_options_from_silo(fname, db_, false, false, false, false, false, false, {});
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;
@@ -209,6 +217,16 @@ void load_open(std::string fname, dir_map_type map) {
 		silo_output_rotation_time() = 2 * M_PI * rr(db_, "rotational_time"); /**/
 //		printf("rotational_time = %e\n", silo_output_rotation_time());
 		silo_output_time() /= opts().code_to_s;
+		import_fv_initial = false;
+		if (opts().use_pan_dg()) {
+			const auto scheme = DBInqVarExists(db_, "hydro_reconstruction") ?
+				read_silo_var<integer>{}(db_, "hydro_reconstruction") : integer(hydro_scheme::legacy);
+			if (scheme != hydro_scheme::pan_dg) {
+				if (silo_output_time() != 0 || opts().problem != STAR)
+					throw std::runtime_error("Pan DG can import finite-volume data only from a zero-time STAR checkpoint");
+				import_fv_initial = true;
+			}
+		}
 		node_dir_ = std::move(map);
 	//	printf("%e\n", silo_output_time());
 //		sleep(100);
@@ -257,7 +275,7 @@ void node_server::reconstruct_tree() {
 				abort();
 			}
 			const std::string suffix = oct_to_str(my_location.to_id());
-			if (opts().use_pan_dg()) {
+			if (opts().use_pan_dg() && !import_fv_initial) {
 				const auto path = suffix + "/pan_dg_state";
 				int dims[3];
 				if (!DBInqVarExists(db, path.c_str()) || DBGetVarType(db,path.c_str()) != DB_DOUBLE ||

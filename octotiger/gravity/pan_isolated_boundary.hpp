@@ -13,7 +13,7 @@ namespace octotiger::pan_dg {
 class isolated_dg_boundary {
 public:
     isolated_dg_boundary(MPI_Comm, int degree, int level, int n, double dx,
-        const std::vector<std::array<int,3>>& locations);
+        const std::vector<std::array<int,3>>& locations, const std::vector<int>& levels = {});
     ~isolated_dg_boundary();
     // False when the entire distributed source vanishes in every mode.
     bool project(const std::vector<const double*>& source, const std::vector<std::array<double*,6>>& faces);

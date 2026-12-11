@@ -96,25 +96,37 @@ template<int... L> constexpr auto evaluators(std::integer_sequence<int,L...>) {
 
 struct isolated_dg_boundary::data {
     MPI_Comm comm;
-    int degree,n,side;
+    int degree,n,depth;
     double dx, width;
     const std::vector<std::array<int,3>>& loc;
     std::vector<term> map;
-    std::vector<moment_row> axis;
-    data(MPI_Comm comm,int degree,int level,int n,double dx,const std::vector<std::array<int,3>>& loc)
-      : comm(comm),degree(degree),n(n),side(n*(1<<level)),dx(dx),width(side*dx),loc(loc),
-        map(harmonic_map(degree)) {
-        axis.reserve(side);
-        for (int i=0;i<side;++i) axis.push_back(moments((i+0.5)/side-0.5,0.5/side,degree));
+    std::vector<std::vector<moment_row>> axes;
+    std::vector<int> level;
+    data(MPI_Comm comm,int degree,int depth,int n,double dx,const std::vector<std::array<int,3>>& loc,
+        const std::vector<int>& depths)
+      : comm(comm),degree(degree),n(n),depth(depth),dx(dx),width(std::ldexp(n*dx,depth)),loc(loc),
+        map(harmonic_map(degree)),axes(depth+1),level(depths) {
+        if (level.empty()) level.assign(loc.size(),depth);
+        if (level.size()!=loc.size()) throw std::invalid_argument("inconsistent Pan boundary geometry");
+        for (int l:level) {
+            if (l<0 || l>depth) throw std::invalid_argument("invalid Pan boundary level");
+            auto& axis=axes[l];
+            if (!axis.empty()) continue;
+            const int side=n*(1<<l);
+            axis.reserve(side);
+            for (int i=0;i<side;++i) axis.push_back(moments((i+0.5)/side-0.5,0.5/side,degree));
+        }
     }
     bool project(const std::vector<const double*>& source,const std::vector<std::array<double*,6>>& faces) {
         const int cells=n*n*n;
         std::vector<double> raw(terms(degree),0), H((degree+1)*(degree+1)+1,0);
         for (std::size_t leaf=0;leaf<source.size();++leaf) if (source[leaf]) {
+            const auto& axis=axes[level[leaf]];
+            const double volume_ratio=std::ldexp(1.0,3*(depth-level[leaf]));
             for (int i=0;i<n;++i) for (int j=0;j<n;++j) for (int k=0;k<n;++k) {
                 const int cell=(i*n+j)*n+k;
                 double rho[modes],norm=0;
-                for (int m=0;m<modes;++m) { rho[m]=source[leaf][m*cells+cell]; norm+=std::abs(rho[m]); }
+                for (int m=0;m<modes;++m) { rho[m]=volume_ratio*source[leaf][m*cells+cell]; norm+=std::abs(rho[m]); }
                 if (norm==0) continue;
                 H.back()=1;
                 const auto& X=axis[loc[leaf][0]*n+i];
@@ -143,6 +155,7 @@ struct isolated_dg_boundary::data {
         for (std::size_t leaf=0;leaf<faces.size();++leaf) for (int f=0;f<6;++f) if (auto out=faces[leaf][f]) {
             if (zero) { std::fill_n(out,face_modes*n*n,0.0); continue; }
             const int d=f/2,e=(d+1)%3,h=(d+2)%3;
+            const int side=n*(1<<level[leaf]);
             for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
                 double coefficients[face_modes]{};
                 for (int q=0;q<nq;++q) for (int r=0;r<nq;++r) {
@@ -162,8 +175,8 @@ struct isolated_dg_boundary::data {
 };
 
 isolated_dg_boundary::isolated_dg_boundary(MPI_Comm comm,int degree,int level,int n,double dx,
-        const std::vector<std::array<int,3>>& loc)
-    : data_(std::make_unique<data>(comm,degree,level,n,dx,loc)) {}
+        const std::vector<std::array<int,3>>& loc,const std::vector<int>& levels)
+    : data_(std::make_unique<data>(comm,degree,level,n,dx,loc,levels)) {}
 isolated_dg_boundary::~isolated_dg_boundary()=default;
 bool isolated_dg_boundary::project(const std::vector<const double*>& source,const std::vector<std::array<double*,6>>& faces) {
     return data_->project(source,faces);

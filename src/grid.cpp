@@ -21,6 +21,8 @@
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/grid.hpp"
+#include "octotiger/gravity/pan_transfer.hpp"
+#include "octotiger/gravity/pan_projection.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/problem.hpp"
@@ -830,7 +832,7 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		size *= (ub[dim] - lb[dim]);
 	}
-	data.reserve(size);
+	data.reserve(size+(pan_state() ? pan_state_size : 0));
 
 	for (integer f = 0; f < opts().n_fields; f++) {
 		const auto &u = U[f];
@@ -857,6 +859,32 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 			}
 		}
 	}
+	if (pan_state()) {
+		using namespace octotiger::pan_dg;
+		constexpr int cells = INX*INX*INX;
+		const auto offset = data.size();
+		data.resize(offset+pan_state_size, 0.0);
+		for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k) {
+			const int x=i+lb[0]-2*H_BW, y=j+lb[1]-2*H_BW, z=k+lb[2]-2*H_BW;
+			const int parent=((x/2)*INX+y/2)*INX+z/2, child=(i*INX+j)*INX+k;
+			double* out=data.data()+offset+child;
+			for (int f=0;f<fields;++f)
+				transfer_cell<true>((x%2)+2*(y%2)+4*(z%2),pan_state()+f*modes*cells+parent,
+					cells,out+f*modes*cells,cells);
+			limit_positive_cell(out,cells,get_fgamma());
+			const int h=hindex(x/2+H_BW,y/2+H_BW,z/2+H_BW);
+			data[pot_i*cells+child]=U[pot_i][h]*(out[0]/U[rho_i][h]);
+			data[rho_i*cells+child]=data[spc_i*cells+child]=out[0];
+			double thermal=out[4*modes*cells];
+			for (int d=0;d<3;++d) {
+				const double momentum=out[(d+1)*modes*cells];
+				data[(sx_i+d)*cells+child]=momentum;
+				thermal-=0.5*momentum*momentum/out[0];
+			}
+			data[egas_i*cells+child]=out[4*modes*cells];
+			data[tau_i*cells+child]=std::pow(thermal,1/get_fgamma());
+		}
+	}
 	return data;
 }
 
@@ -864,7 +892,7 @@ std::vector<real> grid::get_restrict() const {
 	PROFILE();
 	integer Size = opts().n_fields * INX * INX * INX / NCHILD + opts().n_fields;
 	std::vector<real> data;
-	data.reserve(Size);
+	data.reserve(Size+(pan_state() ? pan_state_size/NCHILD : 0));
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		for (integer i = H_BW; i < H_NX - H_BW; i += 2) {
 			for (integer j = H_BW; j < H_NX - H_BW; j += 2) {
@@ -883,6 +911,18 @@ std::vector<real> grid::get_restrict() const {
 					data.push_back(pt);
 				}
 			}
+		}
+	}
+	if (pan_state()) {
+		using namespace octotiger::pan_dg;
+		constexpr int cells=INX*INX*INX, width=INX/2, coarse=cells/8;
+		const auto offset=data.size();
+		data.resize(offset+pan_state_size/8,0.0);
+		for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k) {
+			const int child=(i*INX+j)*INX+k, parent=(i/2*width+j/2)*width+k/2;
+			for (int f=0;f<fields;++f)
+				transfer_cell<false>((i%2)+2*(j%2)+4*(k%2),pan_state()+f*modes*cells+child,cells,
+					data.data()+offset+f*modes*coarse+parent,coarse);
 		}
 	}
 	for (integer field = 0; field != opts().n_fields; ++field) {
@@ -909,6 +949,18 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 			}
 		}
 	}
+	if (data.size()>std::size_t(index+opts().n_fields)) {
+		constexpr int cells=INX*INX*INX, half=INX/2;
+		if (data.size()!=index+pan_state_size/8+opts().n_fields)
+			throw std::runtime_error("Invalid restricted Pan coefficient count");
+		double* out=allocate_pan_state();
+		for (int fm=0;fm<octotiger::pan_dg::fields*octotiger::pan_dg::modes;++fm)
+			for (int i=0;i<half;++i) for (int j=0;j<half;++j) {
+				std::copy_n(data.data()+index,half,out+fm*cells+((i+i0)*INX+j+j0)*INX+k0);
+				index+=half;
+			}
+	}
+
 }
 
 void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
@@ -1165,6 +1217,11 @@ void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflo
 				}
 			}
 		}
+	}
+	if (data.size()>std::size_t(index)) {
+		if (data.size()!=index+pan_state_size)
+			throw std::runtime_error("Invalid prolonged Pan coefficient count");
+		std::copy_n(data.data()+index,pan_state_size,allocate_pan_state());
 	}
 
 }
@@ -1465,6 +1522,16 @@ std::vector<real> grid::l_sums() const {
 bool grid::refine_me(integer lev, integer last_ngrids) const {
 	PROFILE();
 
+	if (opts().problem == STAR && opts().star_fixed_refinement) {
+		if (lev >= max_level) return false;
+		// Only owned cell averages set the physics flag. The octree adds the
+		// neighboring blocks required for proper nesting separately.
+		for (integer i = H_BW; i != H_BW + INX; ++i)
+			for (integer j = H_BW; j != H_BW + INX; ++j)
+				for (integer k = H_BW; k != H_BW + INX; ++k)
+					if (U[rho_i][hindex(i,j,k)] > opts().refinement_floor) return true;
+		return false;
+	}
 	auto test = get_refine_test();
 	if (lev < min_level) {
 

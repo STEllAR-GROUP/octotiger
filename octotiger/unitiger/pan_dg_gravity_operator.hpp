@@ -34,6 +34,26 @@ UNITIGER_HD inline void gravity_hllc(const T* left, const T* right, T pe_left,
     hllc(scaled_left, scaled_right, axis, gamma, face_flux);
 }
 
+// Factoring the equilibrium traction before subtracting it keeps the entire
+// stationary contact exact, even across a discontinuous reference pressure.
+template<class T>
+UNITIGER_HD inline T pressure_perturbation(const T* u,T equilibrium_energy,double gamma) {
+    const T kinetic=T(0.5)/u[0]*(u[1]*u[1]+u[2]*u[2]+u[3]*u[3]);
+    return (gamma-1.0)*((u[4]-equilibrium_energy)-kinetic);
+}
+template<class T>
+UNITIGER_HD inline void equilibrium_hllc(const T* l,const T* r,T el,T er,int axis,double gamma,
+        T ratio,T* f) {
+    const T pl=(gamma-1.0)*el,pr=(gamma-1.0)*er;
+    const T reference=equilibrium_face_pressure(pl,pr);
+    const T sl=reference/pl,sr=reference/pr;
+    T left[fields],right[fields];
+    for (int i=0;i<fields;++i) {left[i]=sl*l[i];right[i]=sr*r[i];}
+    hllc_pressure<true>(left,right,axis,gamma,f,T(1.0)/left[0],T(1.0)/right[0],
+        sl*pressure_perturbation(l,el,gamma),sr*pressure_perturbation(r,er,gamma),
+        reference,(T(1.0)-ratio)*reference);
+}
+
 // The part of (3.23) multiplying the test function. The weak pressure
 // derivative is included by subtracting mean_ratio * p_eq from the normal
 // momentum flux in the volume, and mean_ratio * p_eq_star at the face.

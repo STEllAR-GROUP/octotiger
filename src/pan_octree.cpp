@@ -1,5 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/gravity/pan_octree.hpp"
+#include "octotiger/gravity/pan_projection.hpp"
+#include "octotiger/test_problems/polytropic_star.hpp"
 #include "octotiger/gravity/pan_exchange.hpp"
 #include "octotiger/gravity/pan_isolated_boundary.hpp"
 #include "octotiger/gravity/pan_ldg_octree.hpp"
@@ -17,6 +19,7 @@
 #include <exception>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace octotiger::pan_dg {
 namespace {
@@ -30,13 +33,58 @@ struct leaf {
     field base=allocate_field(fields*count), stage=allocate_field(fields*count);
     field rhs=allocate_field(fields*count), gas=allocate_field(count);
     field density_eq;  // allocated only for a supplied nonuniform reference model
-    field pressure_eq=allocate_field(count), phi_eq=allocate_field(count), g_eq=allocate_field(3*count);
+    field pressure_eq=allocate_field(count), phi_eq, g_eq;
     field phi=allocate_field(count), gradient=allocate_field(3*count), delta=allocate_field(3*count);
     field dot=allocate_field(count), grad_dot=allocate_field(3*count);
     field energy_eq;
     std::array<field,6> wall;
     double wall_flux=0,step_outflow=0,outflow=0;
+    std::array<double,4> hydro_flux{},step_hydro{},hydro_out{};
 };
+
+// A reference solve depends on the distributed mesh, the modal density and
+// the physical Poisson parameters. Cache only its inputs needed for an exact
+// comparison and the outputs consumed by subsequent batches.
+struct cached_reference {
+    struct block {
+        field density, potential, gradient;
+        std::array<field,6> wall;
+    };
+    std::vector<block> local;
+    std::vector<multigrid::mesh_block> mesh;
+    std::vector<std::array<int,3>> coords;
+    std::vector<int> levels;
+    int level=0, degree=0;
+    double radius=0, G4=0;
+    bool supplied=false, cuda=false, ready=false;
+    multigrid::solve_result result{};
+};
+
+// MPI invokes the delete callback when the communicator is released. A
+// duplicate communicator starts fresh, independent of rank reordering.
+cached_reference& communicator_reference(MPI_Comm comm) {
+    static const int key=[] {
+        int value;
+        const auto destroy=[](MPI_Comm,int,void* attribute,void*) -> int {
+            delete static_cast<cached_reference*>(attribute);
+            return MPI_SUCCESS;
+        };
+        if (MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN,destroy,&value,nullptr)!=MPI_SUCCESS)
+            throw std::runtime_error("Could not create the Pan reference cache key");
+        return value;
+    }();
+    cached_reference* saved=nullptr;
+    int found=0;
+    if (MPI_Comm_get_attr(comm,key,&saved,&found)!=MPI_SUCCESS)
+        throw std::runtime_error("Could not read the Pan reference cache");
+    if (!found) {
+        auto entry=std::make_unique<cached_reference>();
+        if (MPI_Comm_set_attr(comm,key,entry.get())!=MPI_SUCCESS)
+            throw std::runtime_error("Could not attach the Pan reference cache");
+        saved=entry.release();
+    }
+    return *saved;
+}
 
 struct quadrature {
     double basis_value[points][modes], project[points][modes];
@@ -53,14 +101,53 @@ struct quadrature {
 };
 constexpr quadrature quad{};
 
-void project_initial(grid& block,leaf& l,double* state,bool reference,bool perturbed,double gamma,double radius) {
+void project_initial(grid& block,leaf& l,double* state,bool reference,bool perturbed,double gamma,
+        double radius,const test_problems::polytropic_star* model,bool* density_matches=nullptr) {
     const auto origin=block.get_xmin();
     const double dx=block.get_dx();
+    auto save_density=[&](int i,double rho) {
+        if (density_matches && *density_matches && rho!=l.density_eq[i]) *density_matches=false;
+        l.density_eq[i]=rho;
+    };
+    if (model) {
+        const double energy_unit=grid::convert_hydro_units(egas_i);
+        const double density_unit=grid::convert_hydro_units(spc_i);
+        const std::array<double,3> center{opts().star_xcenter,opts().star_ycenter,opts().star_zcenter};
+        for (int c=0;c<cells;++c) {
+            const int i=c/(INX*INX),j=c/INX%INX,k=c%INX;
+            const std::array<double,3> x{origin[0]+(i+0.5)*dx-center[0],
+                origin[1]+(j+0.5)*dx-center[1],origin[2]+(k+0.5)*dx-center[2]};
+            const auto means=model->cell_average(x[0],x[1],x[2],dx);
+            // Reproduce the native Silo conversion used to store the legacy
+            // averages. Reconstruct the same reference after any restart.
+            const double ref_rho=(means.density*density_unit)/density_unit;
+            const double ref_gas=(means.energy*energy_unit)/energy_unit;
+            project_star_cell(*model,x,dx,ref_rho,ref_gas,state+c,cells,gamma,
+                l.density_eq ? l.pressure_eq.get()+c : nullptr);
+            if (l.density_eq) for (int m=0;m<modes;++m) {
+                const int i=m*cells+c;
+                save_density(i,state[i]);
+                l.energy_eq[i]=state[4*count+i];
+            }
+            if (!block.pan_state() && !opts().restart_filename.empty()) {
+                const auto h=hindex(i+H_BW,j+H_BW,k+H_BW);
+                const double rho=block.get_field(rho_i)[h],gas=block.get_field(egas_i)[h];
+                if (rho!=ref_rho || gas!=ref_gas)
+                    project_star_cell(*model,x,dx,rho,gas,state+c,cells,gamma);
+                // A stationary STAR import carries the same shell-averaged
+                // thermodynamic means as the prescribed initial model.
+                for (int d=0;d<3;++d)
+                    state[(1+d)*count+c]=block.get_field(sx_i+d)[h];
+                limit_positive_cell(state+c,cells,gamma);
+            }
+        }
+        return;
+    }
     const auto initial=get_problem();
     const double sample_width=opts().problem==HYDRO_MMS ? 0.0 : dx;
     for (int c=0;c<cells;++c) {
         const int index[]={c/(INX*INX),c/INX%INX,c%INX};
-        double coeff[fields][modes]{}, equilibrium_p[modes]{};
+        double coeff[fields][modes]{}, equilibrium_energy[modes]{};
         for (int q=0;q<points;++q) {
             double x[3], u[fields];
             const int nodes[]={q/(nq*nq),q/nq%nq,q%nq};
@@ -81,8 +168,8 @@ void project_initial(grid& block,leaf& l,double* state,bool reference,bool pertu
                 u[4]=value[egas_i];
                 if (l.density_eq) {
                     if (!(u[0]>0)) throw std::domain_error("Nonpositive Pan reference density");
-                    const double p=pressure(u,1/u[0],gamma);
-                    for (int m=0;m<modes;++m) equilibrium_p[m]+=quad.project[q][m]*p;
+                    const double thermal=u[4]-0.5*(u[1]*u[1]+u[2]*u[2]+u[3]*u[3])/u[0];
+                    for (int m=0;m<modes;++m) equilibrium_energy[m]+=quad.project[q][m]*thermal;
                 }
             }
             for (int f=0;f<fields;++f) for (int m=0;m<modes;++m)
@@ -90,14 +177,58 @@ void project_initial(grid& block,leaf& l,double* state,bool reference,bool pertu
         }
         for (int m=0;m<modes;++m) {
             if (l.density_eq) {
-                l.density_eq[m*cells+c]=coeff[0][m];
-                l.pressure_eq[m*cells+c]=equilibrium_p[m];
+                const int i=m*cells+c;
+                save_density(i,coeff[0][m]);
+                l.energy_eq[i]=equilibrium_energy[m];
+                l.pressure_eq[i]=(gamma-1)*equilibrium_energy[m];
             }
             if (reference) {
                 coeff[0][m]=(m==0);
                 coeff[4][m]+=l.pressure_eq[m*cells+c]/(gamma-1);
             }
             for (int f=0;f<fields;++f) state[(f*modes+m)*cells+c]=coeff[f][m];
+        }
+    }
+}
+
+// Evolved energy can be translated by any time-independent modal field.
+// Subtracting the equilibrium binding contribution before projection avoids
+// losing the small gas energy of a static, gravitationally bound atmosphere.
+void stage_energy(double* out,const double* gas,const double* rho,const leaf& l,
+        bool supplied,double sign) {
+    if (!supplied) {
+        convert_energy(out,gas,rho,l.phi.get(),0,sign,cells,1);
+        return;
+    }
+    for (int c=0;c<cells;++c) {
+        bool equal=true;
+        for (int m=0;m<modes;++m) {
+            const int i=m*cells+c;
+            if (rho[i]!=l.density_eq[i] || l.phi[i]!=l.phi_eq[i]) { equal=false; break; }
+        }
+        if (equal) {
+            if (out!=gas)
+                for (int m=0;m<modes;++m) out[m*cells+c]=gas[m*cells+c];
+            continue;
+        }
+        double binding[points];
+        for (int q=0;q<points;++q) {
+            double dr=0,ref=0,phi=0,dp=0;
+            for (int m=0;m<modes;++m) {
+                const int i=m*cells+c;
+                const double v=quad.basis_value[q][m];
+                ref+=v*l.density_eq[i];
+                dr+=v*(rho[i]-l.density_eq[i]);
+                phi+=v*l.phi[i];
+                dp+=v*(l.phi[i]-l.phi_eq[i]);
+            }
+            binding[q]=0.5*(dr*phi+ref*dp);
+        }
+        for (int m=0;m<modes;++m) {
+            double v=0;
+            for (int q=0;q<points;++q) v+=quad.project[q][m]*binding[q];
+            const int i=m*cells+c;
+            out[i]=gas[i]+sign*v;
         }
     }
 }
@@ -144,7 +275,7 @@ template<class Fn> void collective_phase(MPI_Comm comm,Fn work) {
 
 octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_block>& mesh,
         const std::vector<grid*>& grids,const std::vector<std::array<int,3>>& coords,
-        int level,int steps,double time) {
+        const std::vector<int>& levels,int level,int steps,double time) {
     const auto size=grids.size();
     const double radius=grid::get_scaling_factor(), dx=std::ldexp(2*radius/INX,-level);
     const double gamma=grid::get_fgamma(), G4=four_pi*grid_gravity_constant();
@@ -157,33 +288,60 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     auto each=[&](auto fn) {
         for (std::size_t b=0;b<size;++b) if (grids[b]) fn(b,*grids[b],*storage[b]);
     };
-    collective_phase(comm,[&] {
-        for (std::size_t b=0;b<size;++b) if (grids[b]) storage[b]=std::make_unique<leaf>();
-    });
-
     const bool supplied_reference=opts().pan_equilibrium_initial && !reference;
-    if (supplied_reference) collective_phase(comm,[&] {
-        each([&](std::size_t,grid& block,leaf& l) {
-            l.density_eq=allocate_field(count);
-            project_initial(block,l,l.stage.get(),false,false,gamma,radius);
-        });
-    });
-    pan_exchange halo(comm,mesh,coords,level,INX);
-    octree_ldg modal_poisson(comm,halo,INX,dx,coords,level,mesh,opts().multigrid_cuda);
-    isolated_dg_boundary isolated(comm,opts().boundary_multipole_degree,level,INX,dx,coords);
-    constexpr int plane=face_modes*INX*INX;
     const bool have_reference=reference || supplied_reference;
     const bool limiting=steps && opts().pan_oe;
+    constexpr int plane=face_modes*INX*INX;
+    cached_reference* cache=nullptr;
+    bool matches=false;
+    std::optional<test_problems::polytropic_star> star;
+    collective_phase(comm,[&] {
+        if (opts().problem==STAR)
+            star.emplace(opts().star_n,opts().star_alpha,opts().star_rmax,opts().star_dr,
+                opts().star_rho_center,opts().star_rho_out,opts().star_egas_out,gamma,grid_gravity_constant());
+        auto& saved=communicator_reference(comm);
+        if (have_reference) {
+            cache=&saved;
+            matches=saved.ready && saved.level==level && saved.degree==opts().boundary_multipole_degree &&
+                saved.radius==radius && saved.G4==G4 && saved.cuda==opts().multigrid_cuda &&
+                saved.supplied==supplied_reference && saved.coords==coords && saved.levels==levels &&
+                std::equal(mesh.begin(),mesh.end(),saved.mesh.begin(),saved.mesh.end(),
+                    [](auto a,auto b) { return a.position==b.position && a.refined==b.refined; });
+        }
+        saved.ready=false; // An exception invalidates the partly restored fields.
+        if (!matches) saved=cached_reference{};
+        for (std::size_t b=0;b<size;++b) if (grids[b]) {
+            auto& l=*(storage[b]=std::make_unique<leaf>());
+            if (cache && !saved.local.empty()) {
+                auto& old=saved.local[b];
+                l.density_eq=std::move(old.density);
+                l.phi_eq=std::move(old.potential);
+                l.g_eq=std::move(old.gradient);
+                l.wall=std::move(old.wall);
+            } else {
+                l.phi_eq=allocate_field(count);
+                l.g_eq=allocate_field(3*count);
+                for (int f=0;f<6;++f) if (coords[b][f/2]==((f%2) ? (1<<levels[b])-1 : 0))
+                    l.wall[f]=allocate_field(plane*(have_reference ? 3 : 2));
+            }
+            if (supplied_reference || (reference && limiting)) l.energy_eq=allocate_field(count);
+            if (supplied_reference) {
+                if (!l.density_eq) l.density_eq=allocate_field(count);
+                project_initial(*grids[b],l,l.stage.get(),false,false,gamma,radius,star ? &*star : nullptr,
+                    matches ? &matches : nullptr);
+            }
+        }
+    });
+    int hit=matches;
+    if (cache) MPI_Allreduce(MPI_IN_PLACE,&hit,1,MPI_INT,MPI_MIN,comm);
+    pan_exchange halo(comm,mesh,coords,level,INX,levels);
+    std::optional<octree_ldg> modal_poisson;
+    isolated_dg_boundary isolated(comm,opts().boundary_multipole_degree,level,INX,dx,coords,levels);
     std::vector<octree_oe_block> oe(limiting ? size : 0);
     std::vector<const double*> modal_source(size);
     std::vector<double*> phi_out(size),g_out(size);
     std::vector<std::array<double*,6>> wall_out(size);
     std::vector<std::array<const double*,6>> boundary(size);
-    each([&](std::size_t b,grid&,leaf& l) {
-        for (int f=0;f<6;++f) if (coords[b][f/2]==((f%2) ? (1<<level)-1 : 0))
-            l.wall[f]=allocate_field(plane*(have_reference ? 3 : 2));
-        if (have_reference && limiting) l.energy_eq=allocate_field(count);
-    });
     enum class source { equilibrium, perturbation, rate };
     multigrid::solve_options opt;
     opt.half_width=radius;
@@ -199,7 +357,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         return modal_source[b][(i*INX+j)*INX+k]/G4;
     };
     io.stage_potential=[&](std::size_t b) { return grids[b]->allocate_hanawa_potential(); };
-    multigrid::mesh_solver poisson(comm,opt,mesh,io);
+    std::optional<multigrid::mesh_solver> poisson;
     octree_result result{{0,0,false},0,0};
     auto solve=[&](source mode) {
         each([&](std::size_t b,grid&,leaf& l) {
@@ -228,13 +386,19 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             result.gravity={0,0,true};
             return;
         }
-        result.gravity=poisson.solve();
+        if (!poisson) {
+            poisson.emplace(comm,opt,mesh,io);
+            modal_poisson.emplace(comm,halo,INX,dx,coords,level,mesh,opts().multigrid_cuda,levels);
+        }
+        result.gravity=poisson->solve();
         if (!result.gravity.converged)
             throw std::runtime_error("Pan DG multigrid potential did not converge");
         each([&](std::size_t b,grid& block,leaf&) { reconstruct(block,phi_out[b]); });
-        modal_poisson.solve(modal_source,phi_out,g_out,boundary);
+        modal_poisson->solve(modal_source,phi_out,g_out,boundary);
     };
-    solve(source::equilibrium);
+    if (hit) result.gravity=cache->result;
+    else solve(source::equilibrium);
+    const auto equilibrium_result=result.gravity;
     collective_phase(comm,[&] {
         each([&](std::size_t b,grid& block,leaf& l) {
             if (!supplied_reference) for (int i=0;i<count;++i)
@@ -244,21 +408,28 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             const double* gas=block.pan_state();
             if (!gas) {
                 if (!supplied_reference)
-                    project_initial(block,l,l.stage.get(),reference,opts().problem==PAN_PERTURBED,gamma,radius);
+                    project_initial(block,l,l.stage.get(),reference,opts().problem==PAN_PERTURBED,
+                        gamma,radius,star ? &*star : nullptr);
                 gas=l.stage.get();
             }
             const double* rho_ref=supplied_reference ? l.density_eq.get() : unit_density.get();
-            gravity_cells(gas,rho_ref,l.pressure_eq.get(),INX,dx,gamma,G4,1,1);
             std::copy_n(gas,fields*count,l.base.get());
+            for (int c=0;c<cells;++c) limit_positive_cell(l.base.get()+c,cells,gamma);
+            gravity_cells(l.base.get(),rho_ref,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1);
             inputs[b]={l.base.get(),l.gas.get(),rho_ref,l.pressure_eq.get(),
-                l.phi.get(),l.gradient.get(),l.delta.get(),nullptr,nullptr,{},INX,dx,gamma,G4};
+                l.phi.get(),l.gradient.get(),l.delta.get(),nullptr,nullptr,{},INX,block.get_dx(),gamma,G4};
+            if (supplied_reference) inputs[b].eq_energy=l.energy_eq.get();
+            inputs[b].outflow=!opts().reflect_bc;
+            inputs[b].outward_hydro=l.hydro_flux.data();
             for (int f=0;f<6;++f) inputs[b].wall_phi[f]=l.wall[f].get();
             if (limiting) {
-                if (have_reference) {
+                if (reference) {
                     for (int i=0;i<count;++i) l.energy_eq[i]=l.pressure_eq[i]/(gamma-1);
                     convert_energy(l.energy_eq.get(),l.energy_eq.get(),rho_ref,l.phi_eq.get(),0,1,cells,1);
                 }
                 oe[b]={nullptr,have_reference ? rho_ref : nullptr,l.energy_eq.get(),l.gas.get(),l.rhs.get()};
+                oe[b].outflow=!opts().reflect_bc;
+                oe[b].dx=block.get_dx();
             }
         });
     });
@@ -272,9 +443,19 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         });
     };
     potential();
-    each([&](std::size_t,grid&,leaf& l) {
-        convert_energy(l.base.get()+4*count,l.base.get()+4*count,l.base.get(),l.phi.get(),0,1,cells,1);
-    });
+    collective_phase(comm,[&] { each([&](std::size_t,grid& block,leaf& l) {
+        if (time>0 && !opts().unigrid) for (int c=0;c<cells;++c) {
+            const int h=hindex(c/(INX*INX)+H_BW,c/INX%INX+H_BW,c%INX+H_BW);
+            double potential_product=0;
+            for (int m=0;m<modes;++m)
+                potential_product+=l.base[m*cells+c]*l.phi[m*cells+c]/inv_mass(m);
+            // Topology transfers conserve the integral of both saved gas and
+            // binding energy. Reconcile the new Poisson solution at fixed total.
+            l.base[4*count+c]+=0.5*(block.get_field(pot_i)[h]-potential_product);
+            limit_positive_cell(l.base.get()+c,cells,gamma);
+        }
+        stage_energy(l.base.get()+4*count,l.base.get()+4*count,l.base.get(),l,supplied_reference,1);
+    }); });
     const auto residual=[&](std::size_t b,grid&,leaf& l) {
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
         if (opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA) {
@@ -296,11 +477,12 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             });
             if (step || rk) potential();
             double rate=0;
-            each([&](std::size_t b,grid&,leaf& l) {
-                const double* u=inputs[b].gas;
-                convert_energy(l.gas.get(),u+4*count,u,l.phi.get(),0,-1,cells,1);
-                if (!rk) rate=std::max(rate,inverse_step(u,l.gas.get(),dx,gamma,G4));
-            });
+            collective_phase(comm,[&] { each([&](std::size_t,grid& block,leaf& l) {
+                double* u=rk==0 ? l.base.get() : l.stage.get();
+                stage_energy(l.gas.get(),u+4*count,u,l,supplied_reference,-1);
+                for (int c=0;c<cells;++c) limit_thermal_cell(u+c,l.gas.get()+c,cells,gamma);
+                if (!rk) rate=std::max(rate,inverse_step(u,l.gas.get(),block.get_dx(),gamma,G4));
+            }); });
             if (!rk) {
                 MPI_Allreduce(MPI_IN_PLACE,&rate,1,MPI_DOUBLE,MPI_MAX,comm);
                 if (!(rate>0 && std::isfinite(rate))) throw std::domain_error("Invalid Pan DG stage state");
@@ -322,6 +504,8 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 each([&](std::size_t b,grid& block,leaf& l) {
                     residual(b,block,l);
                     l.step_outflow=beta[rk]*((rk ? l.step_outflow : 0.0)+dt*l.wall_flux);
+                    for (int f=0;f<4;++f)
+                        l.step_hydro[f]=beta[rk]*((rk ? l.step_hydro[f] : 0.0)+dt*l.hydro_flux[f]);
                     const auto* u=inputs[b].gas;
                     for (int i=0;i<fields*count;++i)
                         l.stage[i]=l.base[i]+beta[rk]*((u[i]-l.base[i])+dt*l.rhs[i]);
@@ -332,15 +516,24 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                     oe[b].state=l.stage.get();
                     for (int c=0;c<cells;++c) {
                         double binding=0;
-                        for (int m=0;m<modes;++m) binding+=l.stage[m*cells+c]*l.phi[m*cells+c]/inv_mass(m);
+                        for (int m=0;m<modes;++m) {
+                            const int i=m*cells+c;
+                            binding+=(supplied_reference ?
+                                (l.stage[i]-l.density_eq[i])*l.phi[i]+l.density_eq[i]*(l.phi[i]-l.phi_eq[i]) :
+                                l.stage[i]*l.phi[i])/inv_mass(m);
+                        }
                         l.gas[c]=l.stage[4*count+c]-0.5*binding;
                     }
                 });
                 apply_octree_oe(comm,halo,oe,INX,dx,gamma,dt,
                     opts().hydro_device_kernel_type==interaction_device_kernel_type::CUDA);
             }
+            collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
+                for (int c=0;c<cells;++c) limit_density_cell(l.stage.get()+c,cells);
+            }); });
         }
         each([&](std::size_t b,grid&,leaf& l) {
+            for (int f=0;f<4;++f) l.hydro_out[f]+=l.step_hydro[f];
             l.outflow+=l.step_outflow;
             l.base.swap(l.stage);
             inputs[b].gas=l.base.get();
@@ -353,13 +546,16 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     double sums[3]={0,0,0}, momentum=0;
     collective_phase(comm,[&] {
         each([&](std::size_t b,grid& block,leaf& l) {
-            convert_energy(l.gas.get(),l.base.get()+4*count,l.base.get(),l.phi.get(),0,-1,cells,1);
+            stage_energy(l.gas.get(),l.base.get()+4*count,l.base.get(),l,supplied_reference,-1);
+            for (int c=0;c<cells;++c) limit_thermal_cell(l.base.get()+c,l.gas.get()+c,cells,gamma);
             std::copy_n(l.gas.get(),count,l.base.get()+4*count);
-            gravity_cells(l.base.get(),inputs[b].rho_eq,l.pressure_eq.get(),INX,dx,gamma,G4,1,1);
+            gravity_cells(l.base.get(),inputs[b].rho_eq,l.pressure_eq.get(),INX,block.get_dx(),gamma,G4,1,1);
             block.allocate_pan_state();
         });
     });
     each([&](std::size_t,grid& block,leaf& l) {
+        const double dx=block.get_dx();
+        block.add_pan_outflow(l.hydro_out);
         block.add_energy_outflow(l.outflow);
         sums[2]+=l.outflow;
         std::copy_n(l.base.get(),fields*count,block.pan_state());
@@ -395,6 +591,27 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     if (rank==0) std::printf("pan_time=%.17g pan_gas_energy=%.17g pan_binding_energy=%.17g "
         "pan_total_energy=%.17g pan_boundary_energy=%.17g pan_max_momentum=%.17g\n",
         time+result.elapsed_time,sums[0],sums[1],sums[0]+sums[1],sums[2],momentum);
+    if (cache) collective_phase(comm,[&] {
+        cache->level=level;
+        cache->degree=opts().boundary_multipole_degree;
+        cache->radius=radius;
+        cache->G4=G4;
+        cache->cuda=opts().multigrid_cuda;
+        cache->supplied=supplied_reference;
+        cache->result=equilibrium_result;
+        cache->coords=coords;
+        cache->levels=levels;
+        cache->mesh=mesh;
+        cache->local.resize(size);
+        each([&](std::size_t b,grid&,leaf& l) {
+            auto& saved=cache->local[b];
+            saved.potential=std::move(l.phi_eq);
+            saved.gradient=std::move(l.g_eq);
+            saved.density=std::move(l.density_eq);
+            saved.wall=std::move(l.wall);
+        });
+        cache->ready=true;
+    });
     return result;
 }
 } // namespace octotiger::pan_dg

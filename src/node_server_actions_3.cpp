@@ -485,7 +485,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 
 		step_num = next_step;
 
-		if (!opts().use_pan_dg() && step_num % refinement_freq() == 0) {
+		if ((!opts().use_pan_dg() || !opts().unigrid) && step_num % refinement_freq() == 0) {
 			real new_floor = opts().refinement_floor;
 			if (opts().ngrids > 0) {
 				new_floor *= std::pow(real(ngrids.total) / real(opts().ngrids), 2);

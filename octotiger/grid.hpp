@@ -332,6 +332,11 @@ public:
 	void set_outflows(std::vector<std::pair<std::string, real>> &&u);
 	void set_outflow(std::pair<std::string, real> &&u);
 	// Positive outward flux, integrated in space and time in grid energy units.
+	void add_pan_outflow(const std::array<double,4>& flux) {
+		U_out[rho_i] += flux[0];
+		U_out[spc_i] += flux[0];
+		for (int d = 0; d < 3; ++d) U_out[sx_i+d] += flux[1+d];
+	}
 	void add_energy_outflow(double outward_energy) { U_out[egas_i] += outward_energy; }
 	void set_outflows(std::vector<real> &&u) {
 		U_out = std::move(u);
