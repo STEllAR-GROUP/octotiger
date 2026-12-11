@@ -179,6 +179,9 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
         find_package(CUDAToolkit REQUIRED)
         target_link_libraries(pan_octree_snapshot PRIVATE CUDA::cudart)
         target_compile_definitions(pan_octree_snapshot PRIVATE PAN_TEST_CUDA)
+        add_test(NAME test_problems.pan_octree_amr_star_cuda COMMAND ${pan_octree_command} --cuda --amr-star)
+        set_tests_properties(test_problems.pan_octree_amr_star_cuda PROPERTIES PROCESSORS 1 TIMEOUT 1800
+          LABELS "hydro;gravity;AMR;CUDA" RESOURCE_LOCK gravity_gpu SKIP_RETURN_CODE 77)
         add_test(NAME test_problems.pan_octree_cuda COMMAND ${pan_octree_command} --cuda)
         add_test(NAME test_problems.pan_octree_fv_cuda COMMAND ${pan_octree_command} --cuda --fv --nodes lobatto)
         add_test(NAME test_problems.pan_octree_ssprk54_cuda COMMAND ${pan_octree_command}
