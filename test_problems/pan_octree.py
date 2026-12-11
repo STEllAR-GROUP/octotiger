@@ -73,7 +73,7 @@ def validate(config):
     leaves = 8**level
     flags = ["--hpx:threads=2", "--hpx:bind=none", f"--min_level={level}", f"--max_level={level}",
              "--gravity=multigrid", "--hydro_reconstruction=pan_dg", f"--hard_dt={dt}",
-             "--xscale=1", "--odt=0.001", "--disable_diagnostics=on"]
+             "--xscale=1", "--disable_diagnostics=on"]
     if config.cuda:
         flags += ["--hydro_device_kernel_type=CUDA", "--multigrid_cuda=on"]
     prefix = config.mpi or []
@@ -86,6 +86,10 @@ def validate(config):
         count = steps - (restart_step if restart else 0)
         cmd = prefix + [config.octotiger, f"--problem={problem}", *flags,
                         f"--stop_time={steps * dt}", f"--stop_step={count - 1}"]
+        # Exercise both explicit and inherited output cadence across a restart.
+        cadence = dt if restart and not config.fv else 2*dt
+        if not restart or not config.fv:
+            cmd.append(f"--odt={cadence}")
         if config.fv and not restart:
             cmd.append("--pan_fallback=always" if force_fv else "--pan_fallback=off")
         if config.nodes and not restart:
@@ -97,6 +101,9 @@ def validate(config):
         if restart:
             cmd.append(f"--restart_filename={restart}")
         output = checked(cmd, work)
+        measured = re.search(r"OMEGA = [^,]+, output_dt = (\S+)", output)
+        if measured is None or not math.isclose(float(measured[1]), cadence):
+            raise ValueError(f"Expected runtime checkpoint interval {cadence} for {work.name}")
         expected = {"pan_integrator": config.integrator or "ssprk3", "pan_nodes": config.nodes or "legendre",
                     "pan_limiter": config.limiter or "oe", "pan_fallback": "always" if config.fv and force_fv else "off"}
         for name, value in expected.items():

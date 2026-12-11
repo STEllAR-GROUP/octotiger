@@ -80,7 +80,8 @@ static dir_map_type node_dir_;
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
-	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,8> read_pan_grid) {
+	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,8> read_pan_grid,
+	bool read_output_dt) {
 	const auto func = [&]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
 			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
@@ -168,7 +169,7 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 				opts().multigrid_order = order;
 			}
 			opts().omega = rr(db, "omega") * opts().code_to_s;
-			opts().output_dt = rr(db, "output_frequency");
+			if (read_output_dt) opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
 			if (opts().use_pan_dg() && DBInqVarExists(db,"pan_equilibrium_initial")) {
                 // Earlier Pan checkpoints used reflecting, uniform meshes exclusively.
@@ -223,8 +224,8 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
-	// The root already resolved checkpoint, config, and command-line gravity options.
-	load_options_from_silo(fname, db_, false, false, false, false, false, false, {});
+	// The root already resolved checkpoint, config, and command-line overrides.
+	load_options_from_silo(fname, db_, false, false, false, false, false, false, {}, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;

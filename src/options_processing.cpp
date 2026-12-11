@@ -293,7 +293,8 @@ bool options::process_options(int argc, char *argv[]) {
 			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
 			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted(),
 			{vm["unigrid"].defaulted(), vm["reflect_bc"].defaulted(), vm["star_cell_average"].defaulted(), vm["star_fixed_refinement"].defaulted(),
-			 vm["pan_integrator"].defaulted(), vm["pan_limiter"].defaulted() && vm["pan_oe"].defaulted(), vm["pan_nodes"].defaulted(), vm["pan_fallback"].defaulted()});
+			 vm["pan_integrator"].defaulted(), vm["pan_limiter"].defaulted() && vm["pan_oe"].defaulted(), vm["pan_nodes"].defaulted(), vm["pan_fallback"].defaulted()},
+			vm["odt"].defaulted());
 	}
 	if (pan_equilibrium_initial && !use_pan_dg())
 		throw std::invalid_argument("--pan_equilibrium_initial requires --hydro_reconstruction=pan_dg");
