@@ -11,6 +11,88 @@
 
 using namespace octotiger::pan_dg;
 namespace {
+void cold_atmosphere(bool cuda) {
+    constexpr int n=2,cells=n*n*n,span=modes*cells;
+    constexpr double rho=1e-10, p=1.267490374e-19,gamma=5./3.;
+    constexpr double phi0=0.25, gradient[]={0.4,-0.2,0.1};
+    std::array<double,fields*span> u{}, euler, grav;
+    std::array<double,span> phi{}, mass;
+    std::array<double,3*span> g{}, zero{};
+    for (int c=0;c<cells;++c) {
+        u[c]=rho;
+        u[4*span+c]=(c<n*n ? p : 2*p)/(gamma-1);
+        phi[c]=phi0;
+        for (int d=0;d<3;++d) g[d*span+c]=gradient[d];
+    }
+    auto evaluate=octree_rhs_simd;
+#ifdef OCTOTIGER_HAVE_PAN_CUDA
+    if (cuda) evaluate=octree_rhs_cuda;
+#endif
+    for (auto rule:{node_rule::legendre,node_rule::lobatto}) for (int mask=0;mask<3;++mask) {
+        subcell_layout layout;
+        layout.index.assign(cells,-1);
+        for (int c=0;c<cells;++c) if (mask==2 || (mask==1 && c<n*n)) {
+            layout.index[c]=int(layout.selected.size());layout.selected.push_back(c);
+        }
+        const int count=int(layout.selected.size());
+        std::vector<double> sub(count*fields*343),sub_euler(sub.size()),sub_grav(sub.size());
+        octree_rhs_input v{};
+        v.n=n;v.dx=1;v.gamma=gamma;v.four_pi_G=1;v.nodes=rule;v.periodic=true;
+        v.gas=u.data();v.energy=u.data()+4*span;v.has_reference=false;
+        if (count) {
+            subcell_initialize(v.gas,v.energy,cells,layout,gamma,sub.data());
+            v.fv={layout.index.data(),layout.selected.data(),count,sub.data(),nullptr,sub_euler.data()};
+        }
+        v.euler_only=true;
+        evaluate(v,euler.data(),nullptr);
+        v.euler_only=false;v.phi=v.g=zero.data();
+        if (count) v.fv.rhs=sub_grav.data();
+        evaluate(v,mass.data(),nullptr);
+        // At zero gravity every residual, including the cold-pressure HLLC
+        // wave, must coincide with Euler down to the precision of that field.
+        v.phi=v.g=v.phi_dot=v.g_dot=zero.data();
+        evaluate(v,grav.data(),nullptr);
+        double error=0,signal=0;
+        for (int f=0;f<fields;++f) {
+            double norm=0,delta=0;
+            auto sample=[&](double got,double expected) {
+                if (!std::isfinite(got)) throw std::runtime_error("nonfinite no-reference cold flux");
+                norm=std::max(norm,std::abs(expected));
+                delta=std::max(delta,std::abs(got-expected));
+            };
+            for (int i=0;i<span;++i) {
+                sample(grav[f*span+i],euler[f*span+i]);
+                if (!f) sample(mass[i],euler[i]);
+            }
+            for (int k=0;k<count;++k) for (int i=0;i<343;++i) {
+                const int a=(k*fields+f)*343+i;
+                sample(sub_grav[a],sub_euler[a]);
+            }
+            error=std::max(error,delta/std::max(1.e-100,norm));
+            if (!f) signal=norm;
+        }
+        if (!(signal>1e-15 && error<1e-12)) throw std::runtime_error("cold no-reference flux differs from Euler");
+        // A constant potential transports phi times the mass flux. A
+        // constant gradient produces -rho*grad(phi) in the momentum means.
+        v.phi=phi.data();v.g=g.data();
+        evaluate(v,grav.data(),nullptr);
+        auto check=[&](double value,double expected,double scale) {
+            if (!std::isfinite(value) || std::abs(value-expected)>2e-12*scale)
+                throw std::runtime_error("incorrect no-reference gravity momentum or total energy");
+        };
+        for (int c=0;c<cells;++c) for (int m=0;m<modes;++m) {
+            const int i=m*cells+c;
+            for (int d=0;d<3;++d) check(grav[(1+d)*span+i],euler[(1+d)*span+i]-(m==0 ? rho*gradient[d] : 0),rho);
+            check(grav[4*span+i],euler[4*span+i]+phi0*euler[i],signal);
+        }
+        for (int k=0;k<count;++k) for (int i=0;i<343;++i) {
+            const int a=k*fields*343+i;
+            for (int d=0;d<3;++d) check(sub_grav[a+(1+d)*343],sub_euler[a+(1+d)*343]-rho*gradient[d],rho);
+            check(sub_grav[a+4*343],sub_euler[a+4*343]+phi0*sub_euler[a],signal);
+        }
+        std::printf("cold no-reference mask %d, mass signal %.3e, Euler relative error %.3e\n",mask,signal,error);
+    }
+}
 void test(bool cuda) {
     std::array<double,fields*modes> mode{};
     std::array<double,343> sub;
@@ -106,5 +188,5 @@ int main(int argc,char** argv) {
 #else
     if (cuda) return 77;
 #endif
-    try {test(cuda);} catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
+    try {test(cuda);cold_atmosphere(cuda);} catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
 }

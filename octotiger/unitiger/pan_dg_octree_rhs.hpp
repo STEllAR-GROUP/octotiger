@@ -32,14 +32,17 @@ struct octree_rhs_input {
     node_rule nodes=node_rule::legendre;
     subcell_view fv{};
     // Received compact face states for selected neighbors. The integer
-    // map follows ghost's panel/cell order. Each selected entry has six
-    // traces (five gas components, reference energy) on 7x7 subfaces.
+    // map follows ghost's panel/cell order. Each selected entry has the five
+    // gas traces and optional hydrostatic reference energy on 7x7 subfaces.
     const int* fv_index[6]{};
     int fv_faces[6]{};
     const double* fv_face[6]{};
     bool periodic=false;
     bool euler_only=false;
     int trace_slots=10;
+    // Without a prescribed hydrostatic reference use the physical pressure
+    // and full gravity in the momentum equation; energy retains the LDG flux.
+    bool has_reference=true;
 };
 inline constexpr int face_modes=10, trace_fields=10;
 UNITIGER_HD constexpr int face_mode(int b,int c) { return (b+c)*(b+c+1)/2+c; }

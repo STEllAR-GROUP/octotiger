@@ -147,8 +147,8 @@ struct subcell_block {
 struct leaf: time_fields {
     field gas=allocate_field(count);
     field density_eq;
-    field pressure_eq=allocate_field(count), phi_eq, g_eq;
-    field phi=allocate_field(count), gradient=allocate_field(3*count), delta=allocate_field(3*count);
+    field pressure_eq, phi_eq, g_eq;
+    field phi=allocate_field(count), gradient=allocate_field(3*count), delta;
     field dot=allocate_field(count), grad_dot=allocate_field(3*count);
     field energy_eq,thermal_eq;
     std::unique_ptr<subcell_block> fv;
@@ -460,9 +460,12 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     const bool reference=opts().problem==PAN_HYDROSTATIC || opts().problem==PAN_PERTURBED;
     std::vector<std::unique_ptr<leaf>> storage(size);
     std::vector<octree_rhs_input> inputs(size);
-    auto unit_density=allocate_field(count);
-    std::fill_n(unit_density.get(),cells,1.0);
-    std::fill_n(unit_density.get()+cells,count-cells,0.0);
+    field unit_density;
+    if (reference) {
+        unit_density=allocate_field(count);
+        std::fill_n(unit_density.get(),cells,1.0);
+        std::fill_n(unit_density.get()+cells,count-cells,0.0);
+    }
     auto each=[&](auto fn) {
         for (std::size_t b=0;b<size;++b) if (grids[b]) fn(b,*grids[b],*storage[b]);
     };
@@ -492,6 +495,10 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         for (std::size_t b=0;b<size;++b) if (grids[b]) {
             auto& l=*(storage[b]=std::make_unique<leaf>());
             l.resize(fields*count,method,steps!=0);
+            if (have_reference) {
+                l.pressure_eq=allocate_field(count);
+                l.delta=allocate_field(3*count);
+            }
             if (steps && opts().pan_fallback!=fv_fallback::off) l.fv=std::make_unique<subcell_block>();
             if (cache && !saved.local.empty()) {
                 auto& old=saved.local[b];
@@ -500,8 +507,10 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 l.g_eq=std::move(old.gradient);
                 l.wall=std::move(old.wall);
             } else {
-                l.phi_eq=allocate_field(count);
-                l.g_eq=allocate_field(3*count);
+                if (have_reference) {
+                    l.phi_eq=allocate_field(count);
+                    l.g_eq=allocate_field(3*count);
+                }
                 for (int f=0;f<6;++f) if (coords[b][f/2]==((f%2) ? (1<<levels[b])-1 : 0))
                     l.wall[f]=allocate_field(plane*(have_reference ? 3 : 2));
             }
@@ -553,7 +562,8 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                     mode==source::equilibrium ? ref : inputs[b].gas[i]-ref);
             }
             phi_out[b]=mode==source::rate ? l.dot.get() : mode==source::equilibrium ? l.phi_eq.get() : l.phi.get();
-            g_out[b]=mode==source::rate ? l.grad_dot.get() : mode==source::equilibrium ? l.g_eq.get() : l.delta.get();
+            g_out[b]=mode==source::rate ? l.grad_dot.get() : mode==source::equilibrium ? l.g_eq.get() :
+                have_reference ? l.delta.get() : l.gradient.get();
             for (int f=0;f<6;++f) if (l.wall[f]) {
                 const int slot=mode==source::rate ? 1 : mode==source::equilibrium && have_reference ? 2 : 0;
                 boundary[b][f]=wall_out[b][f]=l.wall[f].get()+slot*plane;
@@ -578,11 +588,11 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         modal_poisson->solve(modal_source,phi_out,g_out,boundary);
     };
     if (hit) result.gravity=cache->result;
-    else solve(source::equilibrium);
+    else if (have_reference) solve(source::equilibrium);
     const auto equilibrium_result=result.gravity;
     collective_phase(comm,[&] {
         each([&](std::size_t b,grid& block,leaf& l) {
-            if (!supplied_reference) for (int i=0;i<count;++i)
+            if (reference) for (int i=0;i<count;++i)
                 l.pressure_eq[i]=(i<cells ? 1.0 : 0.0)-l.phi_eq[i];
             if (reference && opts().pan_fallback!=fv_fallback::off) for (int c=0;c<cells;++c) {
                 const double theta=subcell_equilibrium_scale(unit_density.get(),l.pressure_eq.get(),cells,c,gamma,true);
@@ -607,6 +617,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
             if (supplied_reference) inputs[b].eq_energy=l.energy_eq.get();
             inputs[b].outflow=!opts().reflect_bc;
             inputs[b].nodes=opts().pan_nodes;
+            inputs[b].has_reference=have_reference;
             inputs[b].outward_hydro=l.hydro_flux.data();
             for (int f=0;f<6;++f) inputs[b].wall_phi[f]=l.wall[f].get();
             if (limiting) {
@@ -626,8 +637,9 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
     });
     auto potential=[&] {
         solve(source::perturbation);
+        if (!have_reference) return;
         each([&](std::size_t,grid&,leaf& l) {
-            if (have_reference) for (auto& wall:l.wall) if (wall)
+            for (auto& wall:l.wall) if (wall)
                 for (int i=0;i<plane;++i) wall[i]+=wall[2*plane+i];
             for (int i=0;i<count;++i) l.phi[i]+=l.phi_eq[i];
             for (int i=0;i<3*count;++i) l.gradient[i]=l.delta[i]+l.g_eq[i];
@@ -742,7 +754,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 if (initial) {
                     MPI_Allreduce(MPI_IN_PLACE,&remapped,1,MPI_INT,MPI_MAX,comm);
                     if (remapped) { potential(); collective_phase(comm,[&] { each(gas_state); }); }
-                    halo.prepare_fv(inputs);
+                    halo.prepare_fv(inputs,!have_reference);
                 }
                 collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
                     l.fv->recover(l.time_state(slot).get(),l.gas.get(),slot,gamma,opts().pan_nodes);
@@ -761,7 +773,7 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                     dt=std::min(dt,(double(opts().stop_time)-time-result.elapsed_time)/(steps-step));
                 if (!(dt>0 && std::isfinite(dt))) throw std::runtime_error("Invalid Pan DG timestep");
             }
-            halo.fill(inputs,0,8);
+            halo.fill(inputs,0,8,!have_reference);
             collective_phase(comm,[&] { each(residual); });
             solve(source::rate);
             each([&](std::size_t b,grid&,leaf& l) {

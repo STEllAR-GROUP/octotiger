@@ -112,7 +112,7 @@ struct pan_exchange::implementation {
     std::vector<int> fv_map,fv_base,fv_size;
     std::vector<std::size_t> fv_sends,fv_recvs;
     std::unique_ptr<double[]> fv_halos,fv_sendbuf,fv_recvbuf;
-    bool fv_ready=false;
+    int fv_components=0;
     std::size_t scalar_panels=0,hydro_panels=0,slot;
     std::unique_ptr<double[]> hydro,scalar,means,send,recv,scratch;
 
@@ -331,9 +331,10 @@ struct pan_exchange::implementation {
         return ((side&1)?(n-1)*stride[axis]:0)+i*stride[(axis+1)%3]+j*stride[(axis+2)%3];
     }
 
-    void prepare_fv(std::vector<octree_rhs_input>& local) {
+    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference) {
+        fv_components=omit_reference ? fields : fields+1;
+        const int packet=fv_components*subcell_face;
         const int area=n*n;
-        fv_ready=true;
         fv_send.clear();fv_local.clear();fv_recv.clear();fv_copy.clear();
         fv_map.assign(hydro_panels*area,-1);
         fv_size.assign(hydro_panels,0);
@@ -396,15 +397,15 @@ struct pan_exchange::implementation {
             total+=fv_size[i];
         }
         for (std::size_t k=1;k<fv_recvs.size();++k) {
-            const auto max_count=std::size_t(std::numeric_limits<int>::max())/(6*49);
+            const auto max_count=std::size_t(std::numeric_limits<int>::max())/packet;
             invalid|=fv_recvs[k]>max_count || fv_sends[k]-fv_sends[k-1]>max_count;
             fv_recvs[k]+=fv_recvs[k-1];
         }
         MPI_Allreduce(MPI_IN_PLACE,&invalid,1,MPI_INT,MPI_MAX,comm);
         if (invalid) throw std::length_error("Pan FV MPI packet exceeds count range");
-        fv_halos=total ? allocate_field(total*6*49) : nullptr;
-        fv_sendbuf=fv_send.empty()?nullptr:allocate_field(fv_send.size()*6*49);
-        fv_recvbuf=fv_recv.empty()?nullptr:allocate_field(fv_recv.size()*6*49);
+        fv_halos=total ? allocate_field(total*packet) : nullptr;
+        fv_sendbuf=fv_send.empty()?nullptr:allocate_field(fv_send.size()*packet);
+        fv_recvbuf=fv_recv.empty()?nullptr:allocate_field(fv_recv.size()*packet);
         for (auto& node:local) {
             std::fill_n(node.fv_index,6,nullptr);std::fill_n(node.fv_face,6,nullptr);
             std::fill_n(node.fv_faces,6,0);
@@ -413,7 +414,7 @@ struct pan_exchange::implementation {
             for (const auto& e:routes) if (fv_size[e.hydro_panel]) {
                 auto& node=local[e.here.node];
                 node.fv_index[e.here.side]=fv_map.data()+e.hydro_panel*area;
-                node.fv_face[e.here.side]=fv_halos.get()+std::size_t(fv_base[e.hydro_panel])*6*49;
+                node.fv_face[e.here.side]=fv_halos.get()+std::size_t(fv_base[e.hydro_panel])*packet;
                 node.fv_faces[e.here.side]=fv_size[e.hydro_panel];
             }
         };
@@ -421,49 +422,55 @@ struct pan_exchange::implementation {
     }
 
     void fill_fv(const std::vector<octree_rhs_input>& in) {
+        const int packet=fv_components*subcell_face;
         auto pack_fv=[&](const fv_source& f,double* data) {
             const auto& v=in[f.src.node];const int axis=f.src.side/2;
             for (int bin=0;bin<49;++bin) {
                 const int sub=subcell_face_id(axis,f.src.side&1,bin/7,bin%7,-1);
                 for (int k=0;k<4;++k) data[k*49+bin]=v.fv.conserved[(f.compact*fields+k)*343+sub];
                 data[4*49+bin]=compact_thermal(v.fv,f.compact)[sub];
-                data[5*49+bin]=v.euler_only?0:subcell_reference(v,f.cell,sub);
+                if (fv_components>fields) data[5*49+bin]=v.euler_only?0:subcell_reference(v,f.cell,sub);
             }
         };
         auto unpack_fv=[&](const fv_destination& dest,const double* data) {
             for (int k=0;k<dest.count;++k) {
-                auto* out=fv_halos.get()+std::size_t(fv_base[dest.panel]+dest.index[k])*6*49;
+                auto* out=fv_halos.get()+std::size_t(fv_base[dest.panel]+dest.index[k])*packet;
                 const int half=dest.half[k];
-                if (half<0) std::copy_n(data,6*49,out);
-                else for (int f=0;f<6;++f) for (int i=0;i<7;++i) for (int j=0;j<7;++j)
+                if (half<0) std::copy_n(data,packet,out);
+                else for (int f=0;f<fv_components;++f) for (int i=0;i<7;++i) for (int j=0;j<7;++j)
                     *out++=data[f*49+((7*(half/2)+i)/2)*7+(7*(half%2)+j)/2];
             }
         };
         for (std::size_t k=0;k<peers.size();++k) {
             auto count=fv_recvs[k+1]-fv_recvs[k];
             requests[2*k]=requests[2*k+1]=MPI_REQUEST_NULL;
-            if (count) MPI_Irecv(fv_recvbuf.get()+fv_recvs[k]*6*49,int(count*6*49),MPI_DOUBLE,
+            if (count) MPI_Irecv(fv_recvbuf.get()+fv_recvs[k]*packet,int(count*packet),MPI_DOUBLE,
                 peers[k].rank,1,comm,&requests[2*k]);
-            for (auto i=fv_sends[k];i<fv_sends[k+1];++i) pack_fv(fv_send[i],fv_sendbuf.get()+i*6*49);
+            for (auto i=fv_sends[k];i<fv_sends[k+1];++i) pack_fv(fv_send[i],fv_sendbuf.get()+i*packet);
             count=fv_sends[k+1]-fv_sends[k];
-            if (count) MPI_Isend(fv_sendbuf.get()+fv_sends[k]*6*49,int(count*6*49),MPI_DOUBLE,
+            if (count) MPI_Isend(fv_sendbuf.get()+fv_sends[k]*packet,int(count*packet),MPI_DOUBLE,
                 peers[k].rank,1,comm,&requests[2*k+1]);
         }
         double tmp[6*49];
         for (std::size_t i=0;i<fv_local.size();++i) {pack_fv(fv_local[i],tmp);unpack_fv(fv_copy[i],tmp);}
         if (!requests.empty()) MPI_Waitall(int(requests.size()),requests.data(),MPI_STATUSES_IGNORE);
-        for (std::size_t i=0;i<fv_recv.size();++i) unpack_fv(fv_recv[i],fv_recvbuf.get()+i*6*49);
+        for (std::size_t i=0;i<fv_recv.size();++i) unpack_fv(fv_recv[i],fv_recvbuf.get()+i*packet);
     }
 
-    void fill(std::vector<octree_rhs_input>& local,int begin,int end) {
+    void fill(std::vector<octree_rhs_input>& local,int begin,int end,bool omit_reference=false) {
         const bool ldg=(begin==6 || begin==7) && end==begin+1;
         const bool oe=begin==0 && end==10;
-        if (local.size()!=levels.size() || !((begin==0 && end==8) || (begin==8 && end==10) || ldg || oe))
+        if ((omit_reference && (begin!=0 || end!=8)) || local.size()!=levels.size() || !((begin==0 && end==8) || (begin==8 && end==10) || ldg || oe))
             throw std::invalid_argument("invalid Pan halo exchange");
         if (ldg && !scalar) scalar=allocate_field(2*slot*scalar_panels);
         if (!ldg && !hydro) hydro=allocate_field(trace_fields*slot*hydro_panels);
         if (begin==0 || begin==6) for (auto& in:local) std::fill_n(in.ghost,6,nullptr);
-        const int slots=end-begin;
+        const int slots=end-begin-int(omit_reference);
+        auto pack_route=[&](const octree_rhs_input& in,int side,patch p,double* out,bool in_place) {
+            if (!omit_reference) return gather(in,side,begin,end,n,p,out);
+            gather(in,side,0,5,n,p,out);
+            gather(in,side,6,8,n,p,out+(in_place ? 6 : 5)*face_modes*p.area());
+        };
         auto target=[&](const route& e) {
             auto* base=ldg ? scalar.get()+e.scalar_panel*2*slot : hydro.get()+e.hydro_panel*trace_fields*slot;
             auto& in=local[e.here.node];
@@ -485,7 +492,10 @@ struct pan_exchange::implementation {
             double* dst=target(e);
             const int area=n*n;
             if (!e.delta || (e.delta>0 && !ldg)) {
-                std::copy_n(src,slots*slot,dst);
+                if (omit_reference) {
+                    std::copy_n(src,5*slot,dst);
+                    std::copy_n(src+5*slot,2*slot,dst+6*slot);
+                } else std::copy_n(src,slots*slot,dst);
                 return;
             }
             const int q=e.quadrant, axis=e.here.side/2;
@@ -510,7 +520,7 @@ struct pan_exchange::implementation {
                         const int parent=face_mode(u,v);
                         if (e.delta<0) {
                             for (int k=0;k<slots;++k) {
-                                auto& h=dst[(k*face_modes+child)*area+fine];
+                                auto& h=dst[((k+int(omit_reference && k>=5))*face_modes+child)*area+fine];
                                 const double value=coeff*src[(k*face_modes+parent)*p.area()+off];
                                 if (u==b && v==c) h=value; else h+=value;
                             }
@@ -534,7 +544,7 @@ struct pan_exchange::implementation {
                 const auto& e=exports[i];
                 if (begin==7 && (e.here.side&1)) continue;
                 const auto p=source_patch(n,e.delta,e.quadrant);
-                gather(local[e.here.node],e.here.side,begin,end,n,p,cursor);
+                pack_route(local[e.here.node],e.here.side,p,cursor,false);
                 cursor+=slots*face_modes*p.area();
             }
             requests[2*k]=requests[2*k+1]=MPI_REQUEST_NULL;
@@ -547,7 +557,7 @@ struct pan_exchange::implementation {
             auto p=source_patch(n,-e.delta,e.quadrant);
             const bool direct=e.delta==0 || (e.delta>0 && !ldg);
             auto* dest=direct ? target(e) : scratch.get();
-            gather(local[e.neighbor-first],e.here.side^1,begin,end,n,p,dest);
+            pack_route(local[e.neighbor-first],e.here.side^1,p,dest,direct);
             if (!direct) consume(e,dest);
         }
         if (!requests.empty()) MPI_Waitall(int(requests.size()),requests.data(),MPI_STATUSES_IGNORE);
@@ -560,7 +570,7 @@ struct pan_exchange::implementation {
                 cursor+=slots*face_modes*source_patch(n,-e.delta,e.quadrant).area();
             }
         }
-        if (fv_ready && begin==0 && end==8) fill_fv(local);
+        if (fv_components && begin==0 && end==8) fill_fv(local);
     }
 };
 pan_exchange::pan_exchange(MPI_Comm comm,const std::vector<multigrid::mesh_block>& blocks,
@@ -573,8 +583,12 @@ std::pair<int,int> pan_exchange::owner_level_at(const std::array<int,3>& xyz) co
     const auto [pos,d]=impl_->locate(xyz);
     return {impl_->owner(pos),d};
 }
-void pan_exchange::fill(std::vector<octree_rhs_input>& local,int first,int end) {impl_->fill(local,first,end);}
+void pan_exchange::fill(std::vector<octree_rhs_input>& local,int first,int end,bool omit_reference) {
+    impl_->fill(local,first,end,omit_reference);
+}
 void pan_exchange::fill_means(std::vector<octree_rhs_input>& local) {impl_->fill_means(local);}
-void pan_exchange::prepare_fv(std::vector<octree_rhs_input>& local) {impl_->prepare_fv(local);}
+void pan_exchange::prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference) {
+    impl_->prepare_fv(local,omit_reference);
+}
 void pan_exchange::fill_oe(std::vector<octree_rhs_input>& local) {impl_->fill(local,0,10);}
 }

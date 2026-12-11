@@ -20,12 +20,12 @@ public:
     pan_exchange& operator=(const pan_exchange&) = delete;
     // [0,8) and [8,10) fill the hydro traces. Single slots 6 and 7
     // use independent storage for LDG. Only upper faces need gradient traces.
-    void fill(std::vector<octree_rhs_input>& local, int first_slot, int end_slot);
+    void fill(std::vector<octree_rhs_input>& local, int first_slot, int end_slot, bool omit_reference=false);
     // Pack the five complete modal fields on each neighboring layer into the
     // hydro ghost storage, for derivative jumps in the oscillation filter.
     void fill_oe(std::vector<octree_rhs_input>& local);
     void fill_means(std::vector<octree_rhs_input>& local);
-    void prepare_fv(std::vector<octree_rhs_input>& local);
+    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference=false);
 private:
     struct implementation;
     std::unique_ptr<implementation> impl_;

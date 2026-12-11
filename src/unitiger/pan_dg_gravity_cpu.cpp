@@ -80,17 +80,18 @@ struct stage_fields {
     bool reference_energy=false;
     bool euler_only=false;
     const quadrature_tables* quadrature=&gauss;
+    bool has_reference=true;
     const double* component(int f) const { return f==4 ? energy : gas+f*modes*cells; }
 };
 
 // SIMD lanes correspond to quadrature points of the same cell. The mass-only
 // pass produces exactly the DG mass residual used in the full stage.
-template<int count,bool tree,bool use_lobatto,bool euler_only=false>
+template<int count,bool tree,bool use_lobatto,bool euler_only=false,bool general=false>
 void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&out)[count][modes]) {
     const auto& quadrature=*s.quadrature;
     // Only the Lobatto kernel stores transformed fields. The mass pass needs
     // three momentum polynomials, the Euler pass five conserved polynomials.
-    enum { potential=fields, potential_dt, reference, density_eq, delta_g, g_eq=delta_g+3, g_dt=g_eq+3 };
+    enum { potential=fields, potential_dt, reference, density_eq, delta_g, g_eq=general ? potential_dt+1 : delta_g+3, g_dt=g_eq+3 };
     constexpr int nfields=count==1 ? 3 : euler_only ? fields : g_dt+3;
     std::array<std::array<pack,volume_points/width>,use_lobatto ? nfields : 0> values;
     if constexpr (use_lobatto) {
@@ -104,11 +105,13 @@ void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&
             if constexpr (!euler_only) {
                 transform(potential,s.phi);
                 transform(potential_dt,s.phi_dot);
-                transform(reference,s.p_eq);
-                transform(density_eq,s.rho_eq);
+                if constexpr (!general) {
+                    transform(reference,s.p_eq);
+                    transform(density_eq,s.rho_eq);
+                }
                 for (int a=0;a<3;++a) {
                     const auto offset=a*modes*s.cells;
-                    transform(delta_g+a,s.g_delta+offset);
+                    if constexpr (!general) transform(delta_g+a,s.g_delta+offset);
                     transform(g_eq+a,s.g_eq+offset);
                     transform(g_dt+a,s.g_dot+offset);
                 }
@@ -127,9 +130,21 @@ void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&
         } else {
             pack u[fields];
             for (int f=0; f<fields; ++f) u[f] = eval(f,s.component(f),q);
-            if constexpr (euler_only) {
+            if constexpr (euler_only || general) {
+                pack phi(0.0),phi_dot(0.0);
+                if constexpr (general) {
+                    phi=eval(potential,s.phi,q);
+                    phi_dot=eval(potential_dt,s.phi_dot,q);
+                }
                 for (int a=0;a<3;++a) {
-                    flux(u,a,s.gamma,fluxes[a]);source[a]=pack(0.0);
+                    flux(u,a,s.gamma,fluxes[a]);
+                    if constexpr (general) {
+                        const auto offset=a*modes*s.cells;
+                        const auto g=eval(g_eq+a,s.g_eq+offset,q);
+                        source[a]=-w*u[0]*g;
+                        fluxes[a][4]+=gravity_energy_flux(u[a+1],phi,g,phi_dot,
+                            eval(g_dt+a,s.g_dot+offset,q),s.four_pi_G);
+                    } else source[a]=pack(0.0);
                 }
             } else {
             const pack phi = eval(potential,s.phi,q), phi_dot = eval(potential_dt,s.phi_dot,q);
@@ -200,7 +215,9 @@ void face_terms(const stage_fields& s, std::size_t left, std::size_t right, int 
             l[f] = left_value(s.component(f),f,q);
             r[f] = right_value(s.component(f),f,q);
         }
-        const pack pl=s.euler_only ? pack(1.0):left_value(s.p_eq,5,q),pr=s.euler_only ? pack(1.0):right_value(s.p_eq,5,q);
+        const bool has_reference=!s.euler_only && s.has_reference;
+        const pack pl=has_reference ? left_value(s.p_eq,5,q) : pack(0.0);
+        const pack pr=has_reference ? right_value(s.p_eq,5,q) : pack(0.0);
         const pack pe_star=(s.reference_energy ? s.gamma-1 : 1.0)*equilibrium_face_pressure(pl,pr);
         if (wall && outflow) {
             const auto* inside=high ? l : r;
@@ -212,7 +229,7 @@ void face_terms(const stage_fields& s, std::size_t left, std::size_t right, int 
             }
         } else {
             if (s.reference_energy) equilibrium_hllc(l,r,pl,pr,a,s.gamma,mean_ratio,fhat);
-            else if (s.euler_only) hllc(l,r,a,s.gamma,fhat);
+            else if (!has_reference) hllc(l,r,a,s.gamma,fhat);
             else gravity_hllc(l,r,pl,pr,a,s.gamma,fhat);
             if (wall) { fhat[0]=pack(0.0); fhat[4]=pack(0.0); }
         }
@@ -222,7 +239,7 @@ void face_terms(const stage_fields& s, std::size_t left, std::size_t right, int 
                 escaped[f]+=(high ? 1 : -1)*sum(physical*load(quadrature.face_weight+q));
             }
             if (!s.euler_only) {
-            if (!s.reference_energy) fhat[a+1]-=mean_ratio*pe_star;
+            if (has_reference && !s.reference_energy) fhat[a+1]-=mean_ratio*pe_star;
             // Eq. (3.18), alternating traces with C11 = 1. Both cells use
             // the same ordered traces, including the potential-jump penalty.
             const auto offset = a*modes*s.cells;
@@ -269,12 +286,14 @@ void assemble(const stage_fields& s, double* rhs, int n, int threads, const octr
         pack out[count][modes];
         for (auto& field : out) for (auto& coefficient : field) coefficient = pack(0.0);
         pack mean_ratio(0.0);
-        if constexpr (count!=1) mean_ratio = pack(s.euler_only?1:s.gas[c]/s.rho_eq[c]);
+        if constexpr (count!=1) mean_ratio = pack(s.euler_only || !s.has_reference ? 1 : s.gas[c]/s.rho_eq[c]);
         if (s.quadrature==&lobatto) {
             if (s.euler_only) volume_terms<count,tree,true,true>(s,c,mean_ratio,out);
+            else if (!s.has_reference) volume_terms<count,tree,true,false,true>(s,c,mean_ratio,out);
             else volume_terms<count,tree,true>(s,c,mean_ratio,out);
         } else {
             if (s.euler_only) volume_terms<count,tree,false,true>(s,c,mean_ratio,out);
+            else if (!s.has_reference) volume_terms<count,tree,false,false,true>(s,c,mean_ratio,out);
             else volume_terms<count,tree,false>(s,c,mean_ratio,out);
         }
         for (int a=0; a<3; ++a) {
@@ -344,7 +363,7 @@ void add_subcells(const octree_rhs_input& v,double* rhs,double* outward) {
 
 void octree_rhs_simd(const octree_rhs_input& v,double* rhs,double* outward) {
     const stage_fields s{v.gas,v.energy,v.rho_eq,v.eq_energy ? v.eq_energy : v.p_eq,v.phi,v.g,v.delta_g,v.phi_dot,
-        v.g_dot,std::size_t(v.n)*v.n*v.n,1/v.dx,v.gamma,v.four_pi_G,v.eq_energy!=nullptr,v.euler_only,v.nodes==node_rule::legendre ? &gauss : &lobatto};
+        v.g_dot,std::size_t(v.n)*v.n*v.n,1/v.dx,v.gamma,v.four_pi_G,v.has_reference && !v.euler_only && v.eq_energy,v.euler_only,v.nodes==node_rule::legendre ? &gauss : &lobatto,v.has_reference};
     if (v.euler_only || v.phi_dot) assemble<fields,true>(s,rhs,v.n,1,&v,outward);
     else assemble<1,true>(s,rhs,v.n,1,&v,nullptr);
     add_subcells(v,rhs,outward);

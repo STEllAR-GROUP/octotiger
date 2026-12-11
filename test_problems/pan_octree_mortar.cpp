@@ -67,8 +67,8 @@ void check(bool cuda,int rank,int ranks) {
 #endif
     struct retained {subcell_layout layout;std::vector<double> state,rhs;};
     std::vector<retained> fv(nodes.size());
-    for (int test=0;test<8;++test) {
-        const int scenario=test<5 ? test : test==5 ? 3 : test==6 ? 1 : 2;
+    for (int test=0;test<11;++test) {
+        const int scenario=test<5 ? test : test==5 ? 3 : test==7 ? 2 : 1;
         // 0 = discontinuous polynomial equilibrium on every interface,
         // 1 = nonstationary discontinuous data, 2 = uniform diode-outflow test.
         double defects[fields]{},balance=0,parity=0,escape=0;
@@ -80,6 +80,11 @@ void check(bool cuda,int rank,int ranks) {
             v.phi=v.gas+7*span; v.g=v.gas+8*span; v.delta_g=v.gas+11*span;
             v.phi_dot=v.gas+14*span; v.g_dot=v.g; v.n=n;
             v.dx=1.0/(n*(1<<levels[b])); v.gamma=2; v.four_pi_G=1; v.outflow=true;
+            v.has_reference=test<8;
+            if (!v.has_reference) {
+                v.rho_eq=v.p_eq=v.eq_energy=v.delta_g=nullptr;
+                v.fv={};
+            }
             if (scenario>=3) {v.eq_energy=v.gas+6*span;v.gamma=5.0/3.0;}
             else v.eq_energy=nullptr;
             for (int m=0;m<modes;++m) for (int c=0;c<cells;++c) {
@@ -111,7 +116,7 @@ void check(bool cuda,int rank,int ranks) {
                 auto& v=in[b];auto& data=fv[b];
                 auto& l=data.layout;
                 l.selected.clear();l.index.assign(cells,-1);
-                for (int c=0;c<cells;++c) if ((c+nodes[b].position)%4==0 || test==7) {
+                for (int c=0;c<cells;++c) if ((test!=8 && (c+nodes[b].position)%4==0) || test==7 || test==10) {
                     l.index[c]=int(l.selected.size());l.selected.push_back(c);
                 }
                 data.state.resize(l.selected.size()*fields*343);
@@ -120,9 +125,9 @@ void check(bool cuda,int rank,int ranks) {
                 v.fv={l.index.data(),l.selected.data(),int(l.selected.size()),data.state.data(),
                     nullptr,data.rhs.data()};
             }
-            exchange.prepare_fv(in);
+            exchange.prepare_fv(in,test>=8);
         }
-        exchange.fill(in,0,8);
+        exchange.fill(in,0,8,test>=8);
         exchange.fill(in,8,10);
         for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
             auto& v=in[b];
@@ -155,7 +160,7 @@ void check(bool cuda,int rank,int ranks) {
         MPI_Allreduce(MPI_IN_PLACE,&parity,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
         double defect=0;
         for (int f=0;f<fields;++f)
-            if (f==0 || f==4 || scenario==1 || scenario==2)
+            if (f==0 || f==4 || (scenario==1 && test<8) || scenario==2)
                 defect=std::max(defect,std::abs(defects[f]));
         // Projected reference-pressure jump terms are nonconservative
         // momentum sources in the first case. Only the residual should vanish.

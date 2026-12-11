@@ -92,18 +92,18 @@ void convert_energy(double* out,const double* energy,const double* rho,const dou
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
         int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule) {
     const auto cells = cell_count(n);
-    if (!state || !rho_eq || !p_eq || !(dx>0 && dt>0 && gamma>1 && four_pi_G>0)
+    if (!state || (bool(rho_eq)!=bool(p_eq)) || !(dx>0 && dt>0 && gamma>1 && four_pi_G>0)
             || !std::isfinite(dx+dt+gamma+four_pi_G) || steps<1)
         throw std::invalid_argument("invalid Pan DG gravity parameters");
     for (std::size_t c=0; c<cells; ++c) {
         for (int set=0;set<=(rule==node_rule::lobatto);++set)
         for (const auto& row : (set ? lobatto_check : table).value) {
-            const double density = evaluate(rho_eq+c,cells,row);
-            const double equilibrium_pressure = evaluate(p_eq+c,cells,row);
+            const double density=rho_eq ? evaluate(rho_eq+c,cells,row) : 0.0;
+            const double equilibrium_pressure=p_eq ? evaluate(p_eq+c,cells,row) : 0.0;
             double u[fields];
             for (int f=0; f<fields; ++f)
                 u[f] = evaluate(state+f*modes*cells+c,cells,row);
-            if (!(density>0 && equilibrium_pressure>0 && u[0]>0)
+            if (!(u[0]>0) || (rho_eq && !(density>0 && equilibrium_pressure>0))
                     || !std::isfinite(density+equilibrium_pressure+u[0]))
                 throw std::domain_error("invalid density or equilibrium pressure at a DG node");
             const double p = pressure(u,1.0/u[0],gamma);
@@ -124,6 +124,7 @@ double advance_gravity_simd(double* state, const double* rho_eq, const double* p
 double advance_gravity_simd(double* state,const double* rho_eq,const double* p_eq,
         int n,double dx,double gamma,double four_pi_G,double dt,int steps,int threads,
         double* total_energy,const evolution_options& options) {
+    if (!rho_eq || !p_eq) throw std::invalid_argument("missing periodic Pan gravity reference");
     if (threads<1) throw std::invalid_argument("invalid Pan DG CPU thread count");
 #ifndef _OPENMP
     if (threads!=1) throw std::invalid_argument("Pan DG gravity build supports one CPU thread");
