@@ -1,0 +1,15 @@
+// Distributed under the Boost Software License, Version 1.0.
+#pragma once
+#include "octotiger/gravity/pan_exchange.hpp"
+
+namespace octotiger::pan_dg {
+// The reference is in the same conservative variables as the stage (including
+// gravitational binding energy). Null reference arrays represent zero.
+struct octree_oe_block {
+    double* state;
+    const double *rho_eq, *total_energy_eq, *gas_energy;
+    double* scratch;
+};
+void apply_octree_oe(MPI_Comm,pan_exchange&,const std::vector<octree_oe_block>&,
+    int n,double dx,double gamma,double dt,bool cuda);
+}

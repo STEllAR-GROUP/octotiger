@@ -376,3 +376,21 @@ multipole degree can limit accuracy for nonspherical sources. Alternatively, sup
 `problem::boundary_potential` to prescribe the potential at the ghost-cell
 centers. The result reports the V-cycle count, the volume integral of the
 absolute Poisson residual, and whether the requested tolerance was reached.
+
+## Pan P3 DG self-gravity in Octo-Tiger
+
+Build the application with `-DOCTOTIGER_WITH_MULTIGRID_GRAVITY=ON`. For CUDA hydro and gravity kernels on an installation using CPU-only HPX, also set `-DOCTOTIGER_WITH_PAN_CUDA=ON`. A CUDA-enabled Octo-Tiger build supplies those kernels as well.
+
+```sh
+octotiger --hydro=pan_dg --gravity=multigrid --problem=PAN_HYDROSTATIC \
+  --max_level=1 --min_level=1 --stop_time=0.002
+octotiger --hydro=pan_dg --gravity=multigrid --problem=PAN_PERTURBED \
+  --hydro_device_kernel_type=CUDA --multigrid_cuda=on \
+  --max_level=1 --min_level=1 --stop_time=0.002
+```
+
+Each leaf carries 20 total-degree cubic coefficients for density, each momentum component, and energy. The native cell-average multigrid solve supplies an initial potential. The modal solver then solves the LDG Schur system for all 20 source coefficients, using an additive geometric multigrid preconditioner on nested trilinear spaces. It uses alternating LDG traces with the paper's unit jump penalty. The signed weak continuity residual drives a second modal solve for the potential time derivative. Both isolated boundary conditions use spherical multipoles integrated over the entire source polynomial, including sources with zero cell average. [Pan et al., §§3.2–3.6](https://doi.org/10.1016/j.jcp.2026.114807)
+
+The three SSPRK stages evolve gas plus binding energy. Oscillation elimination damps the higher modes of the perturbation about the stationary state and preserves the conserved cell averages. Use `--pan_oe=off` to disable this filter. The built-in hydrostatic test uses constant density and pressure varying with the isolated potential. The perturbed case adds a converging velocity. For a different positive, stationary ideal-gas model, `--pan_equilibrium_initial=on` takes the density and pressure of the native initializer as its reference.
+
+The supported Octo-Tiger configuration is a uniformly refined mesh of leaves, reflecting gas walls, isolated gravity, and a single nonrotating ideal gas. Silo checkpoints include all five modal fields. In a closed gas box with isolated gravity, gravitational energy can still cross the physical boundary. The change in the volume integral of gas plus binding energy balances the reported outward flux integral. The native energy outflow accumulates that flux across steps and restarts.

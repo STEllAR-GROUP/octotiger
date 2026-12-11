@@ -20,6 +20,10 @@ struct solve_options {
     // H&M Eq. 13 evolves a cell-volume average of the potential.
     bool hanawa_mullen = false;
     bool cuda = false;
+    // Permit signed density-like sources, e.g. the DG continuity residual.
+    // Use the L1 source norm and expand isolated boundaries about the domain
+    // origin so the potential operator remains linear as the source changes.
+    bool signed_source = false;
 };
 
 } // namespace octotiger::multigrid

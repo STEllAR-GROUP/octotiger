@@ -263,7 +263,7 @@ node_count_type node_server::regrid(const hpx::id_type &root_gid, real omega, re
 	printf("%lu amr boundaries\n", a.amr_bnd);
 	tstop = timer.elapsed();
 	printf("Formed tree in %f seconds\n", real(tstop - tstart));
-	if (!opts().multigrid_gravity_only) {
+	if (!opts().multigrid_gravity_only && !opts().use_pan_dg()) {
 		printf("solving gravity\n");
 		solve_gravity(grav_energy_comp, false);
 	}

@@ -19,7 +19,7 @@ struct cell {
 };
 
 struct problem {
-    // Cell-averaged mass density, finite and nonnegative.
+    // Cell-averaged mass density, finite and nonnegative unless signed_source is enabled.
     std::function<double(const cell&)> density;
 
     // Return true to include the candidate child at its level and integer block
@@ -47,7 +47,7 @@ using cell_visitor = std::function<void(const cell&, double potential,
 // options and refinement/boundary modes on all ranks. One solve may be active
 // per process. An input callback failure is reported on all ranks.
 // The stopping threshold is max(absolute_tolerance, relative_tolerance *
-// integral(4*pi*G*rho)). A cycle-limit return includes the last iterate.
+// integral(4*pi*G*abs(rho))). A cycle-limit return includes the last iterate.
 solve_result solve(MPI_Comm comm, const solve_options& options, const problem& input,
     const cell_visitor& visit = {});
 

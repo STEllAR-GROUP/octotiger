@@ -452,6 +452,17 @@ void init_problem(void) {
         //		grid::set_analytic_func(moving_star_analytic);
         set_problem(moving_star);
         set_refine_test(refine_test_moving_star);
+    } else if (opts().problem == PAN_HYDROSTATIC || opts().problem == PAN_PERTURBED) {
+        grid::set_fgamma(2.0);
+        // The ideal-gas unit system has G=1. Supply the constant source on the
+        // initial tree; the Pan initializer uses its multigrid potential to
+        // project the equilibrium pressure before the first output.
+        set_problem([](real, real, real, real) {
+            std::vector<real> u(opts().n_fields, 0.0);
+            u[rho_i] = u[spc_i] = u[tau_i] = u[egas_i] = 1.0;
+            return u;
+        });
+        set_refine_test(refine_test);
     } else if (opts().problem == HYDRO_MMS) {
         grid::set_fgamma(5.0 / 3.0);
         set_analytic([](real x, real y, real z, real t) { return hydro_mms_average(x, y, z, t, 0.0); });

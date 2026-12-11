@@ -337,12 +337,12 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 	auto root_ptr = GET(fut_ptr);
 	if (!opts().output_filename.empty()) {
 		diagnostics();
-		solve_gravity(false, false);
+		if (!opts().use_pan_dg()) solve_gravity(false, false);
 		output_all(this, opts().output_filename, output_cnt, false);
 		return;
 	}
 
-	if (opts().stop_step != 0) {
+	if (opts().stop_step != 0 && !opts().use_pan_dg()) {
 		printf("Solving gravity\n");
 		solve_gravity(false, false);
 		ngrids = regrid(me.get_gid(), grid::get_omega(), -1, false);
@@ -451,8 +451,8 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		double time_elapsed = std::chrono::duration_cast<std::chrono::duration<double>>(
 				std::chrono::high_resolution_clock::now() - time_start).count();
 
-		// run output on separate thread
-		if (!opts().disable_output) {
+		// The finite-volume timestep estimate includes the two limiting face states.
+		if (!opts().disable_output && !opts().use_pan_dg()) {
 			hpx::threads::run_as_os_thread([=]() {
 				FILE *fp = fopen((opts().data_dir + "step.dat").c_str(), "at");
 				if (fp == NULL) {
@@ -468,7 +468,10 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 
 		/* hpx::threads::run_as_os_thread( */
 		/* 		[=]() { */
-    {
+		if (opts().use_pan_dg()) {
+			printf("Pan DG step %lld time %.16e dt %.16e leaves %lld\n",
+				static_cast<long long>(next_step), double(t), double(dt), static_cast<long long>(ngrids.leaf));
+		} else {
 					const auto vr = sqrt(sqr(dt_.ur[sx_i]) + sqr(dt_.ur[sy_i]) + sqr(dt_.ur[sz_i])) / dt_.ur[0];
 					const auto vl = sqrt(sqr(dt_.ul[sx_i]) + sqr(dt_.ul[sy_i]) + sqr(dt_.ul[sz_i])) / dt_.ul[0];
 					printf("TS %i:: t: %e, dt: %e, time_elapsed: %e, rotational_time: %e, x: %e, y: %e, z: %e, ",
@@ -482,7 +485,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 
 		step_num = next_step;
 
-		if (step_num % refinement_freq() == 0) {
+		if (!opts().use_pan_dg() && step_num % refinement_freq() == 0) {
 			real new_floor = opts().refinement_floor;
 			if (opts().ngrids > 0) {
 				new_floor *= std::pow(real(ngrids.total) / real(opts().ngrids), 2);

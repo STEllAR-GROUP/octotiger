@@ -17,6 +17,7 @@
 
 #include <boost/container/vector.hpp>
 
+#include <hpx/serialization/array.hpp>
 #include <hpx/serialization/serialize.hpp>
 #include <hpx/serialization/traits/is_bitwise_serializable.hpp>
 
@@ -37,6 +38,7 @@
 #include "octotiger/space_vector.hpp"
 //#include "octotiger/taylor.hpp"
 #include "octotiger/unitiger/safe_real.hpp"
+#include "octotiger/unitiger/pan_dg_numerics.hpp"
 
 //#include "octotiger/unitiger/hydro.hpp"
 
@@ -177,6 +179,7 @@ private:
 	std::vector<space_vector> L_c;
 	boost::container::vector<real> dphi_dt;
 	std::unique_ptr<double[]> hanawa_phi;
+	std::unique_ptr<double[]> pan_modes;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
 #endif
@@ -282,6 +285,19 @@ public:
 		return ((i + 3) * (INX + 6) + j + 3) * (INX + 6) + k + 3;
 	}
 	const double* hanawa_potential() const { return hanawa_phi.get(); }
+	static constexpr std::size_t pan_state_size =
+		std::size_t(INX)*INX*INX*octotiger::pan_dg::fields*octotiger::pan_dg::modes;
+	double* pan_state() { return pan_modes.get(); }
+	const double* pan_state() const { return pan_modes.get(); }
+	double* allocate_pan_state() {
+		if (!pan_modes) {
+			pan_modes.reset(new double[pan_state_size]);
+#ifndef NDEBUG
+			std::fill_n(pan_modes.get(), pan_state_size, std::numeric_limits<double>::signaling_NaN());
+#endif
+		}
+		return pan_modes.get();
+	}
 	double* allocate_hanawa_potential() {
 		if (!hanawa_phi) {
 			constexpr integer count = (INX+6)*(INX+6)*(INX+6);
@@ -315,6 +331,8 @@ public:
 	std::vector<std::pair<std::string, real>> get_outflows() const;
 	void set_outflows(std::vector<std::pair<std::string, real>> &&u);
 	void set_outflow(std::pair<std::string, real> &&u);
+	// Positive outward flux, integrated in space and time in grid energy units.
+	void add_energy_outflow(double outward_energy) { U_out[egas_i] += outward_energy; }
 	void set_outflows(std::vector<real> &&u) {
 		U_out = std::move(u);
 	}
@@ -484,6 +502,12 @@ void grid::load(Archive &arc, const unsigned) {
 #endif
 	}
 	arc >> U_out;
+	if (opts().use_pan_dg()) {
+		bool has_modes;
+		arc >> has_modes;
+		if (has_modes) arc >> hpx::serialization::make_array(allocate_pan_state(), pan_state_size);
+		else pan_modes.reset();
+	}
 }
 
 template<class Archive>
@@ -508,6 +532,11 @@ void grid::save(Archive &arc, const unsigned) const {
 #endif
 	}
 	arc << U_out;
+	if (opts().use_pan_dg()) {
+		const bool has_modes = bool(pan_modes);
+		arc << has_modes;
+		if (has_modes) arc << hpx::serialization::make_array(pan_modes.get(), pan_state_size);
+	}
 }
 
 #endif /* GRID_HPP_ */

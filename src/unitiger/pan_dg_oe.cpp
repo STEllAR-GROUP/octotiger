@@ -83,6 +83,10 @@ double positivity_factor(const double* cell, std::size_t count, double gamma) {
 }
 }
 
+double oe_deviation(const double* field,std::size_t stride,double global_mean) {
+    return maximum_deviation(field,stride,global_mean);
+}
+
 void apply_positivity(double* state, int n, double gamma, int threads) {
     const auto count=cell_count(n);
     auto theta=allocate_field(count);

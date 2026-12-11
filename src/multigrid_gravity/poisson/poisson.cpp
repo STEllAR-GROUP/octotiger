@@ -41,11 +41,10 @@ void Poisson::for_each_source(Visit const& visit) {
 
 template <int Degree>
 void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_center, double inverse_width,
-                                     const HanawaBoundaryPlan* rows) {
+                                     const HanawaBoundaryPlan* rows, const std::array<double, 3>& dipole) {
     const double gm = mass_and_center[0], cx = mass_and_center[1];
     const double cy = mass_and_center[2], cz = mass_and_center[3];
-    // The first reduction supplies the monopole and the dipole vanishes
-    // about the center of mass. Only degrees 2..Degree need storage or MPI.
+    // The first reduction already supplies degrees zero and one.
     constexpr int count = Degree >= 2 ? (Degree + 1) * (Degree + 1) - 4 : 0;
     std::array<double, count> moments;
     if constexpr (count > 0) {
@@ -69,7 +68,7 @@ void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_cente
     }
     if (rows) {
         rows->fill(mass_and_center, inverse_width, [&](double h) {
-            return hanawa_boundary_rows<Degree>(gm, moments.data(), h);
+            return hanawa_boundary_rows<Degree>(gm, moments.data(), h, dipole);
         });
         return;
     }
@@ -79,19 +78,23 @@ void Poisson::fill_isolated_boundary(const std::array<double, 4>& mass_and_cente
             const double inverse_r = sfmm::spherical_singular_harmonic<double, Degree>(
                 x * inverse_width - cx, y * inverse_width - cy, z * inverse_width - cz,
                 [&](int index, double term) { higher += moments[index - 4] * term; });
+            if constexpr (Degree >= 1) {
+                higher += (dipole[0]*(x*inverse_width-cx) + dipole[1]*(y*inverse_width-cy)
+                         + dipole[2]*(z*inverse_width-cz)) * inverse_r*inverse_r*inverse_r;
+            }
             return -(gm * inverse_r + higher) * inverse_width;
         });
 }
 
 template<int... Degrees>
 constexpr auto Poisson::boundary_kernels(std::integer_sequence<int, Degrees...>) {
-    return std::array{&fill_isolated_boundary<Degrees == 1 ? 0 : Degrees>...};
+    return std::array{&fill_isolated_boundary<Degrees>...};
 }
 
 void Poisson::compute_physical_boundaries(const std::array<double, 4>& source_moments, int degree,
-                                          const HanawaBoundaryPlan* rows) {
+                                          const HanawaBoundaryPlan* rows, bool fixed_origin) {
     const double source_integral = source_moments[0];
-    if (source_integral == 0.0) {
+    if (!fixed_origin && source_integral == 0.0) {
         if (rows)
             rows->clear();
         else
@@ -101,12 +104,15 @@ void Poisson::compute_physical_boundaries(const std::array<double, 4>& source_mo
     // All harmonic coordinates are in units of the domain width, including
     // the first moments computed while loading the density.
     const double inverse_width = 1.0 / ((PNX - 2) * h0);
-    const std::array<double, 4> mass_and_center{source_integral * inverse_four_pi,
-        source_moments[1] / source_integral, source_moments[2] / source_integral,
-        source_moments[3] / source_integral};
+    std::array<double, 4> mass_and_center{source_integral * inverse_four_pi, 0, 0, 0};
+    std::array<double, 3> dipole{};
+    for (int d=0; d<3; ++d) {
+        if (fixed_origin) dipole[d] = inverse_four_pi*source_moments[d+1];
+        else mass_and_center[d+1] = source_moments[d+1]/source_integral;
+    }
     static constexpr auto kernels = boundary_kernels(
         std::make_integer_sequence<int, max_boundary_multipole_degree + 1>{});
-    kernels[degree](mass_and_center, inverse_width, rows);
+    kernels[degree](mass_and_center, inverse_width, rows, dipole);
 }
 
 } // namespace octotiger::multigrid::detail

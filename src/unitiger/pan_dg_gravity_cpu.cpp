@@ -1,7 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/unitiger/pan_dg_gravity_operator.hpp"
 
-#include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_dg_octree_rhs.hpp"
 #include <cstddef>
 #if __has_include(<experimental/simd>)
 #include <experimental/simd>
@@ -26,11 +26,14 @@ inline double sum(double value) { return value; }
 constexpr int face_points = nq * nq, volume_points = nq * face_points;
 struct quadrature_tables {
     double volume[modes][volume_points], grad[3][modes][volume_points];
+    double tangential[face_modes][face_points];
     double face[6][modes][face_points], volume_weight[volume_points], face_weight[face_points];
 
-    constexpr quadrature_tables() : volume{}, grad{}, face{}, volume_weight{}, face_weight{} {
+    constexpr quadrature_tables() : volume{}, grad{}, tangential{}, face{}, volume_weight{}, face_weight{} {
         for (int i=0; i<nq; ++i) for (int j=0; j<nq; ++j) {
             const int qf = i*nq+j;
+            for (int b=0;b<4;++b) for(int c=0;c<4-b;++c)
+                tangential[face_mode(b,c)][qf]=legendre(b,node(i))*legendre(c,node(j));
             face_weight[qf] = weight(i)*weight(j)/4;
             for (int k=0; k<nq; ++k) {
                 const int q = qf*nq+k;
@@ -71,7 +74,7 @@ struct stage_fields {
 
 // SIMD lanes correspond to quadrature points of the same cell. The mass-only
 // pass produces exactly the DG mass residual used in the full stage.
-template<int count>
+template<int count,bool tree>
 void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&out)[count][modes]) {
     const auto eval = [&](const double* field, int q) {
         return evaluate(field,s.cells,c,quadrature.volume,q);
@@ -97,7 +100,7 @@ void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&
                 for (int d=0; d<3; ++d) fluxes[a][1+d] = velocity*u[1+d];
                 fluxes[a][1+a] += p-mean_ratio*pe;
                 fluxes[a][4] = velocity*(u[4]+p) + gravity_energy_flux(u[a+1],phi,
-                    eval(s.g_eq+offset,q)+g_delta,phi_dot,eval(s.g_dot+offset,q),s.four_pi_G);
+                    eval(s.g_eq+offset,q)+(tree ? pack(0.0) : g_delta),phi_dot,eval(s.g_dot+offset,q),s.four_pi_G);
             }
         }
         for (int a=0; a<3; ++a) for (int f=0; f<count; ++f) fluxes[a][f] *= w*(2*s.inv_dx);
@@ -114,32 +117,68 @@ void volume_terms(const stage_fields& s, std::size_t c, pack mean_ratio, pack (&
     }
 }
 
-template<int count>
+template<int count,bool tree>
 void face_terms(const stage_fields& s, std::size_t left, std::size_t right, int side,
-        pack mean_ratio, pack (&out)[count][modes]) {
+        pack mean_ratio, pack (&out)[count][modes], bool exterior, const double* ghost,
+        int ij,int n, double& outward, const double* wall_data) {
+    const bool wall=tree && exterior && !ghost;
+    const bool high=side%2;
     const int a = side/2;
     const auto& left_basis = quadrature.face[2*a+1];
     const auto& right_basis = quadrature.face[2*a];
-    const auto left_value = [&](const double* f,int q) { return evaluate(f,s.cells,left,left_basis,q); };
-    const auto right_value = [&](const double* f,int q) { return evaluate(f,s.cells,right,right_basis,q); };
+    const auto value=[&](const double* field,int slot,bool from_left,int q) {
+        if constexpr (tree) {
+            if (exterior && from_left!=high) {
+                if (wall) {
+                    auto v=evaluate(field,s.cells,high ? left : right,quadrature.face[side],q);
+                    return slot==a+1 ? -v : v;
+                }
+                pack v(0.0);
+                const double* data=ghost+slot*face_modes*n*n+ij;
+                for (int m=0;m<face_modes;++m)
+                    v+=data[m*n*n]*load(quadrature.tangential[m]+q);
+                return v;
+            }
+        }
+        return evaluate(field,s.cells,from_left ? left : right,from_left ? left_basis : right_basis,q);
+    };
+    const auto left_value = [&](const double* f,int slot,int q) { return value(f,slot,true,q); };
+    const auto right_value = [&](const double* f,int slot,int q) { return value(f,slot,false,q); };
     for (int q=0; q<face_points; q+=width) {
         pack l[fields], r[fields], fhat[fields];
         for (int f=0; f<fields; ++f) {
-            l[f] = left_value(s.component(f),q);
-            r[f] = right_value(s.component(f),q);
+            l[f] = left_value(s.component(f),f,q);
+            r[f] = right_value(s.component(f),f,q);
         }
-        const pack pl = left_value(s.p_eq,q), pr = right_value(s.p_eq,q);
+        const pack pl = left_value(s.p_eq,5,q), pr = right_value(s.p_eq,5,q);
         gravity_hllc(l,r,pl,pr,a,s.gamma,fhat);
+        if (wall) { fhat[0]=pack(0.0); fhat[4]=pack(0.0); }
         if constexpr (count!=1) {
             fhat[a+1] -= mean_ratio*equilibrium_face_pressure(pl,pr);
             // Eq. (3.18), alternating traces with C11 = 1. Both cells use
             // the same ordered traces, including the potential-jump penalty.
             const auto offset = a*modes*s.cells;
-            const pack phi = left_value(s.phi,q), phi_dot = left_value(s.phi_dot,q);
-            const pack g = right_value(s.g_eq+offset,q)+right_value(s.g_delta+offset,q)
-                -(phi-right_value(s.phi,q));
-            const pack g_dot = right_value(s.g_dot+offset,q)-(phi_dot-right_value(s.phi_dot,q));
+            pack phi = left_value(s.phi,6,q), phi_dot = left_value(s.phi_dot,8,q);
+            pack g = right_value(s.g_eq+offset,7,q)+(tree ? pack(0.0) : right_value(s.g_delta+offset,7,q));
+            pack g_dot = right_value(s.g_dot+offset,9,q);
+            if (wall && wall_data) {
+                pack boundary_phi(0.0),boundary_dot(0.0);
+                for (int m=0;m<face_modes;++m) {
+                    const auto row=load(quadrature.tangential[m]+q);
+                    boundary_phi+=wall_data[m*n*n+ij]*row;
+                    boundary_dot+=wall_data[(face_modes+m)*n*n+ij]*row;
+                }
+                const double normal=high ? 1.0 : -1.0;
+                g+=normal*(boundary_phi-phi);
+                g_dot+=normal*(boundary_dot-phi_dot);
+                phi=boundary_phi;
+                phi_dot=boundary_dot;
+            } else {
+                g+=right_value(s.phi,6,q)-phi;
+                g_dot+=right_value(s.phi_dot,8,q)-phi_dot;
+            }
             fhat[4] += gravity_energy_flux(fhat[0],phi,g,phi_dot,g_dot,s.four_pi_G);
+            if (wall) outward+=(high ? 1 : -1)*sum(fhat[4]*load(quadrature.face_weight+q));
         }
         const pack w = load(quadrature.face_weight+q)*((side%2==0 ? 1 : -1)*s.inv_dx);
         for (int f=0; f<count; ++f) fhat[f] *= w;
@@ -150,29 +189,41 @@ void face_terms(const stage_fields& s, std::size_t left, std::size_t right, int 
     }
 }
 
-template<int count>
-void assemble(const stage_fields& s, double* rhs, int n, int threads) {
+template<int count,bool tree=false>
+void assemble(const stage_fields& s, double* rhs, int n, int threads, const octree_rhs_input* input=nullptr,double* boundary=nullptr) {
+    double outward=0;
     const std::size_t strides[3] = {std::size_t(n)*n,std::size_t(n),1};
-#pragma omp parallel for num_threads(threads) if(threads>1) schedule(static)
+#pragma omp parallel for num_threads(threads) if(threads>1) schedule(static) reduction(+:outward)
     for (std::size_t c=0; c<s.cells; ++c) {
         pack out[count][modes];
         for (auto& field : out) for (auto& coefficient : field) coefficient = pack(0.0);
         pack mean_ratio(0.0);
         if constexpr (count!=1) mean_ratio = pack(s.gas[c]/s.rho_eq[c]);
-        volume_terms<count>(s,c,mean_ratio,out);
+        volume_terms<count,tree>(s,c,mean_ratio,out);
         for (int a=0; a<3; ++a) {
             const auto stride = strides[a];
             const auto position = c/stride%n;
             const auto left = position==0 ? c+(n-1)*stride : c-stride;
             const auto right = position==std::size_t(n-1) ? c-(n-1)*stride : c+stride;
-            face_terms<count>(s,left,c,2*a,mean_ratio,out);
-            face_terms<count>(s,c,right,2*a+1,mean_ratio,out);
+            const int ij=tree ? int((c/strides[(a+1)%3]%n)*n+c/strides[(a+2)%3]%n) : 0;
+            face_terms<count,tree>(s,left,c,2*a,mean_ratio,out,position==0,
+                tree ? input->ghost[2*a] : nullptr,ij,n,outward,tree ? input->wall_phi[2*a] : nullptr);
+            face_terms<count,tree>(s,c,right,2*a+1,mean_ratio,out,position==std::size_t(n-1),
+                tree ? input->ghost[2*a+1] : nullptr,ij,n,outward,tree ? input->wall_phi[2*a+1] : nullptr);
         }
         for (int f=0; f<count; ++f) for (int m=0; m<modes; ++m)
             rhs[(f*modes+m)*s.cells+c] = inv_mass(m)*sum(out[f][m]);
     }
+    if (boundary) *boundary=outward/(s.inv_dx*s.inv_dx);
 }
 } // namespace
+
+void octree_rhs_simd(const octree_rhs_input& v,double* rhs,double* outward) {
+    const stage_fields s{v.gas,v.energy,v.rho_eq,v.p_eq,v.phi,v.g,v.delta_g,v.phi_dot,
+        v.g_dot,std::size_t(v.n)*v.n*v.n,1/v.dx,v.gamma,v.four_pi_G};
+    if (v.phi_dot) assemble<fields,true>(s,rhs,v.n,1,&v,outward);
+    else assemble<1,true>(s,rhs,v.n,1,&v,nullptr);
+}
 
 void gravity_rhs_simd(const double* gas,const double* gas_energy,const double* rho_eq,
         const double* p_eq,const double* phi,const double* g_eq,const double* g_delta,

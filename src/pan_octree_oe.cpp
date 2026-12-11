@@ -1,0 +1,106 @@
+// Distributed under the Boost Software License, Version 1.0.
+#include "octotiger/gravity/pan_octree_oe.hpp"
+#include "octotiger/unitiger/pan_dg.hpp"
+#include "octotiger/unitiger/pan_octree_oe_kernel.hpp"
+
+namespace octotiger::pan_dg {
+
+void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_oe_block>& local,
+        int n,double dx,double gamma,double dt,bool cuda) {
+    const int cells=n*n*n, count=modes*cells, face_count=(n+1)*n*n;
+    // Perturbation means, physical means, absolute total energy, cell count,
+    // and a collective error indicator fit into one small reduction.
+    double stats[2*fields+3]{};
+    constexpr int energy_scale=2*fields, cell_count=energy_scale+1, invalid=cell_count+1;
+    for (const auto& b:local) if (b.state) {
+        for (int f=0;f<fields;++f) {
+            const auto* ref=f==0 ? b.rho_eq : f==4 ? b.total_energy_eq : nullptr;
+            const double* state=b.state+f*count;
+            double* perturb=b.scratch+f*count;
+            if (ref) {
+#pragma omp simd
+                for (int i=0;i<count;++i) perturb[i]=state[i]-ref[i];
+            } else std::copy_n(state,count,perturb);
+            for (int c=0;c<cells;++c) {
+                stats[f]+=perturb[c];
+                stats[fields+f]+=f==4 ? b.gas_energy[c] : state[c];
+            }
+        }
+        for (int c=0;c<cells;++c) {
+            const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
+                b.state[3*count+c],b.gas_energy[c]};
+            if (!admissible_mean(mean,gamma)) stats[invalid]=1;
+            stats[energy_scale]+=std::abs(b.state[4*count+c]);
+        }
+        stats[cell_count]+=cells;
+    }
+    MPI_Allreduce(MPI_IN_PLACE,stats,2*fields+3,MPI_DOUBLE,MPI_SUM,comm);
+    if (stats[invalid]!=0 || stats[cell_count]==0)
+        throw std::domain_error("Pan OE requires positive finite gas means");
+    for (int i=0;i<=energy_scale;++i) stats[i]/=stats[cell_count];
+
+    double scale[fields], maximum[fields]{};
+    for (int f=0;f<fields;++f) scale[f]=oe_reference_scale(f,stats+fields,gamma);
+    scale[4]=std::max(scale[4],stats[energy_scale]);
+    for (const auto& b:local) if (b.state) for (int f=0;f<fields;++f) {
+        const double* p=b.scratch+f*count;
+        const double threshold=32*std::numeric_limits<double>::epsilon()*scale[f];
+        for (int c=0;c<cells;++c) {
+            // |P_j| <= 1. Skip quadrature only when it cannot affect this
+            // maximum or cannot activate a constant component's jump sensor.
+            double bound=std::abs(p[c]-stats[f]);
+            for (int m=1;m<modes;++m) bound+=std::abs(p[m*cells+c]);
+            if (bound>std::max(threshold,maximum[f]))
+                maximum[f]=std::max(maximum[f],oe_deviation(p+c,cells,stats[f]));
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE,maximum,fields,MPI_DOUBLE,MPI_MAX,comm);
+    oe_faces faces{};
+    bool active=false;
+    for (int f=0;f<fields;++f) {
+        faces.inverse[f]=inverse_deviation(maximum[f],scale[f]);
+        active|=faces.inverse[f]!=0;
+    }
+    if (!active) return;
+
+    // Reuse the hydrodynamic face plan and its storage. Derivatives through
+    // third order on a face require the 20 volume coefficients of each field.
+    std::vector<octree_rhs_input> faces_by_leaf(local.size());
+    for (std::size_t b=0;b<local.size();++b) faces_by_leaf[b].gas=local[b].scratch;
+    halo.fill_oe(faces_by_leaf);
+    auto speeds=allocate_field(3*cells), factors=allocate_field(3*cells);
+    auto scores=cuda ? std::unique_ptr<double[]>{} : allocate_field(4*face_count);
+    for (std::size_t i=0;i<local.size();++i) {
+        const auto& b=local[i];
+        if (!b.state) continue;
+        std::copy_n(faces_by_leaf[i].ghost,6,faces.ghost);
+        for (int c=0;c<cells;++c) {
+            const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
+                b.state[3*count+c],b.gas_energy[c]};
+            const double inv_rho=1.0/mean[0], cs=std::sqrt(gamma*inv_rho*pressure(mean,inv_rho,gamma));
+            for (int d=0;d<3;++d) speeds[d*cells+c]=std::abs(mean[d+1]*inv_rho)+cs;
+        }
+#ifdef OCTOTIGER_HAVE_PAN_CUDA
+        if (cuda) octree_oe_factors_cuda(b.scratch,faces,speeds.get(),n,dt/dx,factors.get());
+        else
+#endif
+        {
+            if (cuda) throw std::logic_error("Pan OE CUDA kernel is unavailable");
+            for (int d=0;d<3;++d) {
+                for (int face=0;face<face_count;++face)
+                    oe_face(b.scratch,faces,n,d,face,scores.get()+4*face);
+                for (int c=0;c<cells;++c) oe_accumulate(factors.get(),scores.get(),speeds.get(),n,d,c,dt/dx);
+            }
+        }
+        for (int m=1;m<modes;++m) {
+            const int order=degree(m,0)+degree(m,1)+degree(m,2);
+            const double* factor=factors.get()+(order-1)*cells;
+            for (int f=0;f<fields;++f) {
+                const int off=(f*modes+m)*cells;
+#pragma omp simd
+                for (int c=0;c<cells;++c) b.state[off+c]+=factor[c]*b.scratch[off+c];
+            }
+        }
+    }
+}
+}

@@ -31,7 +31,7 @@ struct mesh_fields {
 // supplies its contiguous segment in ascending global preorder. Empty segments
 // and arbitrary rank ordering are supported. The mesh determines the depth.
 // Density and store take the index in this rank's input vector followed by
-// zero-based interior cell coordinates. Density must be finite and nonnegative.
+// zero-based interior cell coordinates. Density must be finite, and nonnegative unless signed_source is enabled.
 // On convergence store receives the potential and the cell-centered acceleration
 // for each local leaf cell. An empty store callback discards the output.
 class mesh_solver {

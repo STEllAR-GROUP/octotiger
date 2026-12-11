@@ -81,8 +81,9 @@ UNITIGER_HD inline double derivative_jump_average(const double* traces, int dn, 
 // Left is the cell on the negative side of a shared Cartesian face. For
 // each normal derivative, form the two-dimensional polynomial of its jump
 // once. Its tangential derivatives give every mixed jump in equation (3.37).
-UNITIGER_HD inline void face_sigma(const double* left, const double* right,
-        std::size_t stride, int axis, const double* inverse_scale, double* sigma) {
+UNITIGER_HD inline void face_sigma_strided(const double* left, std::size_t left_stride,
+        const double* right, std::size_t right_stride, int axis, const double* inverse_scale,
+        double* sigma, bool mirror_left=false, bool mirror_right=false) {
     for (int k=0; k<=3; ++k) sigma[k]=0.0;
     const int tangent=(axis+1)%3, bitangent=(axis+2)%3;
     for (int f=0; f<fields; ++f) {
@@ -91,8 +92,12 @@ UNITIGER_HD inline void face_sigma(const double* left, const double* right,
         for (int m=0; m<modes; ++m) traces[m]=0.0;
         for (int m=0; m<modes; ++m) {
             const int a=degree(m,axis), b=degree(m,tangent), c=degree(m,bitangent);
-            const std::size_t idx=(f*modes+m)*stride;
-            const double l=left[idx], r=right[idx];
+            const int idx=f*modes+m;
+            double l=left[idx*left_stride], r=right[idx*right_stride];
+            if ((mirror_left || mirror_right) && ((a+(f==axis+1))&1)) {
+                if (mirror_left) l=-l;
+                if (mirror_right) r=-r;
+            }
             for (int dn=0; dn<=a; ++dn) {
                 const double jump = (a-dn)%2 ? l+r : l-r;
                 traces[mode_index(dn,b,c)] += legendre_partial(a,dn,1.0)*jump;
@@ -113,6 +118,11 @@ UNITIGER_HD inline void face_sigma(const double* left, const double* right,
         for (int k=0; k<=3; ++k)
             sigma[k] = ::fmax(sigma[k],oe_scale(k)*by_order[k]*inverse_scale[f]);
     }
+}
+
+UNITIGER_HD inline void face_sigma(const double* left, const double* right,
+        std::size_t stride, int axis, const double* inverse_scale, double* sigma) {
+    face_sigma_strided(left,stride,right,stride,axis,inverse_scale,sigma);
 }
 
 // Only the 19 higher modes change. Their damping rates accumulate by degree.
@@ -183,6 +193,7 @@ UNITIGER_HD inline void scale_modes(double* cell, std::size_t stride, double the
         for (int m=1; m<modes; ++m) cell[(f*modes+m)*stride]*=theta;
 }
 
+double oe_deviation(const double* field,std::size_t stride,double global_mean);
 void apply_positivity(double* state, int n, double gamma, int threads=1);
 void apply_oe(double* state, int n, double dx, double gamma, double dt, int threads=1);
 

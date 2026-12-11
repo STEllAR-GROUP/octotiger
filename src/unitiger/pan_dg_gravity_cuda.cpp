@@ -1,7 +1,9 @@
 // Distributed under the Boost Software License, Version 1.0.
+#include "octotiger/gravity/pan_ldg_operator.hpp"
 #include "octotiger/unitiger/pan_dg_gravity.hpp"
 #include "octotiger/unitiger/pan_dg_gravity_operator.hpp"
 #include "octotiger/unitiger/pan_dg_poisson.hpp"
+#include "octotiger/unitiger/pan_dg_octree_rhs.hpp"
 
 #include <cuda_runtime.h>
 #include <type_traits>
@@ -81,6 +83,9 @@ constexpr quadrature make_quadrature() {
     return table;
 }
 
+// Read-only global storage is shared by all leaf launches on a device.
+__device__ const quadrature leaf_quadrature=make_quadrature();
+
 __device__ double evaluate(const double* modal, const quadrature& table,
         size_type cells, size_type c, int q) {
     double value=modal[c];
@@ -117,15 +122,48 @@ struct gravity_data {
 };
 // The first pass returns the weak continuity residual for the dotted Poisson
 // solve, including exactly the same HLLC flux as the conservative update.
-template<bool mass_only>
+struct leaf_boundary {
+    const double* trace[6];
+    const double* wall_phi[6];
+    double* outward;
+};
+
+__device__ int coordinate(size_type cell,int n,int axis) {
+    return int(axis==0 ? cell/n/n : axis==1 ? cell/n%n : cell%n);
+}
+
+struct face_point {
+    size_type left, right;
+    int qleft, qright, axis, side, point, ij, n;
+    bool edge;
+    const double* ghost;
+    // At the exterior of a leaf, the neighbor supplied its face polynomial.
+    // A physical wall reflects the interior state and its normal momentum.
+    template<bool octree>
+    __device__ double value(bool from_right, const double* field, int slot,
+            const quadrature* table, size_type cells) const {
+        if constexpr (octree) {
+            if (edge && from_right==bool(side&1)) {
+                if (ghost) return face_trace(ghost,slot,ij,n,node(point/nq),node(point%nq));
+                const double inside = evaluate(field,*table,cells,from_right ? left : right,
+                    from_right ? qleft : qright);
+                return slot==axis+1 ? -inside : inside;
+            }
+        }
+        return evaluate(field,*table,cells,from_right ? right : left,from_right ? qright : qleft);
+    }
+};
+
+template<bool mass_only,bool octree=false>
 __global__ void stage(const double* state, const double* gas, const double* base, double* next,
         const quadrature* table, gravity_data grav, int n, size_type cells, double inv_dx,
-        double gamma, double four_pi_G, double dt, double beta) {
+        double gamma, double four_pi_G, double dt, double beta, leaf_boundary boundary={}) {
     constexpr int nf=mass_only ? 1 : fields;
     __shared__ double volume[3][nf][volume_nodes], surface[nf][surface_nodes];
     __shared__ double source[mass_only ? 1 : 3][mass_only ? 1 : volume_nodes];
     const unsigned q=threadIdx.x;
     const size_type c=blockIdx.x, length=modes*cells;
+    if constexpr (octree) table=&leaf_quadrature;
     const double mean_ratio=mass_only ? 1.0 : state[c]/grav.rho_eq[c];
     if (q<volume_nodes) {
         if constexpr (mass_only) {
@@ -143,7 +181,7 @@ __global__ void stage(const double* state, const double* gas, const double* base
                 double fv[fields];
                 flux(u,d,gamma,fv);
                 const double gd=evaluate(grav.g_delta+d*length,*table,cells,c,q);
-                const double g=gd+evaluate(grav.g_eq+d*length,*table,cells,c,q);
+                const double g=(octree ? 0.0 : gd)+evaluate(grav.g_eq+d*length,*table,cells,c,q);
                 const double gdot=evaluate(grav.g_dot+d*length,*table,cells,c,q);
                 source[d][q]=table->w[q]*gravity_momentum_source(u[0],re,mean_ratio,
                     gradient_pressure(grav.p_eq,*table,cells,c,q,d,inv_dx),gd);
@@ -159,29 +197,65 @@ __global__ void stage(const double* state, const double* gas, const double* base
         const size_type other=ldg_neighbor(n,c,axis,high);
         const size_type left=high ? c : other, right=high ? other : c;
         const int qleft=volume_nodes+(side|1)*face_nodes+q%face_nodes, qright=qleft-face_nodes;
+        face_point face{left,right,qleft,qright,axis,side,int(q%face_nodes),0,n,false,nullptr};
+        if constexpr (octree) {
+            face.edge=coordinate(c,n,axis)==(high ? n-1 : 0);
+            face.ghost=boundary.trace[side];
+            face.ij=coordinate(c,n,(axis+1)%3)*n+coordinate(c,n,(axis+2)%3);
+        }
         double ul[fields],ur[fields],ff[fields];
         for (int f=0; f<fields; ++f) {
             const auto* field=f==4 ? gas : state+f*length;
-            ul[f]=evaluate(field,*table,cells,left,qleft);
-            ur[f]=evaluate(field,*table,cells,right,qright);
+            ul[f]=face.value<octree>(false,field,f,table,cells);
+            ur[f]=face.value<octree>(true,field,f,table,cells);
         }
-        const double pl=evaluate(grav.p_eq,*table,cells,left,qleft);
-        const double pr=evaluate(grav.p_eq,*table,cells,right,qright);
+        const double pl=face.value<octree>(false,grav.p_eq,5,table,cells);
+        const double pr=face.value<octree>(true,grav.p_eq,5,table,cells);
         gravity_hllc(ul,ur,pl,pr,axis,gamma,ff);
+        if constexpr (octree) {
+            if (face.edge && !face.ghost) ff[0]=ff[4]=0;
+        }
         if constexpr (!mass_only) {
-            double ph=evaluate(grav.phi,*table,cells,left,qleft);
-            double pd=evaluate(grav.phi_dot,*table,cells,left,qleft);
-            double gh=evaluate(grav.g_eq+axis*length,*table,cells,right,qright);
-            double gd=evaluate(grav.g_dot+axis*length,*table,cells,right,qright);
-            gh+=evaluate(grav.g_delta+axis*length,*table,cells,right,qright);
-            gh+=evaluate(grav.phi,*table,cells,right,qright)-ph;
-            gd+=evaluate(grav.phi_dot,*table,cells,right,qright)-pd;
+            double ph=face.value<octree>(false,grav.phi,6,table,cells);
+            double pd=face.value<octree>(false,grav.phi_dot,8,table,cells);
+            double gh=face.value<octree>(true,grav.g_eq+axis*length,7,table,cells);
+            double gd=face.value<octree>(true,grav.g_dot+axis*length,9,table,cells);
+            if constexpr (!octree) gh+=evaluate(grav.g_delta+axis*length,*table,cells,right,qright);
+            if (octree && face.edge && !face.ghost) {
+                // Dirichlet LDG boundary flux with C11=1. At the wall both
+                // Riemann states have the same interior gravitational traces.
+                if (const auto* wall=boundary.wall_phi[side]) {
+                    const auto x=node(face.point/nq), y=node(face.point%nq);
+                    const double prescribed=face_trace(wall,0,face.ij,n,x,y);
+                    const double prescribed_dot=face_trace(wall,1,face.ij,n,x,y);
+                    const double normal=high ? 1 : -1;
+                    gh+=normal*(prescribed-ph);
+                    gd+=normal*(prescribed_dot-pd);
+                    ph=prescribed;
+                    pd=prescribed_dot;
+                }
+            } else {
+                // Interior alternating LDG traces share the gradient jump
+                // penalty used by the Poisson operator.
+                gh+=face.value<octree>(true,grav.phi,6,table,cells)-ph;
+                gd+=face.value<octree>(true,grav.phi_dot,8,table,cells)-pd;
+            }
             ff[axis+1]-=mean_ratio*equilibrium_face_pressure(pl,pr);
             ff[4]+=gravity_energy_flux(ff[0],ph,gh,pd,gd,four_pi_G);
         }
         for (int f=0; f<nf; ++f) surface[f][q]=table->face_w[q]*ff[f];
     }
     __syncthreads();
+    if constexpr (octree && !mass_only) {
+        if (q==0 && boundary.outward) {
+            double wall_flux=0;
+            for (int side=0; side<6; ++side) {
+                if (!boundary.trace[side] && coordinate(c,n,side/2)==(side%2 ? n-1 : 0))
+                    for (int v=0; v<face_nodes; ++v) wall_flux-=surface[4][side*face_nodes+v];
+            }
+            boundary.outward[c]=wall_flux/(inv_dx*inv_dx);
+        }
+    }
     if (q<nf*modes) {
         const int f=q/modes, m=q%modes;
         double residual=0;
@@ -198,7 +272,7 @@ __global__ void stage(const double* state, const double* gas, const double* base
                 for (int v=0; v<volume_nodes; ++v) residual+=source[f-1][v]*table->basis_value[m][v];
         }
         const size_type i=q*cells+c;
-        if constexpr (mass_only) next[i]=inv_mass(m)*residual;
+        if constexpr (mass_only || octree) next[i]=inv_mass(m)*residual;
         else next[i]=state[i]+(1-beta)*(base[i]-state[i])+beta*dt*inv_mass(m)*residual;
     }
 }
@@ -394,6 +468,128 @@ public:
     }
 };
 } // namespace
+
+namespace {
+template<bool gradient>
+__global__ void leaf_ldg_kernel(const double* phi,const double* g,ldg_octree_traces traces,
+        int n,double inv_dx,size_type cells,double* out) {
+    const auto i=size_type(blockIdx.x)*blockDim.x+threadIdx.x;
+    if (i>=modes*cells) return;
+    const int mode=int(i/cells);
+    const auto cell=i%cells;
+    if constexpr (gradient) {
+        for (int axis=0;axis<3;++axis)
+            out[axis*modes*cells+i]=octree_ldg_gradient(phi,traces,n,inv_dx,cell,mode,axis);
+    } else {
+        out[i]=octree_ldg_action(phi,g,traces,n,inv_dx,cell,mode);
+    }
+}
+template<bool gradient>
+void apply_leaf_ldg(const double* phi,const double* g,const ldg_octree_traces& traces,
+        int n,double inv_dx,double* out) {
+    const size_type cells=size_type(n)*n*n, length=modes*cells;
+    const size_type face_length=size_type(face_modes)*n*n;
+    const size_type output_size=(gradient ? 3 : 1)*length;
+    // The alternating gradient reads only the lower neighbor's potential;
+    // the action reads both potentials and the upper neighbor's gradient.
+    auto neighbor_size=[&](int side) -> size_type {
+        if (!(side&1)) return face_length;
+        return gradient ? 0 : 2*face_length;
+    };
+    size_type size=length+(gradient ? 0 : 3*length)+output_size;
+    for (int s=0; s<6; ++s) {
+        if (traces.ghost[s]) size+=neighbor_size(s);
+        else if (traces.wall[s]) size+=face_length;
+    }
+    auto data=allocate<double>(size);
+    auto* cursor=data.get();
+    auto upload=[&](const double* host,size_type count) {
+        auto* device=cursor;
+        cursor+=count;
+        copy_to_device(device,host,count);
+        return device;
+    };
+    const double* device_phi=upload(phi,length);
+    const double* device_g=nullptr;
+    if constexpr (!gradient) device_g=upload(g,3*length);
+    ldg_octree_traces device{};
+    for (int s=0; s<6; ++s) {
+        if (traces.ghost[s]) {
+            const auto count=neighbor_size(s);
+            // A non-null upper ghost distinguishes the neighbor from a wall.
+            device.ghost[s]=count ? upload(traces.ghost[s],count) : device_phi;
+        }
+        else if (traces.wall[s]) device.wall[s]=upload(traces.wall[s],face_length);
+    }
+    leaf_ldg_kernel<gradient><<<blocks(length),threads>>>(device_phi,device_g,device,n,inv_dx,cells,cursor);
+    check(cudaGetLastError());
+    check(cudaMemcpy(out,cursor,output_size*sizeof(double),cudaMemcpyDeviceToHost));
+}
+} // namespace
+
+void octree_ldg_gradient_cuda(const double* phi,const ldg_octree_traces& traces,
+        int n,double inv_dx,double* g) {
+    apply_leaf_ldg<true>(phi,nullptr,traces,n,inv_dx,g);
+}
+
+void octree_ldg_action_cuda(const double* phi,const double* g,const ldg_octree_traces& traces,
+        int n,double inv_dx,double* negative_laplacian) {
+    apply_leaf_ldg<false>(phi,g,traces,n,inv_dx,negative_laplacian);
+}
+
+void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
+    const size_type cells=size_type(leaf.n)*leaf.n*leaf.n, length=modes*cells;
+    const bool mass_only=leaf.phi_dot==nullptr;
+    const size_type output_length=(mass_only ? 1 : fields)*length;
+    const size_type trace_length=(mass_only ? 6 : trace_fields)*face_modes*leaf.n*leaf.n;
+    // Pack only the data this residual uses. One allocation bounds memory by
+    // the active leaf, independent of the number of leaves on the locality.
+    size_type size=(mass_only ? 6 : 18)*length+output_length+(!mass_only && outward ? cells : 0);
+    for (const auto* face:leaf.ghost) if (face) size+=trace_length;
+    const size_type wall_length=2*face_modes*leaf.n*leaf.n;
+    if (!mass_only) for (const auto* wall:leaf.wall_phi) if (wall) size+=wall_length;
+    auto storage=allocate<double>(size);
+    auto* cursor=storage.get();
+    auto upload=[&](const double* host,size_type count) {
+        auto* result=cursor;
+        cursor+=count;
+        copy_to_device(result,host,count);
+        return result;
+    };
+    const auto* state=upload(leaf.gas,4*length);
+    const auto* gas=upload(leaf.energy,length);
+    gravity_data gravity{};
+    gravity.p_eq=upload(leaf.p_eq,length);
+    if (!mass_only) {
+        gravity.rho_eq=upload(leaf.rho_eq,length);
+        gravity.phi=upload(leaf.phi,length);
+        gravity.g_eq=upload(leaf.g,3*length);
+        gravity.g_delta=upload(leaf.delta_g,3*length);
+        gravity.phi_dot=upload(leaf.phi_dot,length);
+        gravity.g_dot=upload(leaf.g_dot,3*length);
+    }
+    leaf_boundary boundary{};
+    for (int face=0; face<6; ++face)
+        if (leaf.ghost[face]) boundary.trace[face]=upload(leaf.ghost[face],trace_length);
+    if (!mass_only) for (int side=0; side<6; ++side)
+        if (leaf.wall_phi[side]) boundary.wall_phi[side]=upload(leaf.wall_phi[side],wall_length);
+    double* output=cursor;
+    if (mass_only) {
+        stage<true,true><<<cells,threads>>>(state,gas,nullptr,output,nullptr,gravity,leaf.n,cells,
+            1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
+        if (outward) *outward=0;
+    } else {
+        if (outward) boundary.outward=output+output_length;
+        stage<false,true><<<cells,threads>>>(state,gas,nullptr,output,nullptr,gravity,leaf.n,cells,
+            1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
+        if (outward) {
+            reduce_sum<<<1,threads>>>(boundary.outward,int(cells));
+            check(cudaMemcpy(outward,boundary.outward,sizeof(double),cudaMemcpyDeviceToHost));
+        }
+    }
+    check(cudaGetLastError());
+    check(cudaMemcpy(rhs,output,output_length*sizeof(double),cudaMemcpyDeviceToHost));
+}
 
 double advance_gravity_cuda(double* state,const double* rho_eq,const double* p_eq,
         int n,double dx,double gamma,double four_pi_G,double dt,int steps,double* total_energy) {

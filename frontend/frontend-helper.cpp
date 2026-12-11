@@ -225,7 +225,7 @@ void start_octotiger(int argc, char* argv[]) {
             } else
 #endif
             {
-                if (opts().gravity && opts().stop_step != 0) {
+                if (opts().gravity && (opts().use_pan_dg() || opts().stop_step != 0)) {
                     std::cerr << "solving gravity------------" << std::endl;
                     root->solve_gravity(false, false);
                     std::cerr << "...done" << std::endl;

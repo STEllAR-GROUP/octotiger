@@ -26,11 +26,11 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING, HYDRO_MMS);
+COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION, RADIATION_DIFFUSION, RADIATION_COUPLING, HYDRO_MMS, PAN_HYDROSTATIC, PAN_PERTURBED);
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
 namespace hydro_scheme {
-	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4, ppm4_ssprk104);
+	COMMAND_LINE_ENUM(reconstruction, legacy, ppm4, ppm4_ssprk104, pan_dg);
 }
 
 enum class gravity_solver : unsigned char { fmm, multigrid, hanawa_mullen };
@@ -53,12 +53,17 @@ public:
 	int boundary_multipole_degree = octotiger::multigrid::default_boundary_multipole_degree;
 	int multigrid_order = 2;
 	bool multigrid_cuda = false;
+	bool pan_equilibrium_initial = false;
+	bool pan_oe = true;
 	bool hydro;
 	hydro_scheme::reconstruction hydro_reconstruction = hydro_scheme::legacy;
-	bool use_ppm4() const { return hydro_reconstruction != hydro_scheme::legacy; }
+	bool use_ppm4() const {
+		return hydro_reconstruction == hydro_scheme::ppm4 || hydro_reconstruction == hydro_scheme::ppm4_ssprk104;
+	}
+	bool use_pan_dg() const { return hydro_reconstruction == hydro_scheme::pan_dg; }
 	int hydro_rk_stages() const {
 		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ? hydro_scheme::ssprk104::stages :
-			use_ppm4() ? 4 : NRK;
+			use_ppm4() ? 4 : use_pan_dg() ? 3 : NRK;
 	}
 	real hydro_cfl() const {
 		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ?
@@ -247,6 +252,8 @@ public:
 		arc & config_file;
 		arc & hydro;
 		arc & hydro_reconstruction;
+		arc & pan_equilibrium_initial;
+		arc & pan_oe;
 		arc & gravity;
 		arc & gravity_backend;
 		arc & multigrid_gravity_only;

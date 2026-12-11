@@ -24,7 +24,10 @@ struct solve_state {
     const mesh_fields* mesh;
     double source_scale;
     double inverse_width;
-    std::array<double, 4> source_moments{};
+    bool signed_source;
+    // L1 source norm, three first moments, and (for signed isolated solves)
+    // the signed source integral. Share one reduction across these scalars.
+    std::array<double, 5> source_moments{};
     bool invalid_input = false;
     bool converged_potential = false;
     std::unique_ptr<detail::FourthOrderHalo> fourth_halo{};
@@ -121,7 +124,8 @@ public:
             state_.invalid_input = false;
         }
         if (detail::MPI_size() > 1) {
-            MPI_Allreduce(MPI_IN_PLACE, moments.data(), state_.input.boundary_potential ? 1 : 4,
+            const int count = state_.input.boundary_potential ? 1 : (state_.signed_source ? 5 : 4);
+            MPI_Allreduce(MPI_IN_PLACE, moments.data(), count,
                 MPI_DOUBLE, MPI_SUM, detail::mpi_comm());
         }
         const double source_norm = moments[0];
@@ -134,8 +138,11 @@ public:
                     static_cast<gravity_block&>(*get_local_node(n)).clear_potential();
                 }
             }
-            compute_physical_boundaries(moments, o.boundary_multipole_degree,
-                state_.boundary_rows ? &*state_.boundary_rows : nullptr);
+            const std::array<double, 4> mass_moments{
+                state_.signed_source ? moments[4] : source_norm, moments[1], moments[2], moments[3]};
+            compute_physical_boundaries(mass_moments, o.boundary_multipole_degree,
+                state_.boundary_rows ? &*state_.boundary_rows : nullptr,
+                state_.signed_source && source_norm != 0.0);
         }
         if (fourth_order)
             fourth_residual(*state_.fourth_halo);
@@ -234,7 +241,7 @@ private:
 
     template<class Density>
     void initialize(Density&& density) {
-        std::array<double, 4> block_sum{};
+        std::array<double, 5> block_sum{};
         for_each_uncovered_cell([&](int i, int j, int k) {
             const cell c = geometry(i, j, k);
             double source = 0.0;
@@ -243,10 +250,11 @@ private:
             } catch (...) {
                 state_.invalid_input = true;
             }
-            if (!(source >= 0) || !std::isfinite(source)) state_.invalid_input = true;
+            if ((!state_.signed_source && source < 0) || !std::isfinite(source)) state_.invalid_input = true;
             set_source(i, j, k, source);
-            block_sum[0] += source;
+            block_sum[0] += std::abs(source);
             if (!state_.input.boundary_potential) {
+                if (state_.signed_source) block_sum[4] += source;
                 block_sum[1] += source * (c.x * state_.inverse_width);
                 block_sum[2] += source * (c.y * state_.inverse_width);
                 block_sum[3] += source * (c.z * state_.inverse_width);
@@ -304,7 +312,7 @@ solve_state make_state(const solve_options& options, const problem& input,
         !std::isfinite(options.relative_tolerance)) {
         throw std::invalid_argument("Invalid multigrid gravity solve options");
     }
-    return {input, fields, four_pi * options.gravitational_constant, 0.5 / options.half_width};
+    return {input, fields, four_pi * options.gravitational_constant, 0.5 / options.half_width, options.signed_source};
 }
 
 struct hierarchy {

@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 
 #include "octotiger/io/silo.hpp"
+#include "octotiger/io/pan_model.hpp"
 #include "octotiger/node_registry.hpp"
 
 static const auto &localities = options::all_localities;
@@ -26,7 +27,7 @@ struct write_silo_var {
 
 struct node_list_t;
 
-void output_stage1(std::string fname, int cycle);
+void output_stage1(std::string fname, int cycle, bool blocking);
 node_list_t output_stage2(std::string fname, int cycle);
 void output_stage3(std::string fname, int cycle, int gn, int gb, int ge);
 void output_stage4(std::string fname, int cycle);
@@ -55,6 +56,8 @@ struct node_list_t {
 struct mesh_vars_t {
 	std::vector<silo_var_t> vars;
 	std::vector<silo_var_t> ghost_vars;
+	const double* pan_modes = nullptr;
+	std::vector<double> pan_snapshot;
 	std::vector<std::string> var_names;
 	std::vector<std::pair<std::string, real>> outflow;
 	std::string mesh_name;
@@ -210,7 +213,7 @@ static int timestamp;
 static int steps_elapsed;
 static const int HOST_NAME_LEN = 100;
 
-void output_stage1(std::string fname, int cycle) {
+void output_stage1(std::string fname, int cycle, bool blocking) {
 	printf("Opening output stage 1 on locality %i\n", hpx::get_locality_id());
   if (opts().idle_rates == 1) {
     grid::set_idle_rate();
@@ -223,7 +226,7 @@ void output_stage1(std::string fname, int cycle) {
 	for (auto i = node_registry::begin(); i != node_registry::end(); ++i) {
 		const auto node_ptr_ = GET(i->second.get_ptr());
 		if (!node_ptr_->refined()) {
-			futs_.push_back(hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [](node_location loc, node_registry::node_ptr ptr) {
+			futs_.push_back(hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [blocking](node_location loc, node_registry::node_ptr ptr) {
 				const auto this_ptr = ptr.get_ptr().get();
 				assert(this_ptr);
 				const real dx = TWO / real(1 << loc.level()) / real(INX);
@@ -231,6 +234,13 @@ void output_stage1(std::string fname, int cycle) {
 				const std::string suffix = oct_to_str(loc.to_id());
 				const grid &gridref = this_ptr->get_hydro_grid();
 				rc.vars = gridref.var_data();
+				if (opts().use_pan_dg()) {
+					const auto* modes = gridref.pan_state();
+					if (!modes) throw std::logic_error("Missing Pan DG leaf state at checkpoint");
+					// Synchronous output can write the frozen leaf in place.
+					if (!blocking) rc.pan_snapshot.assign(modes, modes + grid::pan_state_size);
+					rc.pan_modes = blocking ? modes : rc.pan_snapshot.data();
+				}
 				if (opts().silo_ghost_zones) {
 					rc.ghost_vars = gridref.hydro_ghost_data();
 				}
@@ -363,6 +373,11 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				count++;
 				DBFreeOptlist(optlist_var);
 			}
+			if (mesh_vars.pan_modes) {
+				const int dims[] = {INX*INX*INX, octotiger::pan_dg::modes, octotiger::pan_dg::fields};
+				if (DBWrite(db, "pan_dg_state", mesh_vars.pan_modes, dims, 3, DB_DOUBLE) < 0)
+					throw std::runtime_error("Failed to save Pan DG coefficients");
+			}
 			if (!mesh_vars.ghost_vars.empty()) {
 				write_hydro_ghosts(db, mesh_vars, cycle, dtime);
 			}
@@ -370,6 +385,7 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 		}
 		DBFreeOptlist(optlist_mesh);
 		DBClose(db);
+		all_mesh_vars.clear();
 	}, cycle).get();
 	if (this_id < ge - 1) {
 		auto f = hpx::async<output_stage3_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[this_id + 1], fname, cycle, gn, gb, ge);
@@ -495,6 +511,17 @@ void output_stage4(std::string fname, int cycle) {
 		DBWrite(db, "multigrid_order", &opts().multigrid_order, &one, 1, DB_INT);
 		fi(db, "hydro", integer(opts().hydro));
 		fi(db, "hydro_reconstruction", integer(opts().hydro_reconstruction));
+		if (opts().use_pan_dg()) {
+			visit_pan_model(opts(), [&](const char* name,real& value) {
+				if (DBWrite(db,name,&value,&one,1,DB_DOUBLE) < 0)
+					throw std::runtime_error(std::string("Could not save Pan model parameter ") + name);
+			});
+			const int reference = opts().pan_equilibrium_initial;
+			const int oe = opts().pan_oe;
+			if (DBWrite(db, "pan_oe", &oe, &one, 1, DB_INT) < 0 ||
+				DBWrite(db, "pan_equilibrium_initial", &reference, &one, 1, DB_INT) < 0)
+				throw std::runtime_error("Could not write Pan equilibrium selection");
+		}
 		fr(db, "omega", grid::get_omega() / opts().code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));
@@ -669,7 +696,7 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	start_step = nsteps;
 	std::vector<hpx::future<void>> futs1;
 	for (auto &id : localities) {
-		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle));
+		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle, block));
 	}
 	GET(hpx::when_all(futs1));
 

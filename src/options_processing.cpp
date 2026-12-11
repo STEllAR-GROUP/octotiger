@@ -127,8 +127,10 @@ bool options::process_options(int argc, char *argv[]) {
         ("ipr_nr_maxiter", po::value<integer>(&(opts().ipr_nr_maxiter))->default_value(50), "Newton-Raphson max iterations for solving ideal gas plus radiation eos")                              //
         ("ipr_test", po::value<bool>(&(opts().ipr_test))->default_value(false), "test consistency of the ideal gas plus radiation eos")                              //
         ("ipr_eint_floor", po::value<real>(&(opts().ipr_eint_floor))->default_value(0.0), "floor thermal energy for ideal gas plus radiation eos")                              //
-	("hydro", po::value<bool>(&(opts().hydro))->default_value(true), "hydro on/off")    //
-	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), or ppm4_ssprk104 (SSPRK(10,4))")
+	("hydro", po::value<std::string>()->default_value("on"), "hydro on/off, or pan_dg")    //
+	("pan_oe", po::value<bool>(&pan_oe)->default_value(true), "Apply the Pan oscillation-eliminating filter to the perturbation after each SSPRK stage")
+	("pan_equilibrium_initial", po::value<bool>(&pan_equilibrium_initial)->default_value(false), "Use density and thermal pressure of the stationary ideal-gas initial model as the Pan hydrostatic reference")
+	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), ppm4_ssprk104 (SSPRK(10,4)), or pan_dg (P3 SSPRK3 with multigrid gravity)")
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
@@ -227,6 +229,18 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
+	const auto& hydro_option = vm["hydro"].as<std::string>();
+	const bool pan_alias = boost::iequals(hydro_option, "pan_dg");
+	if (pan_alias) {
+		if (!vm["hydro_reconstruction"].defaulted() && !use_pan_dg())
+			throw std::invalid_argument("--hydro=pan_dg conflicts with --hydro_reconstruction");
+		hydro = true;
+		hydro_reconstruction = hydro_scheme::pan_dg;
+	} else {
+		boost::any enabled;
+		po::validate(enabled, {hydro_option}, static_cast<bool*>(nullptr), 0);
+		hydro = boost::any_cast<bool>(enabled);
+	}
 	if (multigrid_order != 2 && multigrid_order != 4)
 		throw std::invalid_argument("--multigrid_order must be 2 or 4");
 	if (boundary_multipole_degree < 0 || boundary_multipole_degree > octotiger::multigrid::max_boundary_multipole_degree) {
@@ -271,7 +285,36 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 		load_options_from_silo(opts().restart_filename, nullptr, vm["gravity"].defaulted(),
 			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
-			vm["hydro_reconstruction"].defaulted());
+			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted());
+	}
+	if (pan_equilibrium_initial && !use_pan_dg())
+		throw std::invalid_argument("--pan_equilibrium_initial requires --hydro_reconstruction=pan_dg");
+	if (use_pan_dg()) {
+		if (vm["gravity"].defaulted() && restart_filename.empty()) gravity_backend = gravity_solver::multigrid;
+		if (!hydro || !gravity || gravity_backend != gravity_solver::multigrid)
+			throw std::invalid_argument("Pan DG requires hydro and --gravity=multigrid");
+		if (vm["unigrid"].defaulted()) unigrid = true;
+		if (vm["reflect_bc"].defaulted()) reflect_bc = true;
+		if (!restart_filename.empty() && extra_regrid != 0)
+			throw std::invalid_argument("Pan DG restarts must preserve the checkpoint leaf topology");
+		if (!unigrid || !reflect_bc || inflow_bc)
+			throw std::invalid_argument("Pan DG requires a uniform leaf level and reflecting hydro boundaries");
+		if (vm["n_species"].defaulted() && restart_filename.empty()) n_species = 1;
+		if (eos != IDEAL || radiation || n_species != 1 || omega != 0 || driving_rate != 0 || entropy_driving_rate != 0)
+			throw std::invalid_argument("Pan DG evolves a single ideal gas in a nonrotating frame without driving or radiation");
+		if (problem == DWD || problem == ROTATING_STAR || problem == MOVING_STAR)
+			throw std::invalid_argument("Pan DG does not evolve binary, rotating or multispecies stellar models");
+		if (hydro_device_kernel_type != OFF && hydro_device_kernel_type != CUDA)
+			throw std::invalid_argument("Pan DG supports hydro_device_kernel_type=OFF or CUDA");
+#if !defined(OCTOTIGER_HAVE_CUDA) && !defined(OCTOTIGER_HAVE_PAN_CUDA)
+		if (hydro_device_kernel_type == CUDA || multigrid_cuda)
+			throw std::invalid_argument("Pan DG CUDA kernels were not enabled in this build");
+#endif
+		if (!vm["multigrid_order"].defaulted() && multigrid_order != 4)
+			throw std::invalid_argument("Pan DG requires --multigrid_order=4");
+		multigrid_order = 4;
+	} else if (problem == PAN_HYDROSTATIC || problem == PAN_PERTURBED) {
+		throw std::invalid_argument("Pan gravity test problems require --hydro_reconstruction=pan_dg");
 	}
 	n_fields = n_species + spc_i;
 	if (use_ppm4() && hydro_device_kernel_type != OFF && hydro_device_kernel_type != CUDA)
@@ -280,8 +323,8 @@ bool options::process_options(int argc, char *argv[]) {
 		if (!vm["multigrid_order"].defaulted() && multigrid_order != 4)
 			throw std::invalid_argument("Hanawa-Mullen gravity requires --multigrid_order=4");
 		multigrid_order = 4;
-	} else if (multigrid_cuda) {
-		throw std::invalid_argument("--multigrid_cuda requires --gravity=hanawa_mullen");
+	} else if (multigrid_cuda && !use_pan_dg()) {
+		throw std::invalid_argument("--multigrid_cuda requires Hanawa-Mullen or Pan DG gravity");
 	}
 #ifndef OCTOTIGER_HAVE_MULTIGRID_GRAVITY
 	if (multigrid_gravity_only || use_multigrid_gravity()) {
@@ -372,6 +415,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(hard_dt);
 		SHOW(hydro);
 		SHOW(hydro_reconstruction);
+		if (use_pan_dg()) { SHOW(pan_equilibrium_initial); SHOW(pan_oe); }
 		SHOW(inflow_bc);
 		SHOW(input_file);
 		SHOW(min_level);
@@ -556,14 +600,14 @@ bool options::process_options(int argc, char *argv[]) {
             abort();
         }
     }
-    if (opts().executors_per_gpu < 1 && (opts().monopole_device_kernel_type != OFF ||
+    if (!use_pan_dg() && opts().executors_per_gpu < 1 && (opts().monopole_device_kernel_type != OFF ||
           opts().multipole_device_kernel_type != OFF || opts().hydro_device_kernel_type != OFF)) {
         std::cerr << std::endl << "ERROR: "; 
         std::cerr << "You have chosen an GPU kernel, however, you did not specify --executors_per_gpu > 0" << std::endl
         << " Choose a different kernel or add at least one or more executors via --executors_per_gpu=X" << std::endl;
         abort();
     }
-    if (opts().max_kernels_fused < 1 && (opts().monopole_device_kernel_type != OFF ||
+    if (!use_pan_dg() && opts().max_kernels_fused < 1 && (opts().monopole_device_kernel_type != OFF ||
           opts().multipole_device_kernel_type != OFF || opts().hydro_device_kernel_type != OFF)) {
         std::cerr << std::endl << "ERROR: "; 
         std::cerr << "minimum value for --max_kernels_fused is 1 when a GPU kernel is active!" << std::endl;
@@ -580,7 +624,7 @@ bool options::process_options(int argc, char *argv[]) {
 #ifdef OCTOTIGER_HAVE_FAST_FP
     if (opts().monopole_device_kernel_type != OFF && opts().monopole_host_kernel_type != DEVICE_ONLY ||
         opts().multipole_device_kernel_type != OFF && opts().multipole_host_kernel_type != DEVICE_ONLY ||
-	opts().hydro_device_kernel_type != OFF && opts().hydro_host_kernel_type != DEVICE_ONLY) {
+	(!use_pan_dg() && opts().hydro_device_kernel_type != OFF && opts().hydro_host_kernel_type != DEVICE_ONLY)) {
         std::cerr << std::endl << "ERROR: "; 
         std::cerr << std::endl << "Octotiger has been build with OCTOTIGER_WITH_FAST_FP_CONTRACT=ON "; 
         std::cerr << " - This build configuration only supports either the host or the device kernel active, not both of them at the same time!" << std::endl

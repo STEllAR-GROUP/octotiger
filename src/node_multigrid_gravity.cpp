@@ -2,6 +2,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 
 #include "octotiger/gravity/multigrid_mesh.hpp"
+#include "octotiger/gravity/pan_octree.hpp"
 #include "octotiger/gravity/node_multigrid_mpi.hpp"
 #include "octotiger/node_registry.hpp"
 #include "octotiger/physcon.hpp"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <exception>
 #include <memory>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -40,6 +42,55 @@ octotiger::multigrid::solve_result node_server::local_multigrid(unsigned localit
             blocks.push_back({node->get_position(), node->refined()});
     } catch (...) {
         input_error = std::current_exception();
+    }
+
+    if (opts().use_pan_dg()) {
+        auto advanced = hpx::threads::run_as_os_thread([&] {
+            std::vector<grid*> grids;
+            std::vector<std::array<int,3>> locations;
+            grids.reserve(nodes.size());
+            locations.reserve(nodes.size());
+            int deepest = -1, shallowest = std::numeric_limits<int>::max();
+            double time = 0.0;
+            try {
+                for (const auto& node : nodes) {
+                    const auto& loc = node->my_location;
+                    locations.push_back({int(loc[0]), int(loc[1]), int(loc[2])});
+                    grids.push_back(node->refined() ? nullptr : node->grid_ptr.get());
+                    if (!node->refined()) {
+                        deepest = std::max(deepest, int(loc.level()));
+                        shallowest = std::min(shallowest, int(loc.level()));
+                    }
+                    time = node->current_time;
+                }
+            } catch (...) {
+                input_error = std::current_exception();
+            }
+            // Empty localities participate in every solve and need the same
+            // physical time and global leaf level as the owning localities.
+            int status[] = {int(bool(input_error)), deepest, -shallowest};
+            if (locality_count > 1) {
+                MPI_Allreduce(MPI_IN_PLACE,status,3,MPI_INT,MPI_MAX,comm);
+                MPI_Allreduce(MPI_IN_PLACE,&time,1,MPI_DOUBLE,MPI_MAX,comm);
+            }
+            if (status[0]) {
+                if (input_error) std::rethrow_exception(input_error);
+                throw std::runtime_error("Could not access Pan DG leaves on another locality");
+            }
+            if (status[1] < 0 || status[1] != -status[2])
+                throw std::invalid_argument("Pan DG requires a single uniform leaf level");
+            return octotiger::pan_dg::advance_octree(comm, blocks, grids, locations,
+                status[1], int(steps), time);
+        }).get();
+        if (!advanced.gravity.converged)
+            throw std::runtime_error("Pan DG multigrid gravity reached its cycle limit");
+        for (const auto& node : nodes) {
+            node->current_time += advanced.elapsed_time;
+            node->rotational_time = node->current_time;
+            node->step_num += steps;
+            if (steps) node->dt_.dt = advanced.last_dt;
+        }
+        return advanced.gravity;
     }
 
     std::optional<mesh_solver> solver;

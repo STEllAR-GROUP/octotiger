@@ -60,12 +60,14 @@ class hanawa_boundary_rows {
         [[no_unique_address]] amplitude units;
     };
 
-    static folded_coefficients fold(double gm, const double* moments, double h) {
+    static folded_coefficients fold(double gm, const double* moments, double h,
+                                    const std::array<double, 3>& dipole) {
         folded_coefficients result;
-        // The dipole about the center of mass vanishes. Each degree above the
-        // physical truncation starts at zero before receiving its correction.
+        // Dipole coefficients in the doubled real-harmonic normalization.
         result[0] = gm;
-        std::fill_n(result.begin() + 1, 3, 0.);
+        result[1] = Degree >= 1 ? dipole[1] : 0.;
+        result[2] = Degree >= 1 ? dipole[2] : 0.;
+        result[3] = Degree >= 1 ? dipole[0] : 0.;
         constexpr int physical_size = (Degree + 1) * (Degree + 1);
         if constexpr (Degree >= 2) {
             std::copy_n(moments, physical_size - 4, result.begin() + 4);
@@ -153,8 +155,9 @@ class hanawa_boundary_rows {
 public:
     // moments begins at degree two (index 4 in a full signed-m array); the
     // nonzero-order real and imaginary parts are already doubled by Poisson.
-    hanawa_boundary_rows(double gm, const double* moments, double h) {
-        const auto folded = fold(gm, moments, h);
+    hanawa_boundary_rows(double gm, const double* moments, double h,
+            const std::array<double, 3>& dipole = {}) {
+        const auto folded = fold(gm, moments, h, dipole);
         amplitude_ = folded.units;
         build_cartesian(folded);
     }

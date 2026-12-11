@@ -10,6 +10,7 @@
 
 //101 - fixed units bug in momentum
 #include "octotiger/io/silo.hpp"
+#include "octotiger/io/pan_model.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
@@ -77,7 +78,7 @@ static dir_map_type node_dir_;
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
-	bool read_multigrid_order, bool read_hydro_reconstruction) {
+	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe) {
 	const auto func = [&]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
 			existing_db ? nullptr : DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ), &DBClose);
@@ -142,11 +143,19 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 						(type == DB_LONG && sizeof(long) == sizeof(integer));
 					if (!valid_type || DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &scheme) != 0 ||
 						(scheme != hydro_scheme::legacy && scheme != hydro_scheme::ppm4 &&
-						 scheme != hydro_scheme::ppm4_ssprk104))
+						 scheme != hydro_scheme::ppm4_ssprk104 && scheme != hydro_scheme::pan_dg))
 						throw std::runtime_error("Invalid hydro reconstruction in " + fname);
 				}
 				opts().hydro_reconstruction = static_cast<hydro_scheme::reconstruction>(scheme);
 			}
+			auto read_switch = [&](const char* key, int value) {
+				if (DBInqVarExists(db, key) && (DBGetVarType(db, key) != DB_INT ||
+					DBGetVarLength(db, key) != 1 || DBReadVar(db, key, &value) != 0 || (value != 0 && value != 1)))
+					throw std::runtime_error(std::string("Invalid ") + key + " in " + fname);
+				return value != 0;
+			};
+			if (read_pan_equilibrium_initial) opts().pan_equilibrium_initial = read_switch("pan_equilibrium_initial", 0);
+			if (read_pan_oe) opts().pan_oe = read_switch("pan_oe", 1);
 			if (read_multigrid_order) {
 				constexpr char key[] = "multigrid_order";
 				int order = 2;
@@ -159,6 +168,11 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 			opts().omega = rr(db, "omega") * opts().code_to_s;
 			opts().output_dt = rr(db, "output_frequency");
 			opts().problem = problem_type(ri(db, "problem"));
+			if (opts().use_pan_dg()) visit_pan_model(opts(), [&](const char* name,real& value) {
+				if (DBInqVarExists(db,name) && (DBGetVarType(db,name)!=DB_DOUBLE ||
+					DBGetVarLength(db,name)!=1 || DBReadVar(db,name,&value)!=0))
+					throw std::runtime_error(std::string("Invalid Pan model parameter ") + name + " in " + fname);
+			});
 			opts().radiation = ri(db, "radiation");
 			opts().refinement_floor = rr(db, "refinement_floor");
 			opts().xscale = rr(db, "xscale");
@@ -187,7 +201,7 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 void load_open(std::string fname, dir_map_type map) {
 //	printf("LOAD OPENED on proc %i\n", hpx::get_locality_id());
 	// The root already resolved checkpoint, config, and command-line gravity options.
-	load_options_from_silo(fname, db_, false, false, false, false);
+	load_options_from_silo(fname, db_, false, false, false, false, false, false);
 	hpx::threads::run_as_os_thread([&]() {
 		db_ = DBOpenReal(fname.c_str(), DB_UNKNOWN, DB_READ);
 		read_silo_var<real> rr;
@@ -243,6 +257,17 @@ void node_server::reconstruct_tree() {
 				abort();
 			}
 			const std::string suffix = oct_to_str(my_location.to_id());
+			if (opts().use_pan_dg()) {
+				const auto path = suffix + "/pan_dg_state";
+				int dims[3];
+				if (!DBInqVarExists(db, path.c_str()) || DBGetVarType(db,path.c_str()) != DB_DOUBLE ||
+					DBGetVarDims(db,path.c_str(),3,dims) != 3 ||
+					dims[0] != INX*INX*INX || dims[1] != octotiger::pan_dg::modes || dims[2] != octotiger::pan_dg::fields ||
+					DBReadVar(db,path.c_str(),grid_ptr->allocate_pan_state()) != 0) {
+					DBClose(db);
+					throw std::runtime_error("Invalid or missing Pan DG coefficients in " + this_file + ":" + path);
+				}
+			}
 			const auto read_field = [&](const std::string &name) {
 				const auto path = suffix + "/" + name;
 				auto *var = DBGetQuadvar(db, path.c_str());
