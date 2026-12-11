@@ -717,7 +717,7 @@ if(OCTOTIGER_WITH_KOKKOS)
 endif()
 
 # Unitiger executable
-add_library(unitiger_pan_dg STATIC src/unitiger/pan_dg_cpu.cpp src/unitiger/pan_dg_oe.cpp
+add_library(unitiger_pan_dg STATIC src/pan_projection.cpp src/unitiger/pan_dg_cpu.cpp src/unitiger/pan_dg_oe.cpp
   src/unitiger/pan_dg_gravity.cpp src/unitiger/pan_dg_gravity_cpu.cpp src/unitiger/pan_dg_poisson.cpp)
 set_target_properties(unitiger_pan_dg PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(unitiger_pan_dg PUBLIC ${PROJECT_SOURCE_DIR})
@@ -727,7 +727,7 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(unitiger_pan_dg PUBLIC OpenMP::OpenMP_CXX)
 endif()
 if(OCTOTIGER_WITH_CUDA OR OCTOTIGER_WITH_PAN_CUDA)
-  set(pan_cuda_sources src/unitiger/pan_dg_cuda.cpp src/unitiger/pan_dg_gravity_cuda.cpp)
+  set(pan_cuda_sources src/unitiger/pan_dg_cuda.cpp src/unitiger/pan_dg_gravity_cuda.cpp src/unitiger/pan_linear_cuda.cpp)
   if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
     list(APPEND pan_cuda_sources src/unitiger/pan_octree_oe_cuda.cpp)
   endif()
@@ -1236,7 +1236,7 @@ if(OCTOTIGER_WITH_MULTIGRID_GRAVITY)
   target_compile_definitions(optionslib PUBLIC OCTOTIGER_HAVE_MULTIGRID_GRAVITY)
   target_sources(octolib PRIVATE src/node_multigrid_gravity.cpp src/node_multigrid_mpi.cpp)
   target_sources(octolib PRIVATE src/pan_octree.cpp src/pan_exchange.cpp src/pan_octree_oe.cpp
-    src/pan_isolated_boundary.cpp src/pan_ldg_octree.cpp src/pan_projection.cpp)
+    src/pan_isolated_boundary.cpp src/pan_ldg_octree.cpp)
   target_link_libraries(octolib PUBLIC octotiger_multigrid_gravity PRIVATE unitiger_pan_dg)
   if(OCTOTIGER_WITH_CUDA OR OCTOTIGER_WITH_PAN_CUDA)
     target_compile_definitions(octolib PRIVATE OCTOTIGER_HAVE_PAN_CUDA)

@@ -2,6 +2,11 @@
 #include "octotiger/unitiger/pan_dg.hpp"
 #include "octotiger/unitiger/pan_dg_gravity.hpp"
 #include "octotiger/unitiger/pan_dg_gravity_operator.hpp"
+#include "octotiger/unitiger/pan_periodic_fv.hpp"
+#include "octotiger/unitiger/pan_dg_oe.hpp"
+#include "octotiger/gravity/pan_projection.hpp"
+#include "octotiger/unitiger/pan_linear.hpp"
+#include "octotiger/unitiger/pan_nodes.hpp"
 #include "octotiger/unitiger/pan_dg_poisson.hpp"
 
 #include <array>
@@ -15,18 +20,18 @@ constexpr int all_nodes = volume_nodes + 6*nq*nq;
 struct projection_tables {
     double value[all_nodes][modes];
     double project[modes][volume_nodes];
-    constexpr projection_tables() : value{}, project{} {
+    constexpr projection_tables(node_rule rule) : value{}, project{} {
         for (int q = 0; q < all_nodes; ++q) {
             double x[3]{};
             if (q < volume_nodes) {
-                x[0] = node(q/(nq*nq));
-                x[1] = node(q/nq%nq);
-                x[2] = node(q%nq);
+                x[0] = node(q/(nq*nq),rule);
+                x[1] = node(q/nq%nq,rule);
+                x[2] = node(q%nq,rule);
             } else {
                 const int face = (q-volume_nodes)/(nq*nq);
                 x[face/2] = face%2 ? 1 : -1;
-                x[(face/2+1)%3] = node(q/nq%nq);
-                x[(face/2+2)%3] = node(q%nq);
+                x[(face/2+1)%3] = node(q/nq%nq,rule);
+                x[(face/2+2)%3] = node(q%nq,rule);
             }
             for (int m = 0; m < modes; ++m) {
                 value[q][m] = basis(m,x[0],x[1],x[2]);
@@ -37,7 +42,7 @@ struct projection_tables {
         }
     }
 };
-constexpr projection_tables table{};
+constexpr projection_tables table{node_rule::legendre},lobatto_check{node_rule::lobatto};
 
 double evaluate(const double* u, std::size_t cells, const double* row) {
     double result = u[0];
@@ -49,14 +54,27 @@ double evaluate(const double* u, std::size_t cells, const double* row) {
 // Use identical quadrature when adding and subtracting the binding energy.
 } // namespace
 
-void convert_energy(double* out, const double* energy, const double* rho,
-        const double* phi, double mean, double sign, std::size_t cells, int threads) {
+static void convert_relative_energy(double* out, const double* energy, const double* rho,
+        const double* phi, double mean, double sign, std::size_t cells, int threads,
+        const double* rho_eq,const double* phi_eq) {
 #pragma omp parallel for num_threads(threads) if(threads>1)
     for (std::size_t c=0; c<cells; ++c) {
         double binding[volume_nodes];
-        for (int q=0; q<volume_nodes; ++q)
-            binding[q] = 0.5*(evaluate(rho+c,cells,table.value[q])-mean)
-                *evaluate(phi+c,cells,table.value[q]);
+        bool stationary=rho_eq!=nullptr;
+        for (int m=0;stationary && m<modes;++m)
+            stationary=rho[m*cells+c]==rho_eq[m*cells+c] && phi[m*cells+c]==phi_eq[m*cells+c];
+        if (stationary) {
+            for (int m=0;m<modes;++m) out[m*cells+c]=energy[m*cells+c];
+            continue;
+        }
+        for (int q=0;q<volume_nodes;++q) {
+            const auto& row=table.value[q];
+            const double r=evaluate(rho+c,cells,row),v=evaluate(phi+c,cells,row);
+            if (rho_eq) {
+                const double r0=evaluate(rho_eq+c,cells,row),v0=evaluate(phi_eq+c,cells,row);
+                binding[q]=.5*((r-r0)*v+(r0-mean)*(v-v0));
+            } else binding[q]=.5*(r-mean)*v;
+        }
         for (int m=0; m<modes; ++m) {
             double moment = 0.0;
             for (int q=0; q<volume_nodes; ++q) moment += table.project[m][q]*binding[q];
@@ -66,14 +84,20 @@ void convert_energy(double* out, const double* energy, const double* rho,
     }
 }
 
+void convert_energy(double* out,const double* energy,const double* rho,const double* phi,
+        double mean,double sign,std::size_t cells,int threads) {
+    convert_relative_energy(out,energy,rho,phi,mean,sign,cells,threads,nullptr,nullptr);
+}
+
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
-        int n, double dx, double gamma, double four_pi_G, double dt, int steps) {
+        int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule) {
     const auto cells = cell_count(n);
     if (!state || !rho_eq || !p_eq || !(dx>0 && dt>0 && gamma>1 && four_pi_G>0)
             || !std::isfinite(dx+dt+gamma+four_pi_G) || steps<1)
         throw std::invalid_argument("invalid Pan DG gravity parameters");
     for (std::size_t c=0; c<cells; ++c) {
-        for (const auto& row : table.value) {
+        for (int set=0;set<=(rule==node_rule::lobatto);++set)
+        for (const auto& row : (set ? lobatto_check : table).value) {
             const double density = evaluate(rho_eq+c,cells,row);
             const double equilibrium_pressure = evaluate(p_eq+c,cells,row);
             double u[fields];
@@ -93,56 +117,142 @@ std::size_t gravity_cells(const double* state, const double* rho_eq, const doubl
 double advance_gravity_simd(double* state, const double* rho_eq, const double* p_eq,
         int n, double dx, double gamma, double four_pi_G, double dt, int steps, int threads,
         double* total_energy) {
+    return advance_gravity_simd(state,rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps,threads,
+        total_energy,evolution_options{});
+}
+
+double advance_gravity_simd(double* state,const double* rho_eq,const double* p_eq,
+        int n,double dx,double gamma,double four_pi_G,double dt,int steps,int threads,
+        double* total_energy,const evolution_options& options) {
     if (threads<1) throw std::invalid_argument("invalid Pan DG CPU thread count");
 #ifndef _OPENMP
     if (threads!=1) throw std::invalid_argument("Pan DG gravity build supports one CPU thread");
 #endif
-    const auto cells = gravity_cells(state,rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps);
+    const auto cells = gravity_cells(state,rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps,options.nodes);
+    fv_equilibrium setup(state,rho_eq,p_eq,cells,gamma,options.fallback);
+    const auto* initial=setup.fluid ? setup.fluid.get() : state;
+    if (setup.fluid) {rho_eq=setup.rho.get();p_eq=setup.pressure.get();}
     const auto count = modes*cells;
-    const auto mean = double(std::accumulate(state,state+cells,0.0L)/cells);
+    const auto mean = double(std::accumulate(initial,initial+cells,0.0L)/cells);
     periodic_poisson solve(n,dx);
     auto phi_eq=allocate_field(count), g_eq=allocate_field(3*count);
     auto phi=allocate_field(count), g_delta=allocate_field(3*count);
     auto phi_dot=allocate_field(count), g_dot=allocate_field(3*count);
     auto gas_energy=allocate_field(count);
-    auto base=allocate_field(fields*count), stage=allocate_field(fields*count);
-    auto rhs=allocate_field(fields*count);
+    auto base=allocate_field(fields*count);
+    const bool limited=options.limiter!=modal_limiter::none;
+    auto ref_energy=allocate_field(count);
     const auto begin=std::chrono::steady_clock::now();
-    for (std::size_t i=0; i<count; ++i) rhs[i]=four_pi_G*rho_eq[i];
-    solve.solve(rhs.get(),phi_eq.get(),g_eq.get());
+    for (std::size_t i=0; i<count; ++i) phi_dot[i]=four_pi_G*rho_eq[i];
+    solve.solve(phi_dot.get(),phi_eq.get(),g_eq.get());
+    // phi_dot is free before each spatial residual and on the post-stage filter.
     auto potential = [&](const double* rho, double* gradient) {
-        for (std::size_t i=0; i<count; ++i) rhs[i]=four_pi_G*(rho[i]-rho_eq[i]);
-        solve.solve(rhs.get(),phi.get(),gradient);
+        for (std::size_t i=0; i<count; ++i) phi_dot[i]=four_pi_G*(rho[i]-rho_eq[i]);
+        solve.solve(phi_dot.get(),phi.get(),gradient);
         for (std::size_t i=0; i<count; ++i) phi[i]+=phi_eq[i];
     };
 
-    std::copy_n(state,fields*count,base.get());
-    potential(state,g_delta.get());
-    convert_energy(base.get()+4*count,state+4*count,state,phi.get(),mean,1,cells,threads);
-    constexpr double beta[] = {1.0,0.25,2.0/3.0};
-    for (int step=0; step<steps; ++step) {
-        for (int s=0; s<3; ++s) {
-            const double* u = s==0 ? base.get() : stage.get();
-            if (step!=0 || s!=0) potential(u,g_delta.get());
-            convert_energy(gas_energy.get(),u+4*count,u,phi.get(),mean,-1,cells,threads);
-            auto spatial_rhs = [&](const double* pdot,const double* grad_dot) {
-                gravity_rhs_simd(u,gas_energy.get(),rho_eq,p_eq,phi.get(),g_eq.get(),
-                    g_delta.get(),pdot,grad_dot,rhs.get(),n,dx,gamma,four_pi_G,threads);
-            };
-            spatial_rhs(nullptr,nullptr);
-            for (std::size_t i=0; i<count; ++i) rhs[i]*=four_pi_G;
-            solve.solve(rhs.get(),phi_dot.get(),g_dot.get());
-            spatial_rhs(phi_dot.get(),g_dot.get());
-            for (std::size_t i=0; i<fields*count; ++i)
-                stage[i]=base[i]+beta[s]*((u[i]-base[i])+dt*rhs[i]);
+    std::copy_n(initial,fields*count,base.get());
+    setup.fluid.reset();
+    potential(base.get(),g_delta.get());
+    convert_relative_energy(base.get()+4*count,base.get()+4*count,base.get(),phi.get(),mean,1,cells,threads,rho_eq,phi_eq.get());
+    for (std::size_t i=0;i<count;++i) ref_energy[i]=p_eq[i]/(gamma-1);
+    std::unique_ptr<double[]> thermal,total_gradient;
+    std::size_t thermal_size=0;
+    auto mixed=[&](const double* u,double* out,double,subcell_view fv) {
+        potential(u,g_delta.get());
+        convert_relative_energy(gas_energy.get(),u+4*count,u,phi.get(),mean,-1,cells,threads,rho_eq,phi_eq.get());
+        if (fv.count) {
+            const auto need=std::size_t(fv.count)*subcells_per_cell;
+            if (need>thermal_size) {thermal=allocate_field(need);thermal_size=need;}
+            if (!total_gradient) total_gradient=allocate_field(3*count);
+            for (std::size_t i=0;i<3*count;++i) total_gradient[i]=g_eq[i]+g_delta[i];
+            fv_gas_energy extract{u+4*count,gas_energy.get(),fv.conserved,fv.selected,thermal.get(),int(cells)};
+            for (std::size_t i=0;i<need;++i) extract(i);
+            fv.gas_energy=thermal.get();
         }
-        base.swap(stage);
+        auto spatial_rhs=[&](const double* pdot,const double* grad_dot) {
+            if (fv.count) {
+                octree_rhs_input v{};
+                v.gas=u;v.energy=gas_energy.get();v.rho_eq=rho_eq;v.p_eq=p_eq;v.eq_energy=ref_energy.get();v.phi=phi.get();
+                v.g=total_gradient.get();v.delta_g=g_delta.get();v.phi_dot=pdot;v.g_dot=grad_dot;
+                v.n=n;v.dx=dx;v.gamma=gamma;v.four_pi_G=four_pi_G;v.nodes=options.nodes;v.fv=fv;v.periodic=true;
+                octree_rhs_simd(v,out,nullptr);
+                return;
+            }
+            gravity_rhs_simd(u,gas_energy.get(),rho_eq,p_eq,phi.get(),g_eq.get(),
+                g_delta.get(),pdot,grad_dot,out,n,dx,gamma,four_pi_G,threads,options.nodes,ref_energy.get());
+        };
+        spatial_rhs(nullptr,nullptr);
+        for (std::size_t i=0;i<count;++i) out[i]*=four_pi_G;
+        solve.solve(out,phi_dot.get(),g_dot.get());
+        spatial_rhs(phi_dot.get(),g_dot.get());
+    };
+    auto map=[&](std::size_t size,auto operation) {
+#pragma omp parallel for simd num_threads(threads) if(threads>1) schedule(static)
+        for (std::size_t i=0;i<size;++i) operation(i);
+    };
+    auto copy=[](double* dst,const double* src,std::size_t size) { std::copy_n(src,size,dst); };
+    auto limit=[&](double* u,double* scratch,bool predictor) {
+        if (!limited) return;
+        if (!predictor) {
+            potential(u,nullptr);
+            convert_relative_energy(gas_energy.get(),u+4*count,u,phi.get(),mean,-1,cells,threads,rho_eq,phi_eq.get());
+            if (options.limiter==modal_limiter::oe)
+                apply_gravity_oe(u,scratch,rho_eq,ref_energy.get(),gas_energy.get(),n,dx,gamma,dt,threads);
+            else limit_linear_periodic(u,n,gamma,threads,rho_eq,ref_energy.get(),gas_energy.get());
+        }
+        for (std::size_t c=0;c<cells;++c) limit_density_cell(u+c,cells,options.nodes);
+        potential(u,nullptr);
+        convert_relative_energy(gas_energy.get(),u+4*count,u,phi.get(),mean,-1,cells,threads,rho_eq,phi_eq.get());
+        for (std::size_t c=0;c<cells;++c) limit_thermal_cell(u+c,gas_energy.get()+c,cells,gamma,options.nodes);
+    };
+    if (options.fallback==fv_fallback::off) {
+        auto stage=allocate_field(fields*count),rhs=allocate_field(fields*count);
+        auto eval=[&](const double* u,double* out,double t) { mixed(u,out,t,{}); };
+        periodic_time_steps(base.get(),stage.get(),rhs.get(),fields*count,dt,steps,options.integrator,
+            allocate_field,map,copy,eval,limit);
+    } else {
+        if (cells>std::numeric_limits<int>::max()) throw std::invalid_argument("Pan FV grid too large");
+        auto recover=[&](const double* u) {
+            potential(u,nullptr);
+            convert_relative_energy(gas_energy.get(),u+4*count,u,phi.get(),mean,-1,cells,threads,rho_eq,phi_eq.get());
+            return gas_energy.get();
+        };
+        auto choose=[&](const double* u,const double* gas) {
+            subcell_layout l;
+            l.choose(u,gas,rho_eq,ref_energy.get(),cells,gamma,options.fallback==fv_fallback::always);
+            return l;
+        };
+        auto positive=[&](double* u,double* sub,const int* selected,int size) {
+            for (int id=0;id<size;++id) repair_fv_density{sub,nullptr}(id);
+            map(size*fields,restore_fv_field{selected,sub,u,int(cells)});
+            for (int id=0;id<size;++id) limit_density_cell(u+selected[id],cells,options.nodes);
+            recover(u);
+            const auto length=std::size_t(size)*subcells_per_cell;
+            if (length>thermal_size) {thermal=allocate_field(length);thermal_size=length;}
+            map(length,fv_gas_energy{u+4*count,gas_energy.get(),sub,selected,thermal.get(),int(cells)});
+            for (int id=0;id<size;++id) {
+                repair_fv_thermal{sub,thermal.get(),u,gas_energy.get(),selected,int(cells),gamma,nullptr}(id);
+                const int c=selected[id];
+                limit_thermal_cell(u+c,gas_energy.get()+c,cells,gamma,options.nodes);
+            }
+        };
+        periodic_fv_steps(base.get(),cells,gamma,dt,steps,options.integrator,allocate_field,map,
+            copy,recover,choose,host_fv_indices,mixed,limit,positive);
     }
-    const double integral = total_energy ? double(std::accumulate(
-        base.get()+4*count,base.get()+4*count+cells,0.0L)*dx*dx*dx) : 0;
+    double integral=0;
+    if (total_energy) {
+        long double sum=std::accumulate(base.get()+4*count,base.get()+4*count+cells,0.0L);
+        for (int m=0;m<modes;++m) for (std::size_t c=0;c<cells;++c) {
+            const auto i=m*cells+c;
+            sum+=.5*(rho_eq[i]-(m==0 ? mean : 0))*phi_eq[i]/inv_mass(m);
+        }
+        integral=double(sum*dx*dx*dx);
+    }
     potential(base.get(),nullptr);
-    convert_energy(base.get()+4*count,base.get()+4*count,base.get(),phi.get(),mean,-1,cells,threads);
-    gravity_cells(base.get(),rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps);
+    convert_relative_energy(base.get()+4*count,base.get()+4*count,base.get(),phi.get(),mean,-1,cells,threads,rho_eq,phi_eq.get());
+    gravity_cells(base.get(),rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps,options.nodes);
     std::copy_n(base.get(),fields*count,state);
     if (total_energy) *total_energy=integral;
     return std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();

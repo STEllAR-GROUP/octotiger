@@ -2,6 +2,7 @@
 #include "octotiger/gravity/pan_projection.hpp"
 #include "octotiger/test_problems/polytropic_star.hpp"
 #include "octotiger/unitiger/pan_dg_oe.hpp"
+#include "octotiger/unitiger/pan_nodes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,7 +17,7 @@ using euler = std::array<double,fields>;
 constexpr double rel_floor = 1.e-12;
 constexpr double retreat = 1.0 - 128*std::numeric_limits<double>::epsilon();
 constexpr int volume = nq*nq*nq;
-constexpr int points = quadrature_points + 6*4*nq*nq + volume + 1 + 8;
+constexpr int points = quadrature_points + 2*6*4*nq*nq + volume + 1 + 8;
 
 const auto& rows() {
     static const auto table = [] {
@@ -32,17 +33,20 @@ const auto& rows() {
             append(x);
         }
         // On coarse-fine interfaces each child integrates its own quarter.
-        for (int face=0; face<6; ++face)
+        auto add_mortars=[&](node_rule rule) {
+          for (int face=0; face<6; ++face)
             for (int quarter=0; quarter<4; ++quarter)
                 for (int i=0; i<nq; ++i)
                     for (int j=0; j<nq; ++j) {
                         int axis=face/2;
                         std::array<double,3> x;
                         x[axis]=face%2 ? 1.0 : -1.0;
-                        x[(axis+1)%3]=0.5*(node(i)+(quarter&1 ? 1 : -1));
-                        x[(axis+2)%3]=0.5*(node(j)+(quarter&2 ? 1 : -1));
+                        x[(axis+1)%3]=0.5*(node(i,rule)+(quarter&1 ? 1 : -1));
+                        x[(axis+2)%3]=0.5*(node(j,rule)+(quarter&2 ? 1 : -1));
                         append(x);
                     }
+        };
+        add_mortars(node_rule::legendre);
         // Also retain the tensor Lobatto points and center checked on dg4.
         constexpr double lobatto[]={-1.0,-0.44721359549995793928,0.44721359549995793928,1.0};
         for (double x:lobatto) for (double y:lobatto) for (double z:lobatto) append({x,y,z});
@@ -61,9 +65,20 @@ const auto& rows() {
             }
             ++q;
         }
+        add_mortars(node_rule::lobatto);
         return result;
     }();
     return table;
+}
+
+struct point_set {
+    const basis_row* first;
+    int size;
+    const basis_row* begin() const { return first; }
+    const basis_row* end() const { return first+size; }
+};
+point_set check_points(node_rule rule) {
+    return {rows().data(),rule==node_rule::legendre ? points-6*4*nq*nq : points};
 }
 
 double eval(const double* u, std::size_t stride, const basis_row& row) {
@@ -124,7 +139,7 @@ bool bounds_positive(const columns& u, std::size_t stride, double gamma, bool fi
 }
 } // namespace
 
-double limit_positive_cell(double* state,std::size_t stride,double gamma,double* reference) {
+double limit_positive_cell(double* state,std::size_t stride,double gamma,double* reference,node_rule nodes) {
     auto u=hydro_fields(state,state+4*modes*stride,stride);
     const bool hydro_good=bounds_positive(u,stride,gamma,false);
     if (reference && !(*reference>0))
@@ -136,7 +151,7 @@ double limit_positive_cell(double* state,std::size_t stride,double gamma,double*
     double total=1.0;
     for (;;) {
         double theta=1.0;
-        for (const auto& row:rows()) {
+        for (const auto& row:check_points(nodes)) {
             if (!hydro_good) {
                 const auto v=value(u,stride,row);
                 const double t=positivity_point(mean.data(),v.data(),gamma);
@@ -158,7 +173,7 @@ double limit_positive_cell(double* state,std::size_t stride,double gamma,double*
 
 void project_star_cell(const test_problems::polytropic_star& model,
         const std::array<double,3>& center,double dx,double mean_rho,double mean_egas,
-        double* state,std::size_t stride,double gamma,double* reference) {
+        double* state,std::size_t stride,double gamma,double* reference,node_rule nodes) {
     for (int i=0; i<fields*modes; ++i) state[i*stride]=0;
     auto* gas=state+4*modes*stride;
     *state=mean_rho;
@@ -180,16 +195,16 @@ void project_star_cell(const test_problems::polytropic_star& model,
     }
     if (reference)
         for (int m=0; m<modes; ++m) reference[m*stride]=(gamma-1)*gas[m*stride];
-    limit_positive_cell(state,stride,gamma,reference);
+    limit_positive_cell(state,stride,gamma,reference,nodes);
 }
 
-double limit_density_cell(double* rho,std::size_t stride) {
+double limit_density_cell(double* rho,std::size_t stride,node_rule nodes) {
     if (!(*rho>0)) throw std::domain_error("Inadmissible Pan cell-mean density");
     if (*rho-variation(rho,stride)>rel_floor * (*rho)) return 1;
     double total=1;
     for (;;) {
         double theta=1;
-        for (const auto& row:rows()) theta=std::min(theta,scalar_factor(*rho,eval(rho,stride,row)));
+        for (const auto& row:check_points(nodes)) theta=std::min(theta,scalar_factor(*rho,eval(rho,stride,row)));
         if (theta==1) return total;
         if (total<1) theta=std::min(0.5,theta);
         scale(rho,stride,theta);
@@ -197,7 +212,7 @@ double limit_density_cell(double* rho,std::size_t stride) {
     }
 }
 
-bool limit_thermal_cell(double* conserved,double* gas,std::size_t stride,double gamma) {
+bool limit_thermal_cell(double* conserved,double* gas,std::size_t stride,double gamma,node_rule nodes) {
     auto u=hydro_fields(conserved,gas,stride);
     if (bounds_positive(u,stride,gamma,true)) return false;
     euler specific;
@@ -206,7 +221,7 @@ bool limit_thermal_cell(double* conserved,double* gas,std::size_t stride,double 
     bool at_anchor=false;
     for (;;) {
         double theta=1;
-        for (const auto& row:rows()) {
+        for (const auto& row:check_points(nodes)) {
             const auto v=value(u,stride,row);
             if (!(v[0]>0))
                 throw std::domain_error("Pan thermal limiting requires positive density traces");

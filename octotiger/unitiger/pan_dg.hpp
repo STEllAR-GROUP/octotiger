@@ -1,5 +1,6 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
+#include "octotiger/unitiger/pan_dg_config.hpp"
 
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
 #include <algorithm>
@@ -27,5 +28,7 @@ inline auto allocate_field(std::size_t count) {
 // If the stage filter rejects a step, state contains the last completed step.
 double advance_simd(double* state, int n, double dx, double gamma, double dt,
         int steps, int threads, bool analytic_boundary = false, bool oe = false);
+double advance_simd(double* state, int n, double dx, double gamma, double dt,
+        int steps, int threads, bool analytic_boundary, const evolution_options& options);
 int run(int argc, char** argv);
 }

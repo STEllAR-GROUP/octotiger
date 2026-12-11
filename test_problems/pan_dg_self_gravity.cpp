@@ -68,21 +68,23 @@ void check(bool condition,const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-void run(bool cuda,bool rest) {
+void run(bool cuda,bool rest,time_integrator method) {
     auto state=allocate_field(fields*count), initial=allocate_field(fields*count);
     auto rho=allocate_field(count), p=allocate_field(count), cosine=allocate_field(count);
     initialize(rest,state.get(),rho.get(),p.get(),cosine.get());
     std::copy_n(state.get(),fields*count,initial.get());
     const auto before=measure(state.get(),cosine.get());
     double reported_energy;
-    const auto advance = [&](double* u,bool device,int steps) {
+    evolution_options options;
+    options.integrator=method;
+    const auto advance = [&](double* u,bool device,int steps,double timestep=dt) {
 #ifdef OCTOTIGER_HAVE_CUDA
         if (device) {
-            advance_gravity_cuda(u,rho.get(),p.get(),n,dx,gamma_gas,coupling,dt,steps,&reported_energy);
+            advance_gravity_cuda(u,rho.get(),p.get(),n,dx,gamma_gas,coupling,timestep,steps,&reported_energy,options);
             return;
         }
 #endif
-        advance_gravity_simd(u,rho.get(),p.get(),n,dx,gamma_gas,coupling,dt,steps,1,&reported_energy);
+        advance_gravity_simd(u,rho.get(),p.get(),n,dx,gamma_gas,coupling,timestep,steps,1,&reported_energy,options);
     };
     for (int checkpoint=1; checkpoint<=2; ++checkpoint) {
         advance(state.get(),cuda,3);
@@ -109,6 +111,23 @@ void run(bool cuda,bool rest) {
                 "density did not grow at the Jeans rate");
         }
     }
+    if (!rest && method==time_integrator::ader && !cuda) {
+        auto coarse=allocate_field(fields*count),medium=allocate_field(fields*count);
+        std::copy_n(initial.get(),fields*count,coarse.get());
+        std::copy_n(initial.get(),fields*count,medium.get());
+        std::copy_n(initial.get(),fields*count,state.get());
+        advance(coarse.get(),false,2,4*dt);
+        advance(medium.get(),false,4,2*dt);
+        advance(state.get(),false,8,dt);
+        double a=0,b=0;
+        for (int i=0;i<fields*count;++i) {
+            a=std::max(a,std::abs(coarse[i]-medium[i]));
+            b=std::max(b,std::abs(medium[i]-state[i]));
+        }
+        const double order=std::log2(a/b);
+        std::printf("ADER self-gravity temporal differences %.4g, %.4g, order %.3f\n",a,b,order);
+        check(b>0 && std::isfinite(order) && order>3.6,"insufficient ADER temporal order with evolving gravity");
+    }
     if (cuda) {
         advance(initial.get(),false,6);
         for (int i=0; i<fields*count; ++i)
@@ -118,7 +137,13 @@ void run(bool cuda,bool rest) {
 }
 
 int main(int argc,char** argv) {
-    const bool cuda=argc==2 && std::string_view(argv[1])=="cuda";
+    bool cuda=false;
+    time_integrator method=time_integrator::ssprk3;
+    for (int i=1;i<argc;++i) {
+        if (std::string_view(argv[i])=="cuda") cuda=true;
+        else if (std::string_view(argv[i])=="ader") method=time_integrator::ader;
+        else return 2;
+    }
 #ifdef OCTOTIGER_HAVE_CUDA
     if (cuda) {
         int devices=0;
@@ -130,7 +155,7 @@ int main(int argc,char** argv) {
 #else
     if (cuda) return 77;
 #endif
-    try { run(cuda,true); run(cuda,false); }
+    try { run(cuda,true,method); run(cuda,false,method); }
     catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
     return 0;
 }

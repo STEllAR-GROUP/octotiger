@@ -1,5 +1,6 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
+#include "octotiger/unitiger/pan_dg_config.hpp"
 
 #include <cstddef>
 
@@ -11,10 +12,16 @@ namespace octotiger::pan_dg {
 double advance_gravity_simd(double* state, const double* rho_eq, const double* p_eq,
     int n, double dx, double gamma, double four_pi_G, double dt, int steps, int threads,
     double* total_energy = nullptr);
+double advance_gravity_simd(double* state, const double* rho_eq, const double* p_eq,
+    int n, double dx, double gamma, double four_pi_G, double dt, int steps, int threads,
+    double* total_energy, const evolution_options& options);
 #ifdef OCTOTIGER_HAVE_CUDA
 double advance_gravity_cuda(double* state, const double* rho_eq, const double* p_eq,
     int n, double dx, double gamma, double four_pi_G, double dt, int steps,
     double* total_energy = nullptr);
+double advance_gravity_cuda(double* state, const double* rho_eq, const double* p_eq,
+    int n, double dx, double gamma, double four_pi_G, double dt, int steps,
+    double* total_energy, const evolution_options& options);
 #endif
 
 // Change between gas and conservative energy by adding sign * P[(rho-mean) phi / 2].
@@ -23,5 +30,5 @@ void convert_energy(double* out,const double* energy,const double* rho,const dou
 
 // Common host-side preflight, including the equilibrium and gas traces used by HLLC.
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
-    int n, double dx, double gamma, double four_pi_G, double dt, int steps);
+    int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule=node_rule::legendre);
 }

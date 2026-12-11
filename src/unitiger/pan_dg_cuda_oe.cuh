@@ -18,8 +18,9 @@ __device__ double reduce(double value, double* shared) {
 // First reduce the domain means, then the deviations about those means.
 // Subtracting the mean before evaluating higher modes resolves small waves.
 template<bool maximum>
-__global__ void sensor_partials(const double* state, const matrices* table, int cells,
+__global__ void sensor_partials(const double* state, const sample_matrices* table, int cells,
         const double* means, double* partials) {
+    if (!table) table=&sensor_table;
     __shared__ double shared[threads];
     const int field = blockIdx.y, t = threadIdx.x;
     double value = 0.0;
@@ -46,12 +47,12 @@ __global__ void sensor_partials(const double* state, const matrices* table, int 
 
 template<bool maximum>
 __global__ void finish_scale(const double* state, int cells, int groups,
-        const double* partials, const double* means, double* output, double gamma) {
+        const double* partials, const double* means, double* output, double gamma,const double* physical=nullptr) {
     __shared__ double shared[threads];
     const int field=blockIdx.x, t=threadIdx.x;
     const double total=reduce<maximum>(t<groups ? partials[field*groups+t] : 0.0,shared);
     if (!t) {
-        if constexpr (maximum) output[field]=inverse_deviation(total,oe_reference_scale(field,means,gamma));
+        if constexpr (maximum) output[field]=inverse_deviation(total,oe_reference_scale(field,physical ? physical : means,gamma));
         else output[field]=state[field*modes]+total/cells;
     }
 }

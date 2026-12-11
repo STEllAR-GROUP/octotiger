@@ -103,32 +103,53 @@ void apply_positivity(double* state, int n, double gamma, int threads) {
     for (std::size_t i=0; i<count; ++i) scale_modes(state+i,count,theta[i]);
 }
 
-void apply_oe(double* state, int n, double dx, double gamma, double dt, int threads) {
-    const auto count=cell_count(n);
+void apply_gravity_oe(double* state,double* scratch,const double* rho_eq,const double* total_eq,
+        const double* gas,int n,double dx,double gamma,double dt,int threads) {
+    const auto count=cell_count(n),length=modes*count;
+    const double* perturb=state;
+    if (rho_eq) {
+        for (std::size_t i=0;i<length;++i) {
+            scratch[i]=state[i]-rho_eq[i];
+            scratch[4*length+i]=state[4*length+i]-total_eq[i];
+        }
+        std::copy_n(state+length,3*length,scratch+length);
+        perturb=scratch;
+    }
+    const double* thermal=gas ? gas : state+4*length;
+    auto wave=[&](std::size_t i,int axis) {
+        const double u[]={state[i],state[length+i],state[2*length+i],state[3*length+i],thermal[i]};
+        const double inv=1./u[0];
+        return std::abs(u[axis+1]*inv)+std::sqrt(gamma*pressure(u,inv,gamma)*inv);
+    };
     bool invalid=false;
 #pragma omp parallel for num_threads(threads) if(threads>1) schedule(static) reduction(||:invalid)
     for (std::size_t i=0; i<count; ++i) {
         double mean[fields];
         for (int f=0; f<fields; ++f) mean[f]=state[f*modes*count+i];
+        mean[4]=thermal[i];
         invalid|=!admissible_mean(mean,gamma);
     }
     if (invalid) throw std::domain_error("Pan DG damping requires positive finite cell means");
-    double means[fields], inverse_scale[fields];
+    double means[fields], physical[fields],inverse_scale[fields];
     for (int f=0; f<fields; ++f) {
-        const double* mean_modes=state+f*modes*count;
-        // The global mean uses the same summation order for every thread count.
-        double sum=0.0;
-        for (std::size_t i=0; i<count; ++i) sum+=mean_modes[i]-mean_modes[0];
-        means[f]=mean_modes[0]+sum/count;
+        const double* values=perturb+f*length;
+        const double* absolute=f==4 ? thermal : state+f*length;
+        double sum=0.,gas_sum=0.;
+        for (std::size_t i=0;i<count;++i) {
+            sum+=values[i]-values[0];
+            if (rho_eq) gas_sum+=absolute[i]-absolute[0];
+        }
+        means[f]=values[0]+sum/count;
+        physical[f]=rho_eq ? absolute[0]+gas_sum/count : means[f];
     }
-    for (int f=0; f<fields; ++f) {
-        const double* mean_modes=state+f*modes*count;
-        double maximum=0.0;
+    for (int f=0;f<fields;++f) {
+        double maximum=0;
 #pragma omp parallel for num_threads(threads) if(threads>1) schedule(static) reduction(max:maximum)
-        for (std::size_t i=0; i<count; ++i)
-            maximum=std::max(maximum,maximum_deviation(mean_modes+i,count,means[f]));
-        inverse_scale[f]=inverse_deviation(maximum,oe_reference_scale(f,means,gamma));
+        for (std::size_t i=0;i<count;++i)
+            maximum=std::max(maximum,maximum_deviation(perturb+f*length+i,count,means[f]));
+        inverse_scale[f]=inverse_deviation(maximum,oe_reference_scale(f,physical,gamma));
     }
+    if (std::all_of(inverse_scale,inverse_scale+fields,[](double v) { return v==0.; })) return;
 
     // Accumulate both incident cells' damping contributions as each shared
     // face is visited. Independent lines within each axis write disjoint
@@ -152,8 +173,8 @@ void apply_oe(double* state, int n, double dx, double gamma, double dt, int thre
                     const bool wraps=s+1==n;
                     const auto j=wraps ? first : i+step;
                     double sigma[4];
-                    face_sigma(state+i,state+j,count,axis,inverse_scale,sigma);
-                    const double right_wave=wraps ? first_wave : mean_wave(state+j,count,axis,gamma);
+                    face_sigma(perturb+i,perturb+j,count,axis,inverse_scale,sigma);
+                    const double right_wave=wraps ? first_wave : wave(j,axis);
                     for (int k=0; k<=3; ++k) {
                         rates[4*i+k]+=left_wave*sigma[k];
                         rates[4*j+k]+=right_wave*sigma[k];
@@ -164,10 +185,27 @@ void apply_oe(double* state, int n, double dx, double gamma, double dt, int thre
             }
         }
 #pragma omp for schedule(static)
-        for (std::size_t i=0; i<count; ++i)
-            damp_rates(state+i,count,dt/dx,rates.get()+4*i);
+        for (std::size_t i=0;i<count;++i) {
+            if (!rho_eq) {
+                damp_rates(state+i,count,dt/dx,rates.get()+4*i);
+                continue;
+            }
+            double sum=rates[4*i];
+            for (int d=1;d<=3;++d) {
+                sum+=rates[4*i+d];
+                const double change=std::expm1(-dt/dx*sum);
+                for (int f=0;f<fields;++f)
+                    for (int m=mode_index(d,0,0);m<mode_index(d+1,0,0);++m) {
+                        const auto index=(f*modes+m)*count+i;
+                        state[index]+=change*perturb[index];
+                    }
+            }
+        }
     }
-    rates.reset();
+}
+
+void apply_oe(double* state,int n,double dx,double gamma,double dt,int threads) {
+    apply_gravity_oe(state,nullptr,nullptr,nullptr,nullptr,n,dx,gamma,dt,threads);
     apply_positivity(state,n,gamma,threads);
 }
 

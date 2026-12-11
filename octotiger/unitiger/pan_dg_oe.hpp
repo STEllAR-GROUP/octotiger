@@ -203,5 +203,7 @@ UNITIGER_HD inline void scale_modes(double* cell, std::size_t stride, double the
 double oe_deviation(const double* field,std::size_t stride,double global_mean);
 void apply_positivity(double* state, int n, double gamma, int threads=1);
 void apply_oe(double* state, int n, double dx, double gamma, double dt, int threads=1);
+void apply_gravity_oe(double* state,double* scratch,const double* rho_eq,const double* total_eq,
+    const double* gas,int n,double dx,double gamma,double dt,int threads);
 
 } // namespace octotiger::pan_dg

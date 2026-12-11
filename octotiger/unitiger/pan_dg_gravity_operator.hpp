@@ -2,6 +2,7 @@
 #pragma once
 
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_dg_config.hpp"
 
 namespace octotiger::pan_dg {
 // Mode-major scalar fields, with three consecutive modal fields per gradient.
@@ -9,7 +10,9 @@ namespace octotiger::pan_dg {
 void gravity_rhs_simd(const double* gas, const double* gas_energy, const double* rho_eq,
         const double* p_eq, const double* phi, const double* g_eq, const double* g_delta,
         const double* phi_dot, const double* g_dot, double* rhs, int n, double dx,
-        double gamma, double four_pi_G, int threads);
+        double gamma, double four_pi_G, int threads,node_rule rule=node_rule::legendre,
+        const double* eq_energy=nullptr);
+
 
 // All face fluxes use the positive Cartesian axis as their normal. Both
 // neighbors must use this same pressure in the equilibrium part of (3.23).

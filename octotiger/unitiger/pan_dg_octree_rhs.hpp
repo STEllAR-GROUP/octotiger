@@ -2,6 +2,8 @@
 #pragma once
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
 #include <cstddef>
+#include "octotiger/unitiger/pan_dg_config.hpp"
+#include "octotiger/unitiger/pan_subcell.hpp"
 namespace octotiger::pan_dg {
 // Local modal arrays [mode][cell]. gas points to the five-field RK stage;
 // energy supplies the recovered gas energy used for pressure and HLLC.
@@ -23,9 +25,21 @@ struct octree_rhs_input {
     // On a coarse hydro face ghost holds four consecutive fine leaf panels.
     // Scalar LDG exchanges always return a single panel in the local basis.
     bool finer[6]{};
+    bool coarser[6]{};
     // Optional equilibrium gas energy. On this path slot 5 carries energy
     // so gas and reference traces use identical interpolation arithmetic.
     const double* eq_energy=nullptr;
+    node_rule nodes=node_rule::legendre;
+    subcell_view fv{};
+    // Received compact face states for selected neighbors. The integer
+    // map follows ghost's panel/cell order. Each selected entry has six
+    // traces (five gas components, reference energy) on 7x7 subfaces.
+    const int* fv_index[6]{};
+    int fv_faces[6]{};
+    const double* fv_face[6]{};
+    bool periodic=false;
+    bool euler_only=false;
+    int trace_slots=10;
 };
 inline constexpr int face_modes=10, trace_fields=10;
 UNITIGER_HD constexpr int face_mode(int b,int c) { return (b+c)*(b+c+1)/2+c; }
@@ -41,4 +55,5 @@ UNITIGER_HD inline double face_trace(const double* trace,int slot,int ij,int n,
 // five fields and the outward total energy flux integrated over the walls.
 void octree_rhs_simd(const octree_rhs_input&,double* rhs,double* outward);
 void octree_rhs_cuda(const octree_rhs_input&,double* rhs,double* outward);
+void octree_rhs_cuda_device(const octree_rhs_input&,double* rhs);
 }

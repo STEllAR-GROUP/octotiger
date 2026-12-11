@@ -3,6 +3,7 @@
 #include "octotiger/unitiger/pan_dg_oe.hpp"
 #include "octotiger/unitiger/pan_dg_gravity.hpp"
 #include "octotiger/unitiger/pan_dg_wave.hpp"
+#include "octotiger/gravity/pan_projection.hpp"
 #ifdef OCTOTIGER_HAVE_CUDA
 #include "octotiger/unitiger/pan_dg_cuda.hpp"
 #endif
@@ -24,7 +25,8 @@ struct settings {
     bool self_gravity() const { return initial==problem::polytrope || initial==problem::jeans; }
     int n = 16, steps = 0, threads = 1;
     double time = 0.02, gamma = 5.0/3.0;
-    bool cuda = false, analytic = false, oe = false;
+    bool cuda=false,analytic=false;
+    evolution_options options;
 };
 
 int integer(std::string_view s) {
@@ -46,7 +48,7 @@ double number(std::string_view s) {
 
 settings parse(int argc,char** argv) {
     settings cfg;
-    bool oe_selected = false, gravity_selected = false;
+    bool limiter_selected=false, gravity_selected=false;
     for (int i=1; i<argc; ++i) {
         std::string_view arg(argv[i]);
         const auto pos=arg.find('=');
@@ -59,8 +61,18 @@ settings parse(int argc,char** argv) {
         else if (key=="--threads") cfg.threads=integer(value);
         else if (key=="--time") cfg.time=number(value);
         else if (key=="--gamma") cfg.gamma=number(value);
-        else if (arg=="--backend=cuda") cfg.cuda=true;
-        else if (arg=="--backend=simd") cfg.cuda=false;
+        else if (key=="--backend") {
+            if (value!="simd" && value!="cuda") throw std::invalid_argument("unknown Pan backend");
+            cfg.cuda=value=="cuda";
+        }
+        else if (key=="--integrator") cfg.options.integrator=parse_option<time_integrator>(value,integrator_names);
+        else if (key=="--nodes") cfg.options.nodes=parse_option<node_rule>(value,node_names);
+        else if (key=="--fallback" || key=="--fv-fallback")
+            cfg.options.fallback=parse_option<fv_fallback>(value,fallback_names);
+        else if (key=="--limiter") {
+            cfg.options.limiter=parse_option<modal_limiter>(value,limiter_names);
+            limiter_selected=true;
+        }
         else if (arg=="--boundary=analytic") cfg.analytic=true;
         else if (arg=="--boundary=periodic") cfg.analytic=false;
         else if (arg=="--problem=wave") cfg.initial=problem::wave;
@@ -72,22 +84,21 @@ settings parse(int argc,char** argv) {
             gravity_selected=true;
         }
         else if (arg=="--oe=on" || arg=="--oe=off") {
-            cfg.oe = value=="on";
-            oe_selected = true;
+            cfg.options.limiter=value=="on" ? modal_limiter::oe : modal_limiter::none;
+            limiter_selected=true;
         }
         else throw std::invalid_argument("unrecognized option: "+std::string(arg));
     }
     cell_count(cfg.n);
-    if (!oe_selected) cfg.oe = (cfg.initial==problem::sod);
+    if (!limiter_selected && !cfg.analytic) cfg.options.limiter=modal_limiter::oe;
     if (!(cfg.gamma>1)) throw std::invalid_argument("--gamma must exceed one");
-    if (cfg.analytic && (cfg.initial!=problem::wave || cfg.oe))
+    if (cfg.analytic && (cfg.initial!=problem::wave || cfg.options.limiter!=modal_limiter::none))
         throw std::invalid_argument("analytic boundaries require the smooth wave with OE off");
     if (!gravity_selected && cfg.initial==problem::jeans)
         cfg.four_pi_G=6*wave_pi*wave_pi;
     if (gravity_selected && !cfg.self_gravity())
         throw std::invalid_argument("--four-pi-G requires the polytrope or jeans problem");
-    if (cfg.self_gravity() && (cfg.analytic || cfg.oe))
-        throw std::invalid_argument("Pan self-gravity requires periodic boundaries and --oe=off");
+    if (cfg.self_gravity() && cfg.analytic) throw std::invalid_argument("Self-gravity requires periodic boundaries");
     if (cfg.steps==0) {
         // Bound the initial acoustic speed and resolve the free-fall time.
         const double gravity_speed = cfg.initial==problem::polytrope ?
@@ -190,6 +201,15 @@ void initialize_gravity(const settings& cfg, double* state, double* rho_eq, doub
             for (int f=1; f<=3; ++f) state[f*modes*cells+id]=0;
             state[4*modes*cells+id]=p/(cfg.gamma-1);
         }
+        if (cfg.options.nodes==node_rule::lobatto &&
+                limit_positive_cell(state+c,cells,cfg.gamma,nullptr,cfg.options.nodes)<1 && hydrostatic) {
+            for (int m=0;m<modes;++m) {
+                const auto id=m*cells+c;
+                rho_eq[id]=state[id];
+                p_eq[id]=(cfg.gamma-1)*state[4*modes*cells+id];
+                state[4*modes*cells+id]=p_eq[id]/(cfg.gamma-1);
+            }
+        }
     }
 }
 
@@ -233,7 +253,8 @@ int run(int argc,char** argv) {
         for (int i=1; i<argc; ++i) if (std::string_view(argv[i])=="--help") {
             std::cout<<"unitiger --hydro=pan_dg [--backend=simd|cuda] [--problem=wave|sod|polytrope|jeans]\n"
                      <<"  [--cells=N] [--time=T] [--steps=S] [--gamma=G] [--threads=C]\n"
-                     <<"  [--boundary=periodic|analytic] [--oe=on|off] [--four-pi-G=K]\n";
+                     <<"  [--boundary=periodic|analytic] [--limiter=none|oe|linear] [--oe=on|off] [--four-pi-G=K]\n"
+                     <<"  [--integrator=ssprk3|ssprk54|ssprk104|ader] [--nodes=legendre|lobatto] [--fallback=off|auto|always]\n";
             return 0;
         }
         const auto cfg=parse(argc,argv);
@@ -249,22 +270,22 @@ int run(int argc,char** argv) {
             double seconds, total_energy;
 #ifdef OCTOTIGER_HAVE_CUDA
             if (cfg.cuda) seconds=advance_gravity_cuda(u.get(),rho_eq.get(),p_eq.get(),
-                cfg.n,dx,cfg.gamma,cfg.four_pi_G,dt,cfg.steps,&total_energy);
+                cfg.n,dx,cfg.gamma,cfg.four_pi_G,dt,cfg.steps,&total_energy,cfg.options);
             else
 #endif
                 seconds=advance_gravity_simd(u.get(),rho_eq.get(),p_eq.get(),cfg.n,dx,
-                    cfg.gamma,cfg.four_pi_G,dt,cfg.steps,cfg.threads,&total_energy);
+                    cfg.gamma,cfg.four_pi_G,dt,cfg.steps,cfg.threads,&total_energy,cfg.options);
             report(cfg,u.get(),seconds,total_energy);
             return 0;
         }
         initialize(cfg,u.get());
-        if (cfg.initial==problem::sod && !cfg.oe) apply_positivity(u.get(),cfg.n,cfg.gamma,cfg.threads);
+        if (cfg.initial==problem::sod && cfg.options.limiter==modal_limiter::none) apply_positivity(u.get(),cfg.n,cfg.gamma,cfg.threads);
         double seconds;
 #ifdef OCTOTIGER_HAVE_CUDA
-        if (cfg.cuda) seconds=advance_cuda(u.get(),cfg.n,dx,cfg.gamma,dt,cfg.steps,cfg.analytic,cfg.oe);
+        if (cfg.cuda) seconds=advance_cuda(u.get(),cfg.n,dx,cfg.gamma,dt,cfg.steps,cfg.analytic,cfg.options);
         else
 #endif
-            seconds=advance_simd(u.get(),cfg.n,dx,cfg.gamma,dt,cfg.steps,cfg.threads,cfg.analytic,cfg.oe);
+            seconds=advance_simd(u.get(),cfg.n,dx,cfg.gamma,dt,cfg.steps,cfg.threads,cfg.analytic,cfg.options);
         report(cfg,u.get(),seconds);
         return 0;
     } catch (const std::exception& e) {

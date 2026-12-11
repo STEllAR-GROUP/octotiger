@@ -1,9 +1,12 @@
+#include "octotiger/unitiger/pan_nodes.hpp"
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/unitiger/pan_dg_cuda.hpp"
 #include "octotiger/unitiger/pan_dg_oe.hpp"
 #include "octotiger/unitiger/pan_dg_wave.hpp"
 
 #include <cuda_runtime.h>
+#include "pan_periodic_time_cuda.cuh"
+#include "octotiger/unitiger/pan_linear.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -24,20 +27,24 @@ static_assert(volume_nodes <= threads && surface_nodes <= threads && dofs <= thr
 
 // Both layouts follow their warp's varying index. Mode evaluation threads
 // span quadrature points; weak projection threads span modal coefficients.
-struct matrices {
+struct sample_matrices {
     double volume[modes][volume_nodes];
     double trace[modes][surface_nodes];
+};
+struct matrices : sample_matrices {
+    node_rule rule;
     double grad[3][volume_nodes][modes];
     double lift[surface_nodes][modes];
 };
 
-matrices make_matrices() {
+matrices make_matrices(node_rule rule) {
     matrices table;
+    table.rule=rule;
     for (int m = 0; m < modes; ++m) {
         for (int q = 0; q < volume_nodes; ++q) {
             const int a = q / face_nodes, b = q / nq % nq, c = q % nq;
-            const double x = node(a), y = node(b), z = node(c);
-            const double w = 0.25 * inv_mass(m) * weight(a) * weight(b) * weight(c);
+            const double x = node(a,rule), y = node(b,rule), z = node(c,rule);
+            const double w = 0.25 * inv_mass(m) * weight(a,rule) * weight(b,rule) * weight(c,rule);
             table.volume[m][q] = basis(m, x, y, z);
             for (int d = 0; d < 3; ++d)
                 table.grad[d][q][m] = w * derivative(m, d, x, y, z);
@@ -47,12 +54,12 @@ matrices make_matrices() {
             const int a = q / nq % nq, b = q % nq;
             double xyz[3];
             xyz[d] = (side & 1) ? 1.0 : -1.0;
-            xyz[(d + 1) % 3] = node(a);
-            xyz[(d + 2) % 3] = node(b);
+            xyz[(d + 1) % 3] = node(a,rule);
+            xyz[(d + 2) % 3] = node(b,rule);
             const double phi = basis(m, xyz[0], xyz[1], xyz[2]);
             table.trace[m][q] = phi;
             // The 2/dx Jacobian and mean-normalized quadrature yield 1/(4 dx).
-            table.lift[q][m] = -xyz[d] * phi * inv_mass(m) * weight(a) * weight(b) * 0.25;
+            table.lift[q][m] = -xyz[d] * phi * inv_mass(m) * weight(a,rule) * weight(b,rule) * 0.25;
         }
     }
     return table;
@@ -110,9 +117,9 @@ struct stage_workspace {
 // One block owns a cell. Its quadrature fluxes and the seven modal expansions
 // live in shared memory for the stage. Re-evaluating a common flux from the
 // same ordered traces on both sides avoids a mesh-sized face-flux buffer.
-template<int stage, bool analytic>
-__global__ void rk_stage(const double* state, const double* initial, double* next,
-    const matrices* __restrict__ table, int n, double dx, double gamma, double dt, double time) {
+template<bool analytic>
+__global__ void hydro_rhs(const double* state,double* output,
+    const matrices* __restrict__ table, int n, double dx, double gamma, double time) {
     __shared__ stage_workspace s;
     const int cell = blockIdx.x, tid = threadIdx.x;
     const int position[3] = {cell / (n*n), cell / n % n, cell % n};
@@ -168,8 +175,8 @@ __global__ void rk_stage(const double* state, const double* initial, double* nex
         if (exterior) {
             double xi[3];
             xi[d] = high ? 1.0 : -1.0;
-            xi[(d+1)%3] = node(tid / nq % nq);
-            xi[(d+2)%3] = node(tid % nq);
+            xi[(d+1)%3] = node(tid / nq % nq,table->rule);
+            xi[(d+2)%3] = node(tid % nq,table->rule);
             double xyz[3];
             for (int a = 0; a < 3; ++a) xyz[a] = -1.0 + (position[a]+0.5*(1.0+xi[a]))*dx;
             wave_state(xyz[0], xyz[1], xyz[2], time, gamma, outside);
@@ -193,31 +200,80 @@ __global__ void rk_stage(const double* state, const double* initial, double* nex
         for (int q = 0; q < surface_nodes; ++q)
             residual += table->lift[q][m] * s.face_flux[f][q];
         const std::size_t index = std::size_t(cell) * dofs + tid;
-        const double updated = s.coeff[0][tid] + (dt / dx) * residual;
-        if (stage == 1) next[index] = updated;
-        if (stage == 2) next[index] = 0.75 * initial[index] + 0.25 * updated;
-        if (stage == 3) next[index] = (1.0/3.0) * initial[index] + (2.0/3.0) * updated;
+        output[index]=residual/dx;
     }
 }
 
+__device__ const sample_matrices sensor_table=[]() constexpr {
+    sample_matrices out{};
+    for (int m=0;m<modes;++m) {
+        for (int q=0;q<volume_nodes;++q)
+            out.volume[m][q]=basis(m,node(q/(nq*nq)),node(q/nq%nq),node(q%nq));
+        for (int q=0;q<surface_nodes;++q) {
+            double x[3]{};
+            const int side=q/(nq*nq),d=side/2;
+            x[d]=side%2 ? 1. : -1.;
+            x[(d+1)%3]=node(q/nq%nq); x[(d+2)%3]=node(q%nq);
+            out.trace[m][q]=basis(m,x[0],x[1],x[2]);
+        }
+    }
+    return out;
+}();
 #include "pan_dg_cuda_oe.cuh"
 
-template<bool analytic>
-void integrate(double* base, double* first, double* second, const matrices* table,
-    int n, double dx, double gamma, double dt, int steps, int* invalid) {
-    const int cells = n*n*n;
-    for (int i = 0; i < steps; ++i) {
-        const double time = i*dt;
-        rk_stage<1,analytic><<<cells,threads>>>(base,base,first,table,n,dx,gamma,dt,time);
-        if (invalid) periodic_oe(first,second,table,n,dx,gamma,dt,invalid);
-        rk_stage<2,analytic><<<cells,threads>>>(first,base,second,table,n,dx,gamma,dt,time+dt);
-        if (invalid) periodic_oe(second,first,table,n,dx,gamma,dt,invalid);
-        rk_stage<3,analytic><<<cells,threads>>>(second,base,base,table,n,dx,gamma,dt,time+0.5*dt);
-        if (invalid) periodic_oe(base,first,table,n,dx,gamma,dt,invalid);
+// Pack only the perturbation into the layout consumed by the existing
+// high-order face jump sensor. The evolved total energy stays in SoA layout.
+__global__ void make_perturbation(const double* state,const double* rho_eq,const double* total_eq,
+        double* perturb,int cells) {
+    const int c=blockIdx.x,dof=threadIdx.x;
+    if (dof<dofs) {
+        const auto i=std::size_t(dof)*cells+c;
+        const double ref=dof<modes && rho_eq ? rho_eq[i] : dof>=4*modes && total_eq ? total_eq[i-4*std::size_t(modes)*cells] : 0.;
+        perturb[std::size_t(c)*dofs+dof]=state[i]-ref;
     }
-    check(cudaGetLastError());
-    check(cudaDeviceSynchronize());
 }
+
+__global__ void physical_means(const double* state,const double* gas,double* means,int cells) {
+    __shared__ double shared[threads];
+    const auto* field=blockIdx.x==4 ? gas : state+std::size_t(blockIdx.x)*modes*cells;
+    double sum=0;
+    for (int c=threadIdx.x;c<cells;c+=threads) sum+=field[c]-field[0];
+    sum=reduce<false>(sum,shared);
+    if (!threadIdx.x) means[blockIdx.x]=field[0]+sum/cells;
+}
+
+__global__ void gravity_damp(double* state,const double* gas,const double* perturb,
+        const double* scores,int n,double gamma,double dt_dx) {
+    __shared__ double rates[4],factors[4];
+    const int c=blockIdx.x,t=threadIdx.x;
+    const auto cells=std::size_t(n)*n*n, length=modes*cells;
+    if (t<4) {
+        double mean[]={state[c],state[length+c],state[2*length+c],state[3*length+c],gas[c]};
+        const double inv=1./mean[0],cs=::sqrt(gamma*pressure(mean,inv,gamma)*inv);
+        double rate=0;
+        for (int d=0;d<3;++d) {
+            const int adj=adjacent(c,n,d,-1);
+            rate+=(::fabs(mean[d+1]*inv)+cs)*(scores[(std::size_t(adj)*3+d)*4+t]
+                +scores[(std::size_t(c)*3+d)*4+t]);
+        }
+        rates[t]=rate;
+    }
+    __syncthreads();
+    if (t>0 && t<4) {
+        double sum=rates[0];
+        for (int j=1;j<=t;++j) sum+=rates[j];
+        factors[t]=::expm1(-dt_dx*sum);
+    }
+    __syncthreads();
+    if (t<dofs && t%modes) {
+        int m=t%modes,order=m<4 ? 1 : m<10 ? 2 : 3;
+        state[t*cells+c]+=factors[order]*perturb[std::size_t(c)*dofs+t];
+    }
+}
+
+// Used only by the device-resident sensor. All basis values use the original
+// Legendre polynomial and the face jump definition of Pan et al. section 3.6.
+
 void ensure_admissible(const int* invalid) {
     if (!invalid) return;
     int failed;
@@ -226,21 +282,50 @@ void ensure_admissible(const int* invalid) {
 }
 } // namespace
 
+void gravity_oe_cuda(double* state,const double* gas,const double* rho_eq,const double* total_eq,
+        double* perturb,double* workspace,int n,double dx,double gamma,double dt) {
+    const int cells=n*n*n,groups=std::min(cells,threads);
+    double* partials=workspace+std::size_t(12)*cells;
+    double* means=partials+fields*groups;
+    double* scale=means+fields;
+    double* physical=scale+fields;
+    const dim3 grid(groups,fields);
+    make_perturbation<<<cells,threads>>>(state,rho_eq,total_eq,perturb,cells);
+    physical_means<<<fields,threads>>>(state,gas,physical,cells);
+    sensor_partials<false><<<grid,threads>>>(perturb,nullptr,cells,means,partials);
+    finish_scale<false><<<fields,threads>>>(perturb,cells,groups,partials,means,means,gamma);
+    sensor_partials<true><<<grid,threads>>>(perturb,nullptr,cells,means,partials);
+    finish_scale<true><<<fields,threads>>>(perturb,cells,groups,partials,means,scale,gamma,physical);
+    interface_sensor<<<dim3(cells,3),threads>>>(perturb,n,scale,workspace);
+    gravity_damp<<<cells,threads>>>(state,gas,perturb,workspace,n,gamma,dt/dx);
+    check(cudaGetLastError());
+}
+
 double advance_cuda(double* host_state, int n, double dx, double gamma, double dt, int steps, bool analytic, bool oe) {
+    evolution_options options;
+    options.limiter=oe ? modal_limiter::oe : modal_limiter::none;
+    return advance_cuda(host_state,n,dx,gamma,dt,steps,analytic,options);
+}
+
+double advance_cuda(double* host_state,int n,double dx,double gamma,double dt,int steps,
+        bool analytic,const evolution_options& options) {
+    const bool limited=options.limiter!=modal_limiter::none;
     if (!host_state || n <= 0 || n > std::numeric_limits<int>::max()/n/n || !(dx > 0.0) || !(dt > 0.0)
         || !(gamma > 1.0) || !std::isfinite(dx+dt+gamma) || steps < 1
-        || (analytic && (oe || !wave_domain(n,dx))))
+        || (analytic && (limited || !wave_domain(n,dx))))
         throw std::invalid_argument("Invalid Pan DG CUDA evolution parameters");
+    if (options.fallback!=fv_fallback::off)
+        return advance_fv_euler_cuda(host_state,n,dx,gamma,dt,steps,analytic,options);
     const int cells = n*n*n;
     const std::size_t elements = std::size_t(cells)*dofs;
     auto base = allocate<double>(elements);
     auto first = allocate<double>(elements);
     auto second = allocate<double>(elements);
     auto table = allocate<matrices>(1);
-    const auto host_table = make_matrices();
+    const auto host_table = make_matrices(options.nodes);
     check(cudaMemcpy(table.get(), &host_table, sizeof(matrices), cudaMemcpyHostToDevice));
     std::unique_ptr<int, release> invalid;
-    if (oe) {
+    if (limited) {
         invalid=allocate<int>(1);
 #ifndef NDEBUG
         check(cudaMemset(invalid.get(),0xff,sizeof(int)));
@@ -261,8 +346,37 @@ double advance_cuda(double* host_state, int n, double dx, double gamma, double d
     check(cudaDeviceSynchronize());
     ensure_admissible(invalid.get());
     const auto start = std::chrono::steady_clock::now();
-    if (analytic) integrate<true>(base.get(),first.get(),second.get(),table.get(),n,dx,gamma,dt,steps,invalid.get());
-    else integrate<false>(base.get(),first.get(),second.get(),table.get(),n,dx,gamma,dt,steps,invalid.get());
+    auto map=[](std::size_t count,auto operation) {
+        apply_time_operation<<<(count+255)/256,256>>>(count,operation);
+    };
+    auto copy=[](double* dst,const double* src,std::size_t count) {
+        check(cudaMemcpyAsync(dst,src,count*sizeof(double),cudaMemcpyDeviceToDevice));
+    };
+    auto extra=[](std::size_t count) {
+        auto ptr=allocate<double>(count);
+#ifndef NDEBUG
+        poison<<<256,threads>>>(ptr.get(),count);
+#endif
+        return ptr;
+    };
+    auto evaluate=[&](const double* u,double* rhs,double time) {
+        if (analytic) hydro_rhs<true><<<cells,threads>>>(u,rhs,table.get(),n,dx,gamma,time);
+        else hydro_rhs<false><<<cells,threads>>>(u,rhs,table.get(),n,dx,gamma,time);
+    };
+    auto limit=[&](double* u,double* scratch,bool predictor) {
+        if (!limited) return;
+        if (predictor) preserve_positivity<<<cells,threads>>>(u,table.get(),gamma,invalid.get());
+        else if (options.limiter==modal_limiter::oe)
+            periodic_oe(u,scratch,table.get(),n,dx,gamma,dt,invalid.get());
+        else {
+            limit_linear_periodic_cuda(u,scratch,n,gamma,true,invalid.get());
+            preserve_positivity<<<cells,threads>>>(u,table.get(),gamma,invalid.get());
+        }
+    };
+    periodic_time_steps(base.get(),first.get(),second.get(),elements,dt,steps,options.integrator,
+        extra,map,copy,evaluate,limit);
+    check(cudaGetLastError());
+    check(cudaDeviceSynchronize());
     const auto stop = std::chrono::steady_clock::now();
     ensure_admissible(invalid.get());
     transpose<false><<<tiles,tile>>>(base.get(),first.get(),cells);
