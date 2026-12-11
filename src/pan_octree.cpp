@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace octotiger::pan_dg {
 namespace {
@@ -428,10 +429,25 @@ void reconstruct(grid& grid,double* potential) {
 template<class Fn> void collective_phase(MPI_Comm comm,Fn work) {
     std::exception_ptr error;
     try { work(); } catch (...) { error=std::current_exception(); }
-    int failed=bool(error);
-    MPI_Allreduce(MPI_IN_PLACE,&failed,1,MPI_INT,MPI_MAX,comm);
-    if (error) std::rethrow_exception(error);
-    if (failed) throw std::runtime_error("Pan DG stage failed on another locality");
+    constexpr int no_failure=std::numeric_limits<int>::max();
+    int reporter=no_failure;
+    if (error) MPI_Comm_rank(comm,&reporter);
+    const int local=reporter;
+    MPI_Allreduce(MPI_IN_PLACE,&reporter,1,MPI_INT,MPI_MIN,comm);
+    if (reporter==no_failure) return;
+    // HPX can deliver a remote exception before the failing rank's exception.
+    // Give both the same diagnostic, with no extra successful-path collective.
+    std::string message;
+    if (local==reporter) {
+        try { std::rethrow_exception(error); }
+        catch (const std::exception& ex) { message=ex.what(); }
+        catch (...) { message="Unknown Pan stage exception"; }
+    }
+    int length=int(message.size());
+    MPI_Bcast(&length,1,MPI_INT,reporter,comm);
+    message.resize(length);
+    MPI_Bcast(message.data(),length,MPI_CHAR,reporter,comm);
+    throw std::runtime_error("Pan rank "+std::to_string(reporter)+": "+message);
 }
 }
 
@@ -688,10 +704,22 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 inputs[b].g_dot=nullptr;
             });
             if (step || !initial) potential();
-            auto gas_state=[&](std::size_t,grid&,leaf& l) {
+            auto gas_state=[&](std::size_t b,grid&,leaf& l) {
                 double* u=l.time_state(slot).get();
                 stage_energy(l.gas.get(),u+4*count,u,l,supplied_reference,-1);
-                for (int c=0;c<cells;++c) limit_thermal_cell(u+c,l.gas.get()+c,cells,gamma,opts().pan_nodes);
+                int c=0;
+                try {
+                    for (;c<cells;++c) limit_thermal_cell(u+c,l.gas.get()+c,cells,gamma,opts().pan_nodes);
+                } catch (const std::domain_error& ex) {
+                    const double mean[]={u[c],u[count+c],u[2*count+c],u[3*count+c],l.gas[c]};
+                    char info[512];
+                    std::snprintf(info,sizeof info,
+                        "level=%d leaf=(%d,%d,%d) cell=(%d,%d,%d) time=%.17g dt=%.17g "
+                        "rho=%.17g gas_energy=%.17g pressure=%.17g conserved_energy=%.17g",
+                        levels[b],coords[b][0],coords[b][1],coords[b][2],c/(INX*INX),c/INX%INX,c%INX,
+                        time+result.elapsed_time,dt,mean[0],mean[4],pressure(mean,1.0/mean[0],gamma),u[4*count+c]);
+                    throw std::domain_error(std::string(ex.what())+" "+info);
+                }
             };
             collective_phase(comm,[&] { each(gas_state); });
             if (opts().pan_fallback!=fv_fallback::off) {
