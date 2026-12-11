@@ -40,6 +40,9 @@ def adaptive_star(config, work):
     log = checked([config.octotiger, *flags], work)
     if not re.search(r"Pan DG step 5 ", log) or not re.search(r"Pan DG step 6 ", log):
         raise ValueError(f"STAR did not advance across the regrid\n{log}")
+    remap = metrics(config.checker, work / "X.0.silo", work / "X.1.silo")
+    if remap["leaves"] != 8 or remap["time"] != 5*dt:
+        raise ValueError("Expected the intermediate checkpoint immediately after coarsening")
     m = metrics(config.checker, work / "X.0.silo", work / "final.silo")
     print("STAR AMR", m, flush=True)
     if (abs(m["time"]-6*dt) > 1e-13 or m["initial_levels"] != 2 or m["levels"] != 1

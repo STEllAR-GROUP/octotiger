@@ -105,9 +105,31 @@ void star_surface() {
         }
         check((high_mode==0)==atmosphere,"Lost the polynomial profile or perturbed the atmosphere");
         check_samples(u,energy,&reference);
+        sample_points([&](const auto& x) {
+            const double tolerance=256*std::numeric_limits<double>::epsilon();
+            check(evaluate(u.data(),x)>=model.atmosphere().density-tolerance*mean.density,
+                "Stellar reference undershoots its atmospheric density");
+            check(evaluate(energy.data(),x)>=model.atmosphere().energy-tolerance*mean.energy,
+                "Stellar reference undershoots its atmospheric energy");
+        });
         check(limit_positive_cell(u.data(),stride,gamma_star,reference.data())==1,
             "Repeated stellar projection limiting");
     }
+}
+
+void coarse_star_atmosphere() {
+    // The post-coarsening upper z trace on this cell used to give 1.2e-15
+    // reference pressure, although even the atmosphere has p=6.7e-8.
+    octotiger::test_problems::polytropic_star model(1.5,.098526,.36,.002,1.,1.e-5,1.e-7,gamma_star,1.);
+    const std::array<double,3> center{.1125,.1125,.2375};
+    const auto mean=model.cell_average(center[0],center[1],center[2],.125);
+    state_array u;
+    scalar_array reference;
+    project_star_cell(model,center,.125,mean.density,mean.energy,u.data(),stride,gamma_star,reference.data());
+    const double floor=(gamma_star-1)*model.atmosphere().energy;
+    check(evaluate(reference.data(),{node(3),node(3),1})>=floor*(1.-1.e-8),
+        "Near-zero reference pressure in the post-coarsening stellar face flux");
+    check(u[0]==mean.density && u[4*modes*stride]==mean.energy,"Changed coarse stellar averages");
 }
 
 void quarter_face() {
@@ -170,6 +192,7 @@ void thermal_stage() {
 
 int main() {
     star_surface();
+    coarse_star_atmosphere();
     quarter_face();
     thermal_stage();
     std::puts("Pan stellar means, volume/face/mortar states, child means, and conservative thermal limiting passed");

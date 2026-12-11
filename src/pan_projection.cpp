@@ -193,6 +193,21 @@ void project_star_cell(const test_problems::polytropic_star& model,
             }
         }
     }
+    // The Lane-Emden atmosphere is a bound on the prescribed profile.
+    // Keep the supplied mean even if a different restart profile is used.
+    // Scaling only the nonconstant modes prevents the rescaled HLLC states
+    // from dividing by spurious near-zero reference traces at the surface.
+    auto enforce_atmosphere=[&](double* coeff,double floor) {
+        const double mean=coeff[0];
+        if (mean<floor || mean-variation(coeff,stride)>=floor) return;
+        double smallest=mean;
+        for (const auto& row:check_points(nodes))
+            smallest=std::min(smallest,eval(coeff,stride,row));
+        if (smallest<floor)
+            scale(coeff,stride,retreat*(mean-floor)/(mean-smallest));
+    };
+    enforce_atmosphere(state,atmosphere.density);
+    enforce_atmosphere(gas,atmosphere.energy);
     if (reference)
         for (int m=0; m<modes; ++m) reference[m*stride]=(gamma-1)*gas[m*stride];
     limit_positive_cell(state,stride,gamma,reference,nodes);

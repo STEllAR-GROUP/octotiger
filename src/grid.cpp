@@ -924,6 +924,10 @@ std::vector<real> grid::get_restrict() const {
 				transfer_cell<false>((i%2)+2*(j%2)+4*(k%2),pan_state()+f*modes*cells+child,cells,
 					data.data()+offset+f*modes*coarse+parent,coarse);
 		}
+		// L² restriction preserves each mean but can undershoot on coarse
+		// reconstruction points, including a checkpoint written at regrid.
+		for (int parent=0;parent<coarse;++parent)
+			limit_positive_cell(data.data()+offset+parent,coarse,get_fgamma(),nullptr,opts().pan_nodes);
 	}
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		data.push_back(U_out[field]);

@@ -657,7 +657,9 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
                 const double change=l.gas[c]+distribute*(thermal(l,c)+l.gas[c]);
                 if (change==0) continue;
                 l.base[4*count+c]+=change;
-                limit_positive_cell(l.base.get()+c,cells,gamma,nullptr,opts().pan_nodes);
+                // The remapped binding and the solved potential both use this
+                // density polynomial. Limit the thermal profile at fixed rho.
+                limit_thermal_cell(l.base.get()+c,l.base.get()+4*count+c,cells,gamma,opts().pan_nodes);
             }
         }); });
     }
