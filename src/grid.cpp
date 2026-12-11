@@ -1522,6 +1522,7 @@ std::vector<real> grid::l_sums() const {
 bool grid::refine_me(integer lev, integer last_ngrids) const {
 	PROFILE();
 
+	if (lev < min_level) return true;
 	if (opts().problem == STAR && opts().star_fixed_refinement) {
 		if (lev >= max_level) return false;
 		// Only owned cell averages set the physics flag. The octree adds the
@@ -1533,10 +1534,6 @@ bool grid::refine_me(integer lev, integer last_ngrids) const {
 		return false;
 	}
 	auto test = get_refine_test();
-	if (lev < min_level) {
-
-		return true;
-	}
 	bool rc = false;
 	std::vector<real> state(opts().n_fields);
 	std::array<std::vector<real>, NDIM> dud;

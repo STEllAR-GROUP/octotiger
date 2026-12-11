@@ -443,17 +443,50 @@ octree_result advance_octree(MPI_Comm comm,const std::vector<multigrid::mesh_blo
         });
     };
     potential();
-    collective_phase(comm,[&] { each([&](std::size_t,grid& block,leaf& l) {
-        if (time>0 && !opts().unigrid) for (int c=0;c<cells;++c) {
-            const int h=hindex(c/(INX*INX)+H_BW,c/INX%INX+H_BW,c%INX+H_BW);
-            double potential_product=0;
-            for (int m=0;m<modes;++m)
-                potential_product+=l.base[m*cells+c]*l.phi[m*cells+c]/inv_mass(m);
-            // Topology transfers conserve the integral of both saved gas and
-            // binding energy. Reconcile the new Poisson solution at fixed total.
-            l.base[4*count+c]+=0.5*(block.get_field(pot_i)[h]-potential_product);
-            limit_positive_cell(l.base.get()+c,cells,gamma);
-        }
+    // A changed mesh changes the discrete gravitational binding. Preserve
+    // each old total-energy mean when admissible; if a cold cell cannot
+    // supply its entire correction, share the deficit among cells with
+    // positive thermal energy. No mass or momentum is redistributed.
+    if (time>0 && !opts().unigrid) {
+        long double amounts[2]{};
+        auto thermal=[](const leaf& l,int c) {
+            double t=l.base[4*count+c];
+            for (int d=1;d<=3;++d) {
+                const double momentum=l.base[d*count+c];
+                t-=0.5*momentum*momentum/l.base[c];
+            }
+            return t;
+        };
+        each([&](std::size_t,grid& block,leaf& l) {
+            const double dx=block.get_dx(), volume=dx*dx*dx;
+            for (int c=0;c<cells;++c) {
+                const int h=hindex(c/(INX*INX)+H_BW,c/INX%INX+H_BW,c%INX+H_BW);
+                double rho_phi=0;
+                for (int m=0;m<modes;++m) rho_phi+=l.base[m*cells+c]*l.phi[m*cells+c]/inv_mass(m);
+                const double local=0.5*(block.get_field(pot_i)[h]-rho_phi);
+                const double before=thermal(l,c);
+                // Keep half the old internal energy when the direct correction
+                // would deplete it, then use the strictly positive remainder.
+                const double accepted=std::max(local,-0.5*before);
+                l.gas[c]=accepted;
+                amounts[0]+=(local-accepted)*volume;
+                amounts[1]+=(before+accepted)*volume;
+            }
+        });
+        MPI_Allreduce(MPI_IN_PLACE,amounts,2,MPI_LONG_DOUBLE,MPI_SUM,comm);
+        if (!(amounts[1]>0 && amounts[0]+amounts[1]>0))
+            throw std::domain_error("AMR gravity remap has insufficient total thermal energy");
+        const double distribute=double(amounts[0]/amounts[1]);
+        collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
+            for (int c=0;c<cells;++c) {
+                const double change=l.gas[c]+distribute*(thermal(l,c)+l.gas[c]);
+                if (change==0) continue;
+                l.base[4*count+c]+=change;
+                limit_positive_cell(l.base.get()+c,cells,gamma);
+            }
+        }); });
+    }
+    collective_phase(comm,[&] { each([&](std::size_t,grid&,leaf& l) {
         stage_energy(l.base.get()+4*count,l.base.get()+4*count,l.base.get(),l,supplied_reference,1);
     }); });
     const auto residual=[&](std::size_t b,grid&,leaf& l) {
