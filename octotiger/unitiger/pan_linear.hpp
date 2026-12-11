@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 #include <cstddef>
 
 namespace octotiger::pan_dg {
@@ -12,8 +13,10 @@ struct linear_state {
     std::size_t cells;
     double gamma;
     bool cell_major=false;
+    bool dual_energy=false;
+    double sw1=0.001;
     UNITIGER_HD std::size_t index(int f,int m,std::size_t c) const {
-        return cell_major ? c*fields*modes+f*modes+m : (f*modes+m)*cells+c;
+        return cell_major ? c*(fields+int(dual_energy))*modes+f*modes+m : (f*modes+m)*cells+c;
     }
     UNITIGER_HD double value(int f,int m,std::size_t c) const {
         return (f==4 && gas_energy) ? gas_energy[m*cells+c] : state[index(f,m,c)];
@@ -58,6 +61,10 @@ UNITIGER_HD inline void linear_primitive(const linear_state& v,std::size_t c,dou
         w[i]=mom/rho;
         thermal-=0.5*mom*w[i];
     }
+    if (v.dual_energy) {
+        const double kinetic=0.5*rho*(w[1]*w[1]+w[2]*w[2]+w[3]*w[3]);
+        thermal=dual_internal_energy(v.value(4,0,c),kinetic,v.value(fields,0,c),v.gamma,v.sw1);
+    }
     w[4]=(v.gamma-1)*thermal;
 }
 UNITIGER_HD inline void linear_mean(const linear_state& v,std::size_t c,double* w) {
@@ -82,6 +89,7 @@ UNITIGER_HD inline void linear_cell(const linear_state& v,std::size_t c,Neighbor
     linear_primitive(v,c,w);
     linear_mean(v,c,mean);
     const double ke=0.5*(w[1]*w[1]+w[2]*w[2]+w[3]*w[3]);
+    const bool cold=v.dual_energy && dual_uses_tau(v.value(4,0,c),w[0]*ke,v.sw1);
     for (int axis=0;axis<3;++axis) {
         const int m=axis+1;
         double left[fields],right[fields],delta[fields];
@@ -95,8 +103,10 @@ UNITIGER_HD inline void linear_cell(const linear_state& v,std::size_t c,Neighbor
             delta[4]-=w[j]*mom;
         }
         delta[4]*=v.gamma-1;
+        if (cold) delta[4]=v.gamma*w[4]*v.value(fields,m,c)/v.value(fields,0,c);
         for (int f=0;f<fields;++f)
             delta[f]=linear_minmod((mean[f]-left[f])/(2*dl),delta[f],(right[f]-mean[f])/(2*dr));
+        if (cold) v.store(fields,m,c,(delta[4]/w[4])*v.value(fields,0,c)/v.gamma);
         const double density=delta[0]+v.reference(0,m,c);
         v.store(0,m,c,density);
         double energy=delta[4]/(v.gamma-1)+v.reference(4,m,c)+ke*density;
@@ -106,7 +116,7 @@ UNITIGER_HD inline void linear_cell(const linear_state& v,std::size_t c,Neighbor
         }
         v.store(4,m,c,energy);
     }
-    for (int f=0;f<fields;++f) for (int m=4;m<modes;++m)
+    for (int f=0;f<fields+int(v.dual_energy);++f) for (int m=4;m<modes;++m)
         v.store(f,m,c,v.reference(f,m,c));
 }
 UNITIGER_HD inline std::size_t periodic_linear_neighbor(std::size_t c,int n,int d,int side) {

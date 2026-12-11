@@ -70,6 +70,48 @@ void evaluate(bool cuda) {
         if (!damped) throw std::runtime_error("OE left a discontinuous component undamped");
     }
 
+    // A bound surface cell can have negative recovered gas energy while
+    // its independently advected entropy tracer supplies positive pressure.
+    model cold(width);
+    cold.initialize({0,0,0},true);
+    cold.state.resize((fields+1)*cold.span);
+    std::fill(cold.gas.begin(),cold.gas.end(),-1.0);
+    for (int m=0;m<modes;++m) for (int c=0;c<cold.cells;++c)
+        cold.state[fields*cold.span+m*cold.cells+c]=m ? 0.002/(1+m) : 0.5;
+    auto cold_block=cold.view();
+    cold_block.dual_energy=true;
+    const auto cold_initial=cold.state;
+    apply_octree_oe(MPI_COMM_SELF,reference,{cold_block},width,dx,2,dt,cuda);
+    bool tau_damped=false;
+    for (int f=0;f<=fields;++f) for (int c=0;c<cold.cells;++c) {
+        const auto at=f*cold.span+c;
+        if (cold.state[at]!=cold_initial[at])
+            throw std::runtime_error("Dual-energy OE changed a conserved mean");
+    }
+    for (int i=cold.cells;i<cold.span;++i) {
+        const double now=cold.state[fields*cold.span+i],before=cold_initial[fields*cold.span+i];
+        if (!(now>=0 && now<=before)) throw std::runtime_error("Invalid OE entropy damping");
+        tau_damped|=now<before;
+    }
+    if (!tau_damped) throw std::runtime_error("OE did not damp the entropy tracer");
+
+    // The linear limiter also reconstructs a pressure slope from tau when
+    // the conservative subtraction fails. Its CPU and CUDA paths carry the
+    // same sixth component through the troubled-cell update.
+    cold.gas.resize(cold.span);
+    cold.state=cold_initial;
+    for (int c=0;c<cold.cells;++c) cold.gas[10*cold.cells+c]=2.0;
+    cold_block=cold.view();
+    cold_block.dual_energy=true;
+    cold_block.gas_energy_eq=nullptr;
+    apply_octree_linear(MPI_COMM_SELF,reference,{cold_block},width,2,cuda);
+    for (int c=0;c<cold.cells;++c) for (int m=0;m<modes;++m) {
+        const auto i=(fields*modes+m)*cold.cells+c;
+        if (!std::isfinite(cold.state[i]) || (m==0 && cold.state[i]!=cold_initial[i])
+                || (m>=4 && cold.state[i]!=0))
+            throw std::runtime_error("Invalid dual-energy linear entropy reconstruction");
+    }
+
     // Repeat the same global mesh split over the eight children. Their faces
     // exercise real exchanges. A two-rank invocation also checks MPI packets.
     std::vector<octotiger::multigrid::mesh_block> nodes;

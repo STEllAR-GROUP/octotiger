@@ -2,6 +2,7 @@
 #include "octotiger/gravity/pan_octree_oe.hpp"
 #include <cstdio>
 #include "octotiger/unitiger/pan_linear.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 #include "octotiger/unitiger/pan_dg.hpp"
 #include "octotiger/unitiger/pan_octree_oe_kernel.hpp"
 
@@ -11,7 +12,7 @@ void apply_octree_linear(MPI_Comm comm,pan_exchange& halo,const std::vector<octr
         int n,double gamma,bool cuda) {
     const int cells=n*n*n;
     auto view=[&](const octree_oe_block& b) {
-        return linear_state{b.state,b.gas_energy,b.rho_eq,b.gas_energy_eq,std::size_t(cells),gamma};
+        return linear_state{b.state,b.gas_energy,b.rho_eq,b.gas_energy_eq,std::size_t(cells),gamma,false,b.dual_energy,b.sw1};
     };
     std::vector<std::size_t> troubled;
     for (std::size_t i=0;i<blocks.size();++i) if (blocks[i].state) {
@@ -81,21 +82,30 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
         for (int c=0;c<cells;++c) {
             const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
                 b.state[3*count+c],b.gas_energy[c]};
-            if (!stats[invalid] && !admissible_mean(mean,gamma)) {
+            const double kinetic=mean[0]>0 ?
+                0.5*(1.0/mean[0])*(mean[1]*mean[1]+mean[2]*mean[2]+mean[3]*mean[3]) :
+                std::numeric_limits<double>::quiet_NaN();
+            const double tau=b.dual_energy ? b.state[fields*count+c] : 0.0;
+            const double heat=b.dual_energy ? dual_internal_energy(mean[4],kinetic,tau,gamma,b.sw1) : mean[4]-kinetic;
+            if (b.dual_energy && dual_uses_tau(mean[4],kinetic,b.sw1))
+                stats[fields+4]+=volume*((kinetic+heat)-mean[4]);
+            const bool valid=mean[0]>0 && heat>0 && std::isfinite(mean[0]) && std::isfinite((gamma-1)*heat)
+                && std::isfinite(kinetic) && std::isfinite(mean[4])
+                && (!b.dual_energy || (tau>0 && std::isfinite(tau)));
+            if (!stats[invalid] && !valid) {
                 stats[invalid]=1;
                 const std::size_t i=&b-local.data();
                 const auto xyz=context ? context->leaf_coordinates[i] : std::array<int,3>{-1,-1,-1};
-                const double p=mean[0]!=0 ? pressure(mean,1.0/mean[0],gamma)
-                    : std::numeric_limits<double>::quiet_NaN();
+                const double p=(gamma-1)*heat;
                 int rank;
                 MPI_Comm_rank(comm,&rank);
                 std::fprintf(stderr,"Pan OE inadmissible mean rank=%d level=%d leaf=(%d,%d,%d) "
                     "cell=(%d,%d,%d) time=%.17g dt=%.17g batch_step=%d integrator=%s stage=%d "
                     "rho=%.17g mx=%.17g my=%.17g mz=%.17g conserved_energy=%.17g "
-                    "gas_energy=%.17g pressure=%.17g\n",rank,halo.level(i),xyz[0],xyz[1],xyz[2],
+                    "gas_energy=%.17g raw_internal=%.17g tau=%.17g pressure=%.17g\n",rank,halo.level(i),xyz[0],xyz[1],xyz[2],
                     c/(n*n),c/n%n,c%n,context ? context->time : 0.,dt,context ? context->step : -1,
                     context ? context->integrator : "unknown",context ? context->stage : -1,
-                    mean[0],mean[1],mean[2],mean[3],b.state[4*count+c],mean[4],p);
+                    mean[0],mean[1],mean[2],mean[3],b.state[4*count+c],mean[4],mean[4]-kinetic,tau,p);
             }
             stats[energy_scale]+=volume*std::abs(b.state[4*count+c]);
         }
@@ -147,7 +157,11 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
         for (int c=0;c<cells;++c) {
             const double mean[]={b.state[c],b.state[count+c],b.state[2*count+c],
                 b.state[3*count+c],b.gas_energy[c]};
-            const double inv_rho=1.0/mean[0], cs=std::sqrt(gamma*inv_rho*pressure(mean,inv_rho,gamma));
+            const double inv_rho=1.0/mean[0];
+            const double kinetic=0.5*inv_rho*(mean[1]*mean[1]+mean[2]*mean[2]+mean[3]*mean[3]);
+            const double heat=b.dual_energy ? dual_internal_energy(mean[4],kinetic,b.state[fields*count+c],gamma,b.sw1)
+                : mean[4]-kinetic;
+            const double cs=std::sqrt(gamma*inv_rho*((gamma-1)*heat));
             for (int d=0;d<3;++d) speeds[d*cells+c]=std::abs(mean[d+1]*inv_rho)+cs;
         }
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
@@ -165,6 +179,11 @@ void apply_octree_oe(MPI_Comm comm,pan_exchange& halo,const std::vector<octree_o
         for (int m=1;m<modes;++m) {
             const int order=degree(m,0)+degree(m,1)+degree(m,2);
             const double* factor=factors.get()+(order-1)*cells;
+            if (b.dual_energy) {
+                double* tau=b.state+(fields*modes+m)*cells;
+#pragma omp simd
+                for (int c=0;c<cells;++c) tau[c]+=factor[c]*tau[c];
+            }
             for (int f=0;f<fields;++f) {
                 const int off=(f*modes+m)*cells;
 #pragma omp simd

@@ -59,6 +59,34 @@ void check(bool cuda,int rank,int ranks) {
     }
     MPI_Allreduce(MPI_IN_PLACE,&mean_error,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
     if (mean_error>2e-15) throw std::runtime_error("incorrect AMR limiter mean");
+    // Use a physical linear field to distinguish the maximum of the four
+    // fine neighbors from their mean at an AMR face.
+    for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
+        auto& data=primitive[b];
+        for (int c=0;c<cells;++c) data[c]+=data[cells+c]+data[2*cells+c];
+        in[b].energy=data.data();
+    }
+    exchange.fill_energy_max(in);
+    double max_error=0;
+    for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
+        const double h=1.0/(n*(1<<levels[b]));
+        for (int side=0;side<6;++side) if (in[b].ghost[side]) {
+            const int a=side/2,t=(a+1)%3,u=(a+2)%3;
+            const double neighbor_h=h*(in[b].finer[side] ? 0.5 : in[b].coarser[side] ? 2 : 1);
+            for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
+                const double normal=(xyz[b][a]*n+((side&1)?n:0))*h+((side&1)?0.5:-0.5)*neighbor_h;
+                auto tangential=[&](int axis,int ij) {
+                    const double center=(xyz[b][axis]*n+ij+0.5)*h;
+                    if (in[b].coarser[side]) return (std::floor(center/neighbor_h)+0.5)*neighbor_h;
+                    return center+(in[b].finer[side] ? 0.25*h : 0.0);
+                };
+                const double expected=normal+tangential(t,i)+tangential(u,j);
+                max_error=std::max(max_error,std::abs(in[b].ghost[side][i*n+j]-expected));
+            }
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE,&max_error,1,MPI_DOUBLE,MPI_MAX,MPI_COMM_WORLD);
+    if (max_error>3.e-15) throw std::runtime_error("incorrect AMR dual-energy synchronization maximum");
     std::vector<std::vector<double>> storage(nodes.size());
     std::vector<double> rhs(fields*span),mass(span),host(fields*span);
     rhs_fn assemble=octree_rhs_simd;
@@ -67,7 +95,10 @@ void check(bool cuda,int rank,int ranks) {
 #endif
     struct retained {subcell_layout layout;std::vector<double> state,rhs;};
     std::vector<retained> fv(nodes.size());
-    for (int test=0;test<11;++test) {
+    for (int test=0;test<13;++test) {
+        const bool dual=test>=11;
+        const int nf=fields+int(dual);
+        rhs.resize(nf*span); host.resize(nf*span);
         const int scenario=test<5 ? test : test==5 ? 3 : test==7 ? 2 : 1;
         // 0 = discontinuous polynomial equilibrium on every interface,
         // 1 = nonstationary discontinuous data, 2 = uniform diode-outflow test.
@@ -81,6 +112,8 @@ void check(bool cuda,int rank,int ranks) {
             v.phi_dot=v.gas+14*span; v.g_dot=v.g; v.n=n;
             v.dx=1.0/(n*(1<<levels[b])); v.gamma=2; v.four_pi_G=1; v.outflow=true;
             v.has_reference=test<8;
+            v.dual_energy=dual;
+            if (dual) v.outflow=false;
             if (!v.has_reference) {
                 v.rho_eq=v.p_eq=v.eq_energy=v.delta_g=nullptr;
                 v.fv={};
@@ -104,6 +137,12 @@ void check(bool cuda,int rank,int ranks) {
                     for (int d=1;d<=3;++d) s[d*span+i]=((d==2 ? -1.0 : 1.0)*d*0.1)*base+shape;
                     s[4*span+i]=3*base+shape;
                     if (scenario==1) {
+                        // In the dual cases every node needs tracer pressure. A
+                        // constant tracer/mass ratio has the same modal residual.
+                        if (dual) {
+                            s[5*span+i]=0.375*s[i];
+                            s[4*span+i]=-3*base+shape;
+                        }
                         s[7*span+i]=0.5*base+shape;
                         s[14*span+i]=0.1*base+0.3*shape;
                         for (int d=0;d<3;++d) s[(8+d)*span+i]=(d-1)*0.12*base+shape;
@@ -116,18 +155,18 @@ void check(bool cuda,int rank,int ranks) {
                 auto& v=in[b];auto& data=fv[b];
                 auto& l=data.layout;
                 l.selected.clear();l.index.assign(cells,-1);
-                for (int c=0;c<cells;++c) if ((test!=8 && (c+nodes[b].position)%4==0) || test==7 || test==10) {
+                for (int c=0;c<cells;++c) if ((test!=8 && test!=11 && (c+nodes[b].position)%4==0) || test==7 || test==10) {
                     l.index[c]=int(l.selected.size());l.selected.push_back(c);
                 }
-                data.state.resize(l.selected.size()*fields*343);
+                data.state.resize(l.selected.size()*nf*343);
                 data.rhs.resize(data.state.size());
-                subcell_initialize(v.gas,v.energy,cells,l,v.gamma,data.state.data());
+                subcell_initialize(v.gas,v.energy,cells,l,v.gamma,data.state.data(),nullptr,dual);
                 v.fv={l.index.data(),l.selected.data(),int(l.selected.size()),data.state.data(),
                     nullptr,data.rhs.data()};
             }
-            exchange.prepare_fv(in,test>=8);
+            exchange.prepare_fv(in,test>=8,dual);
         }
-        exchange.fill(in,0,8,test>=8);
+        exchange.fill(in,0,8,test>=8 && !dual);
         exchange.fill(in,8,10);
         for (std::size_t b=0;b<nodes.size();++b) if (!nodes[b].refined) {
             auto& v=in[b];
@@ -140,9 +179,11 @@ void check(bool cuda,int rank,int ranks) {
             assemble(v,rhs.data(),&energy);
             v.outward_hydro=nullptr;
             for (int i=0;i<span;++i) parity=std::max(parity,std::abs(mass[i]-rhs[i]));
+            if (dual) for (int i=0;i<span;++i)
+                parity=std::max(parity,std::abs(rhs[fields*span+i]-0.375*rhs[i]));
             if (cuda) {
                 octree_rhs_simd(v,host.data(),nullptr);
-                for (int i=0;i<fields*span;++i) parity=std::max(parity,std::abs(host[i]-rhs[i]));
+                for (int i=0;i<nf*span;++i) parity=std::max(parity,std::abs(host[i]-rhs[i]));
             }
             for (int f=0;f<fields;++f) {
                 for (int c=0;c<cells;++c) defects[f]+=rhs[f*span+c]*(v.dx*v.dx*v.dx);

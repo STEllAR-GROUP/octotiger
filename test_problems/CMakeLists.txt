@@ -151,6 +151,8 @@ if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
       target_link_libraries(pan_octree_snapshot PRIVATE Silo::silo)
       set(pan_octree_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pan_octree.py
         $<TARGET_FILE:octotiger> $<TARGET_FILE:pan_octree_snapshot>)
+      add_test(NAME test_problems.pan_dual_restart COMMAND ${pan_octree_command} --dual-restart)
+      set_tests_properties(test_problems.pan_dual_restart PROPERTIES PROCESSORS 1 TIMEOUT 300 LABELS "hydro;gravity")
       add_test(NAME test_problems.pan_amr_star COMMAND ${pan_octree_command} --amr-star)
       set_tests_properties(test_problems.pan_amr_star PROPERTIES PROCESSORS 1 TIMEOUT 1800 LABELS "hydro;gravity;AMR")
       add_test(NAME test_problems.pan_octree_fv COMMAND ${pan_octree_command} --fv --nodes lobatto)

@@ -9,13 +9,13 @@ UNITIGER_HD inline double subcell_point(const double* modal,int cells,int cell,c
     return sum;
 }
 struct subcell_trace {
-    double u[fields], reference;
+    double u[fields+1], reference;
     double phi, g, dot, gdot;
 };
 
-UNITIGER_HD inline const double* compact_thermal(const subcell_view& v,int id) {
+UNITIGER_HD inline const double* compact_thermal(const subcell_view& v,int id,int stride=fields) {
     return v.gas_energy ? v.gas_energy+id*subcells_per_cell
-        : v.conserved+(id*fields+4)*subcells_per_cell;
+        : v.conserved+(id*stride+4)*subcells_per_cell;
 }
 UNITIGER_HD inline double subcell_reference_value(const octree_rhs_input& v,const double* p,int c,int sub) {
     const double value=subcell_average(p+c,v.n*v.n*v.n,sub);
@@ -31,12 +31,14 @@ UNITIGER_HD inline double subcell_reference(const octree_rhs_input& v,int c,int 
 // momentum component excludes the common hydrostatic traction, each cell
 // restores its own (1-rho_bar/rhoeq_bar) factor upon integrating the flux.
 UNITIGER_HD inline void subcell_flux(const subcell_trace& l,const subcell_trace& r,int axis,
-        double gamma,bool gravity,bool mass_only,double four_pi_G,double* f,double& pe,bool has_reference=true) {
+        double gamma,bool gravity,bool mass_only,double four_pi_G,double* f,double& pe,bool has_reference=true,
+        bool dual=false,double sw1=0.001) {
     if (gravity && has_reference) {
         equilibrium_hllc(l.u,r.u,l.reference,r.reference,axis,gamma,1.0,f);
         pe=(gamma-1)*equilibrium_face_pressure(l.reference,r.reference);
     } else {
-        hllc(l.u,r.u,axis,gamma,f);
+        if (dual) dual_hllc(l.u,r.u,axis,gamma,sw1,f);
+        else hllc(l.u,r.u,axis,gamma,f);
         pe=0;
     }
     if (gravity && !mass_only) {
@@ -46,14 +48,15 @@ UNITIGER_HD inline void subcell_flux(const subcell_trace& l,const subcell_trace&
 }
 UNITIGER_HD inline void subcell_gas_trace(const octree_rhs_input& v,int c,int id,int sub,
         const double* xyz,subcell_trace& t) {
-    const int cells=v.n*v.n*v.n;
+    const int cells=v.n*v.n*v.n,stride=fields+int(v.dual_energy);
     if (id>=0) {
-        const auto* state=v.fv.conserved+id*fields*subcells_per_cell;
+        const auto* state=v.fv.conserved+id*stride*subcells_per_cell;
         for (int f=0;f<4;++f) t.u[f]=state[f*subcells_per_cell+sub];
-        t.u[4]=compact_thermal(v.fv,id)[sub];
+        t.u[4]=compact_thermal(v.fv,id,stride)[sub];
+        if (v.dual_energy) t.u[5]=state[5*subcells_per_cell+sub];
         if (!v.euler_only && v.has_reference) t.reference=subcell_reference(v,c,sub);
     } else {
-        for (int f=0;f<fields;++f)
+        for (int f=0;f<stride;++f)
             t.u[f]=subcell_point(f==4 ? v.energy : v.gas+f*modes*cells,cells,c,xyz);
         if (!v.euler_only && v.has_reference) t.reference=v.eq_energy ? subcell_point(v.eq_energy,cells,c,xyz)
             : subcell_point(v.p_eq,cells,c,xyz)/(v.gamma-1);
@@ -73,9 +76,9 @@ UNITIGER_HD inline void subcell_internal(const octree_rhs_input& v,int id,int su
     const int c=v.fv.selected[id],stride[]={49,7,1},at[]={sub/49,sub/7%7,sub%7};
     const int cells=v.n*v.n*v.n, span=modes*cells;
     const bool gravity=!v.euler_only,mass_only=gravity && !v.phi_dot;
-    const int nf=mass_only?1:fields;
+    const int block_fields=fields+int(v.dual_energy),nf=mass_only?1:block_fields;
     const double inv_dx=subcell_width/v.dx;
-    double rhs[fields]{},xyz[3];
+    double rhs[fields+1]{},xyz[3];
     for (int d=0;d<3;++d) xyz[d]=(2*at[d]+1-subcell_width)/double(subcell_width);
     subcell_trace self;
     subcell_gas_trace(v,c,id,sub,xyz,self);
@@ -92,8 +95,9 @@ UNITIGER_HD inline void subcell_internal(const octree_rhs_input& v,int id,int su
                 subcell_gravity_trace(v,c,axis,xyz,self);
                 other.phi=self.phi;other.dot=self.dot;other.g=self.g;other.gdot=self.gdot;
             }
-            double flux[fields],pe;
-            subcell_flux(high?self:other,high?other:self,axis,v.gamma,gravity,mass_only,v.four_pi_G,flux,pe,v.has_reference);
+            double flux[fields+1],pe;
+            subcell_flux(high?self:other,high?other:self,axis,v.gamma,gravity,mass_only,
+                v.four_pi_G,flux,pe,v.has_reference,v.dual_energy,v.dual_energy_sw1);
             if (!mass_only && v.has_reference) flux[axis+1]+=(1-ratio)*pe;
             for (int f=0;f<nf;++f) rhs[f]-=sign*inv_dx*flux[f];
         }
@@ -101,7 +105,7 @@ UNITIGER_HD inline void subcell_internal(const octree_rhs_input& v,int id,int su
             rhs[axis+1]-=self.u[0]*subcell_average((v.has_reference?v.delta_g:v.g)+axis*span+c,cells,sub);
         xyz[axis]=center;
     }
-    for (int f=0;f<nf;++f) v.fv.rhs[(id*fields+f)*subcells_per_cell+sub]=rhs[f];
+    for (int f=0;f<nf;++f) v.fv.rhs[(id*block_fields+f)*subcells_per_cell+sub]=rhs[f];
 }
 struct hybrid_face {
     int self,other,id,other_id,side,axis,panel,ij,child,n;
@@ -123,7 +127,7 @@ UNITIGER_HD inline hybrid_face subcell_interface(const octree_rhs_input& v,int c
     const auto* ghost=v.ghost[side];
     return {cell,other,self_id,neighbor_id,side,axis,panel,ij,child,n,ext && !ghost,ext,
         ghost ? ghost+panel*v.trace_slots*face_modes*n*n : nullptr,
-        neighbor_id>=0 && ext ? v.fv_face[side]+neighbor_id*(v.has_reference ? fields+1 : fields)*subcell_face : nullptr};
+        neighbor_id>=0 && ext ? v.fv_face[side]+neighbor_id*(fields+int(v.has_reference || v.dual_energy))*subcell_face : nullptr};
 }
 
 UNITIGER_HD inline double halo_subface(const double* p,int slot,int ij,int n,int i,int j) {
@@ -150,10 +154,11 @@ UNITIGER_HD inline subcell_trace hybrid_trace(const octree_rhs_input& v,const hy
             : modal_subface(modal,cells,c,face.axis,high,i,j,child);
     };
     subcell_trace q;
-    for (int f=0;f<fields;++f) {
+    const int stride=fields+int(v.dual_energy);
+    for (int f=0;f<stride;++f) {
         if (ext && id>=0) q.u[f]=face.fv[f*49+bin];
-        else if (id>=0) q.u[f]=f==4 ? compact_thermal(v.fv,id)[sub] :
-            v.fv.conserved[(id*fields+f)*subcells_per_cell+sub];
+        else if (id>=0) q.u[f]=f==4 ? compact_thermal(v.fv,id,stride)[sub] :
+            v.fv.conserved[(id*stride+f)*subcells_per_cell+sub];
         else q.u[f]=val(f,f==4 ? v.energy : v.gas+f*modes*cells);
     }
     if (!v.euler_only) {
@@ -183,14 +188,20 @@ UNITIGER_HD inline void hybrid_flux(const octree_rhs_input& v,const hybrid_face&
     const bool high=face.side&1,gravity=!v.euler_only,mass_only=gravity&&!v.phi_dot;
     const auto inside=hybrid_trace(v,face,false,bin);
     if (face.wall) {
-        if (v.outflow) diode_flux(inside.u,face.axis,high,v.gamma,flux);
+        if (v.outflow) {
+            if (v.dual_energy) dual_diode_flux(inside.u,face.axis,high,v.gamma,v.dual_energy_sw1,flux);
+            else diode_flux(inside.u,face.axis,high,v.gamma,flux);
+        }
         else {
-            double reflected[fields];
-            for (int f=0;f<fields;++f) reflected[f]=inside.u[f];
+            double reflected[fields+1];
+            for (int f=0;f<fields+int(v.dual_energy);++f) reflected[f]=inside.u[f];
             reflected[face.axis+1]=-reflected[face.axis+1];
             if (gravity && v.has_reference) equilibrium_hllc(high?inside.u:reflected,high?reflected:inside.u,
                 inside.reference,inside.reference,face.axis,v.gamma,0.0,flux);
-            else hllc(high?inside.u:reflected,high?reflected:inside.u,face.axis,v.gamma,flux);
+            else if (v.dual_energy) {
+                dual_hllc(high?inside.u:reflected,high?reflected:inside.u,face.axis,v.gamma,v.dual_energy_sw1,flux);
+                flux[5]=0;
+            } else hllc(high?inside.u:reflected,high?reflected:inside.u,face.axis,v.gamma,flux);
             flux[0]=flux[4]=0;
         }
         traction=gravity && v.has_reference ? (v.gamma-1)*inside.reference : 0;
@@ -212,7 +223,7 @@ UNITIGER_HD inline void hybrid_flux(const octree_rhs_input& v,const hybrid_face&
     } else {
         const auto outside=hybrid_trace(v,face,true,bin);
         subcell_flux(high?inside:outside,high?outside:inside,face.axis,v.gamma,gravity,mass_only,v.four_pi_G,
-            flux,traction,v.has_reference);
+            flux,traction,v.has_reference,v.dual_energy,v.dual_energy_sw1);
         if (gravity && v.has_reference && !mass_only) flux[face.axis+1]+=(1-hybrid_ratio(v,face,bin))*traction;
     }
 }
@@ -237,7 +248,7 @@ UNITIGER_HD inline void hybrid_lift_fv(const octree_rhs_input& v,const hybrid_fa
         for (int j=begin_j;j<end_j;++j) if (j>=0 && j<7) sum+=flux[i*7+j];
     const double sign=(face.side&1)?-1:1,area=face.child<0 ? 1 : 0.25;
     const int sub=subcell_face_id(face.axis,face.side&1,bin/7,bin%7,-1);
-    v.fv.rhs[(face.id*fields+f)*subcells_per_cell+sub]+=sign*7*area/v.dx*sum;
+    v.fv.rhs[(face.id*(fields+int(v.dual_energy))+f)*subcells_per_cell+sub]+=sign*7*area/v.dx*sum;
 }
 
 }

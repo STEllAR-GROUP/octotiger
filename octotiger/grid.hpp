@@ -287,17 +287,20 @@ public:
 		return ((i + 3) * (INX + 6) + j + 3) * (INX + 6) + k + 3;
 	}
 	const double* hanawa_potential() const { return hanawa_phi.get(); }
-	static constexpr std::size_t pan_state_size =
+	static constexpr std::size_t pan_hydro_size =
 		std::size_t(INX)*INX*INX*octotiger::pan_dg::fields*octotiger::pan_dg::modes;
+	static std::size_t pan_state_size() {
+		return pan_hydro_size + (opts().use_pan_dual_energy() ? pan_hydro_size/octotiger::pan_dg::fields : 0);
+	}
 	auto& pan_subcells() { return pan_fv; }
 	const auto& pan_subcells() const { return pan_fv; }
 	double* pan_state() { return pan_modes.get(); }
 	const double* pan_state() const { return pan_modes.get(); }
 	double* allocate_pan_state() {
 		if (!pan_modes) {
-			pan_modes.reset(new double[pan_state_size]);
+			pan_modes.reset(new double[pan_state_size()]);
 #ifndef NDEBUG
-			std::fill_n(pan_modes.get(), pan_state_size, std::numeric_limits<double>::signaling_NaN());
+			std::fill_n(pan_modes.get(), pan_state_size(), std::numeric_limits<double>::signaling_NaN());
 #endif
 		}
 		return pan_modes.get();
@@ -514,15 +517,17 @@ void grid::load(Archive &arc, const unsigned) {
 	if (opts().use_pan_dg()) {
 		bool has_modes;
 		arc >> has_modes;
-		if (has_modes) arc >> hpx::serialization::make_array(allocate_pan_state(), pan_state_size);
+		if (has_modes) arc >> hpx::serialization::make_array(allocate_pan_state(), pan_state_size());
 		else pan_modes.reset();
 		std::size_t fv_cells;
 		arc >> fv_cells;
 		if (fv_cells>INX*INX*INX) throw std::runtime_error("Invalid Pan FV migration count");
-		pan_fv.resize(fv_cells);
+		int fv_fields = octotiger::pan_dg::fields;
+		if (fv_cells) arc >> fv_fields;
+		pan_fv.resize(fv_cells,fv_fields);
 		if (fv_cells) {
 			arc >> hpx::serialization::make_array(pan_fv.selected.data(),fv_cells);
-			arc >> hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width);
+			arc >> hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width());
 		}
 	}
 }
@@ -552,12 +557,13 @@ void grid::save(Archive &arc, const unsigned) const {
 	if (opts().use_pan_dg()) {
 		const bool has_modes = bool(pan_modes);
 		arc << has_modes;
-		if (has_modes) arc << hpx::serialization::make_array(pan_modes.get(), pan_state_size);
+		if (has_modes) arc << hpx::serialization::make_array(pan_modes.get(), pan_state_size());
 		const auto fv_cells=pan_fv.selected.size();
 		arc << fv_cells;
 		if (fv_cells) {
+			arc << pan_fv.field_count;
 			arc << hpx::serialization::make_array(pan_fv.selected.data(),fv_cells);
-			arc << hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width);
+			arc << hpx::serialization::make_array(pan_fv.values.get(),fv_cells*pan_fv.width());
 		}
 	}
 }

@@ -55,6 +55,7 @@ public:
 	int multigrid_order = 2;
 	bool multigrid_cuda = false;
 	bool pan_equilibrium_initial = false;
+	bool pan_dual_energy = true;
 	bool pan_oe = true;
     octotiger::pan_dg::time_integrator pan_time_integrator = octotiger::pan_dg::time_integrator::ssprk3;
     octotiger::pan_dg::modal_limiter pan_limiter = octotiger::pan_dg::modal_limiter::oe;
@@ -66,6 +67,10 @@ public:
 		return hydro_reconstruction == hydro_scheme::ppm4 || hydro_reconstruction == hydro_scheme::ppm4_ssprk104;
 	}
 	bool use_pan_dg() const { return hydro_reconstruction == hydro_scheme::pan_dg; }
+    bool use_pan_dual_energy() const {
+        return use_pan_dg() && pan_dual_energy && !pan_equilibrium_initial &&
+            problem != PAN_HYDROSTATIC && problem != PAN_PERTURBED;
+    }
 	int hydro_rk_stages() const {
 		return hydro_reconstruction == hydro_scheme::ppm4_ssprk104 ? hydro_scheme::ssprk104::stages :
 			use_ppm4() ? 4 : use_pan_dg() ? 3 : NRK;
@@ -262,6 +267,7 @@ public:
 		arc & hydro;
 		arc & hydro_reconstruction;
 		arc & pan_equilibrium_initial;
+		arc & pan_dual_energy;
 		arc & pan_oe;
         arc & pan_time_integrator;
         arc & pan_limiter;

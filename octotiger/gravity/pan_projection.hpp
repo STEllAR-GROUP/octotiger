@@ -18,7 +18,8 @@ double limit_positive_cell(double* state, std::size_t stride, double gamma,
 void project_star_cell(const test_problems::polytropic_star& model,
     const std::array<double,3>& relative_center, double dx, double mean_rho,
     double mean_egas, double* state, std::size_t stride, double gamma,
-    double* reference_pressure = nullptr,node_rule nodes=node_rule::legendre);
+    double* reference_pressure = nullptr,node_rule nodes=node_rule::legendre,
+    double* tracer = nullptr,double mean_tracer=0);
 
 // Limit density before applying the Poisson solve. Once phi is available,
 // thermal limiting keeps the complete density polynomial fixed and changes

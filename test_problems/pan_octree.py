@@ -58,11 +58,45 @@ def adaptive_star(config, work):
         raise ValueError(f"AMR STAR budget mass {mass_budget}, energy {energy_budget}")
 
 
+def dual_restart(config, root):
+    dt = 1.e-4
+    def run(name, steps, split=None):
+        directory = root / name
+        directory.mkdir()
+        flags = ["--hpx:threads=1", "--hpx:bind=none", "--problem=SOD", "--gravity=multigrid",
+                 "--hydro_reconstruction=pan_dg", "--min_level=0", "--max_level=0", "--unigrid=on",
+                 "--disable_diagnostics=on", "--disable_analytic=on", "--xscale=1",
+                 f"--hard_dt={dt}", f"--odt={2*dt}", f"--stop_time={steps*dt}",
+                 f"--stop_step={steps-(2 if split else 0)-1}"]
+        if split:
+            flags.append(f"--restart_filename={split}")
+        else:
+            # Force actual use of the transported tracer and prevent synchronization
+            # from masking the loss of a high mode on restart.
+            flags += ["--dual_energy_sw1=1", "--dual_energy_sw2=1", "--pan_equilibrium_initial=off"]
+        checked([config.octotiger, *flags], directory)
+        return directory / "final.silo"
+
+    full = run("full", 4)
+    resumed = run("resumed", 4, run("split", 2))
+    saved = metrics(config.checker, full, resumed)
+    budget = metrics(config.checker, root / "full" / "X.0.silo", full)
+    if (abs(saved["time"]-4*dt) > 1.e-15 or saved["modal_drift"] > 3.e-11
+            or saved["min_node_tau"] <= 0 or saved["tracer_means"] != saved["cells"]
+            or abs(budget["energy_plus_outflow_change"]) > 3.e-12):
+        raise ValueError(f"Incorrect dual-energy evolution or restart: {saved}, {budget}")
+    print("dual-energy restart", saved, "energy budget", budget["energy_plus_outflow_change"], flush=True)
+
+
 def validate(config):
     if config.cuda:
         probe = subprocess.run([config.checker, "--has-cuda"])
         if probe.returncode:
             return probe.returncode
+    if config.dual_restart:
+        with tempfile.TemporaryDirectory(prefix="octotiger-pan-dual-") as temp:
+            dual_restart(config, Path(temp))
+        return 0
     if config.amr_star:
         with tempfile.TemporaryDirectory(prefix="octotiger-pan-amr-") as temp:
             adaptive_star(config, Path(temp))
@@ -180,6 +214,7 @@ if __name__ == "__main__":
     parser.add_argument("octotiger", type=Path)
     parser.add_argument("checker", type=Path)
     parser.add_argument("--cuda", action="store_true")
+    parser.add_argument("--dual-restart", action="store_true")
     parser.add_argument("--amr-star", action="store_true")
     parser.add_argument("--integrator", choices=("ssprk54", "ssprk104", "ader"))
     parser.add_argument("--nodes", choices=("legendre", "lobatto"))

@@ -13,6 +13,8 @@ struct octree_oe_block {
     double dx{};
     bool outflow=false;
     const double* gas_energy_eq=nullptr;
+    bool dual_energy=false;
+    double sw1=0.001;
 };
 struct oe_stage_context {
     const std::vector<std::array<int,3>>& leaf_coordinates;

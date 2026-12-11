@@ -135,6 +135,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("pan_nodes", po::value<std::string>()->default_value("legendre"), "Pan four-point reconstruction nodes: legendre or lobatto")
 	("pan_fallback", po::value<std::string>()->default_value("off"), "Pan HLLC subcell fallback: off, auto, always")
 	("pan_oe", po::value<bool>(&pan_oe)->default_value(true), "Apply the Pan oscillation-eliminating filter to the perturbation after each SSPRK stage")
+	("pan_dual_energy", po::value<bool>(&pan_dual_energy)->default_value(true), "Use the advected entropy tracer for dual-energy pressure in reference-free Pan DG")
 	("pan_equilibrium_initial", po::value<bool>(&pan_equilibrium_initial)->default_value(false), "Use density and thermal pressure of the stationary ideal-gas initial model as the Pan hydrostatic reference")
 	("hydro_reconstruction", po::value<hydro_scheme::reconstruction>(&hydro_reconstruction)->default_value(hydro_scheme::legacy, "legacy"), "hydro reconstruction and time integration: legacy, ppm4 (classical RK4), ppm4_ssprk104 (SSPRK(10,4)), or pan_dg (P3 SSPRK3 with multigrid gravity)")
 	("radiation", po::value<bool>(&(opts().radiation))->default_value(false), "radiation on/off")    //
@@ -293,7 +294,8 @@ bool options::process_options(int argc, char *argv[]) {
 			vm["boundary_multipole_degree"].defaulted(), vm["multigrid_order"].defaulted(),
 			vm["hydro_reconstruction"].defaulted() && !pan_alias, vm["pan_equilibrium_initial"].defaulted(), vm["pan_oe"].defaulted(),
 			{vm["unigrid"].defaulted(), vm["reflect_bc"].defaulted(), vm["star_cell_average"].defaulted(), vm["star_fixed_refinement"].defaulted(),
-			 vm["pan_integrator"].defaulted(), vm["pan_limiter"].defaulted() && vm["pan_oe"].defaulted(), vm["pan_nodes"].defaulted(), vm["pan_fallback"].defaulted()},
+			 vm["pan_integrator"].defaulted(), vm["pan_limiter"].defaulted() && vm["pan_oe"].defaulted(), vm["pan_nodes"].defaulted(), vm["pan_fallback"].defaulted(), vm["pan_dual_energy"].defaulted(),
+             vm["dual_energy_sw1"].defaulted(), vm["dual_energy_sw2"].defaulted()},
 			vm["odt"].defaulted());
 	}
 	if (pan_equilibrium_initial && !use_pan_dg())
@@ -310,6 +312,9 @@ bool options::process_options(int argc, char *argv[]) {
                 throw std::invalid_argument("Conflicting --pan_oe and --pan_limiter selections");
         } else if (!vm["pan_oe"].defaulted()) pan_limiter=pan_oe ? modal_limiter::oe : modal_limiter::none;
         pan_oe=(pan_limiter==modal_limiter::oe);
+        if (pan_dual_energy && (!(dual_energy_sw1 >= 0 && dual_energy_sw1 <= 1) ||
+                !(dual_energy_sw2 >= 0 && dual_energy_sw2 <= 1)))
+            throw std::invalid_argument("Pan dual-energy switches must lie in [0,1]");
 		if (vm["gravity"].defaulted() && restart_filename.empty()) gravity_backend = gravity_solver::multigrid;
 		if (!hydro || !gravity || gravity_backend != gravity_solver::multigrid)
 			throw std::invalid_argument("Pan DG requires hydro and --gravity=multigrid");
@@ -437,6 +442,7 @@ bool options::process_options(int argc, char *argv[]) {
 		if (use_pan_dg()) {
             using namespace octotiger::pan_dg;
             SHOW(pan_equilibrium_initial);
+            SHOW(pan_dual_energy);
             std::cout << "pan_integrator = " << integrator_names[int(pan_time_integrator)]
                 << "\npan_limiter = " << limiter_names[int(pan_limiter)]
                 << "\npan_nodes = " << node_names[int(pan_nodes)]

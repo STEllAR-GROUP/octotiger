@@ -96,13 +96,26 @@ struct subcell_layout {
 };
 // Populate a compact selected-cell block. The five conserved fields may use
 // gravitational total energy; thermal positivity uses the gas-energy field.
+UNITIGER_HD inline double subcell_limit_density(double* u);
+
 inline bool subcell_initialize(const double* state,const double* energy,int cells,
-        const subcell_layout& layout,double gamma,double* sub,const int* retained=nullptr) {
+        const subcell_layout& layout,double gamma,double* sub,const int* retained=nullptr,bool dual_energy=false) {
+    const int nf=fields+int(dual_energy);
     bool limited=false;
     for (std::size_t id=0;id<layout.selected.size();++id) {
         const int cell=layout.selected[id];
         if (retained && retained[cell]>=0) continue;
-        auto* u=sub+id*fields*subcells_per_cell;
+        auto* u=sub+id*nf*subcells_per_cell;
+        if (dual_energy) {
+            for (int f=0;f<nf;++f)
+                subcell_project(state+f*modes*cells+cell,cells,u+f*subcells_per_cell);
+            const double density_scale=subcell_limit_density(u);
+            const double tau_scale=subcell_limit_density(u+fields*subcells_per_cell);
+            if (!(density_scale>=0 && tau_scale>=0))
+                throw std::domain_error("Inadmissible density or entropy mean before Pan FV fallback");
+            limited|=density_scale<1 || tau_scale<1;
+            continue;
+        }
         double thermal[subcells_per_cell],mean[fields];
         for (int f=0;f<fields;++f) {
             const auto* modal=state+f*modes*cells+cell;
@@ -133,9 +146,9 @@ inline bool subcell_initialize(const double* state,const double* energy,int cell
     }
     return limited;
 }
-inline void subcell_restore(const subcell_layout& layout,const double* sub,double* state,int cells,int nf=fields) {
+inline void subcell_restore(const subcell_layout& layout,const double* sub,double* state,int cells,int nf=fields,int state_fields=fields) {
     for (std::size_t id=0;id<layout.selected.size();++id)
-        for (int f=0;f<nf;++f) subcell_reconstruct(sub+(id*fields+f)*subcells_per_cell,
+        for (int f=0;f<nf;++f) subcell_reconstruct(sub+(id*state_fields+f)*subcells_per_cell,
             state+f*modes*cells+layout.selected[id],cells);
 }
 
@@ -251,13 +264,13 @@ inline void subcell_layout::choose(const double* gas,const double* energy,const 
 // subcell averages retains exactly the same total-energy convention, including
 // the periodic mean or supplied hydrostatic reference used by the caller.
 inline void subcell_thermal(const subcell_layout& layout,const double* total_modal,
-        const double* gas_modal,int cells,const double* sub,double* gas) {
+        const double* gas_modal,int cells,const double* sub,double* gas,int state_fields=fields) {
     for (std::size_t id=0;id<layout.selected.size();++id) {
         const int c=layout.selected[id];
         double correction[modes];
         for (int m=0;m<modes;++m) correction[m]=gas_modal[m*cells+c]-total_modal[m*cells+c];
         for (int s=0;s<subcells_per_cell;++s)
-            gas[id*subcells_per_cell+s]=sub[(id*fields+4)*subcells_per_cell+s]
+            gas[id*subcells_per_cell+s]=sub[(id*state_fields+4)*subcells_per_cell+s]
                 +subcell_average(correction,1,s);
     }
 }

@@ -173,11 +173,16 @@ double limit_positive_cell(double* state,std::size_t stride,double gamma,double*
 
 void project_star_cell(const test_problems::polytropic_star& model,
         const std::array<double,3>& center,double dx,double mean_rho,double mean_egas,
-        double* state,std::size_t stride,double gamma,double* reference,node_rule nodes) {
+        double* state,std::size_t stride,double gamma,double* reference,node_rule nodes,
+        double* tracer,double mean_tracer) {
     for (int i=0; i<fields*modes; ++i) state[i*stride]=0;
     auto* gas=state+4*modes*stride;
     *state=mean_rho;
     *gas=mean_egas;
+    if (tracer) {
+        *tracer=mean_tracer;
+        for (int m=1;m<modes;++m) tracer[m*stride]=0;
+    }
     const auto& atmosphere=model.atmosphere();
     if (mean_rho!=atmosphere.density || mean_egas!=atmosphere.energy) {
         for (int q=0; q<volume; ++q) {
@@ -190,6 +195,7 @@ void project_star_cell(const test_problems::polytropic_star& model,
                 const double projection=w*inv_mass(m)*b[m];
                 state[m*stride]+=projection*(sample.density-mean_rho);
                 gas[m*stride]+=projection*(sample.energy-mean_egas);
+                if (tracer) tracer[m*stride]+=projection*(sample.tracer-mean_tracer);
             }
         }
         // All three bounds are linear in (rho,E). A common contraction
@@ -227,12 +233,17 @@ void project_star_cell(const test_problems::polytropic_star& model,
             if (theta<1) {
                 scale(state,stride,retreat*theta);
                 scale(gas,stride,retreat*theta);
+                if (tracer) scale(tracer,stride,retreat*theta);
             }
         }
     }
     if (reference)
         for (int m=0; m<modes; ++m) reference[m*stride]=(gamma-1)*gas[m*stride];
-    limit_positive_cell(state,stride,gamma,reference,nodes);
+    const double theta=limit_positive_cell(state,stride,gamma,reference,nodes);
+    if (tracer) {
+        if (theta<1) scale(tracer,stride,theta);
+        limit_density_cell(tracer,stride,nodes);
+    }
 }
 
 double limit_density_cell(double* rho,std::size_t stride,node_rule nodes) {

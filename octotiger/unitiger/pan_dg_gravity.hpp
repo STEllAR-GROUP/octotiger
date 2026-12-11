@@ -31,5 +31,6 @@ void convert_energy(double* out,const double* energy,const double* rho,const dou
 // Validate gas and optional equilibrium traces. Pass two null reference fields
 // for a reference-free octree. Periodic equilibrium evolution requires both.
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
-    int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule=node_rule::legendre);
+    int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule=node_rule::legendre,
+    bool dual_energy=false,double sw1=0.001);
 }

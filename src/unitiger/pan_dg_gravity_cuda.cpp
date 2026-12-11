@@ -158,6 +158,7 @@ struct leaf_boundary {
     bool reference_energy;
     bool has_reference=true;
     bool periodic,euler_only;
+    double sw1;
     const octree_rhs_input* fv;
     bool finer[6];
 };
@@ -199,15 +200,15 @@ struct face_point {
     }
 };
 
-template<bool mass_only,bool octree>
+template<bool mass_only,bool octree,bool dual=false>
 __device__ void numerical_face(const face_point& face,const double* state,const double* gas,
         gravity_data grav,const quadrature* table,size_type cells,double mean_ratio,
         double gamma,double four_pi_G,const leaf_boundary& boundary,double* ff) {
     const int side=face.side,axis=face.axis,n=face.n;
     const bool high=side&1;
     const size_type length=modes*cells;
-        double ul[fields],ur[fields];
-        for (int f=0; f<fields; ++f) {
+        double ul[fields+int(dual)],ur[fields+int(dual)];
+        for (int f=0; f<fields+int(dual); ++f) {
             const auto* field=f==4 ? gas : state+f*length;
             ul[f]=face.value<octree>(false,field,f,table,cells);
             ur[f]=face.value<octree>(true,field,f,table,cells);
@@ -217,17 +218,22 @@ __device__ void numerical_face(const face_point& face,const double* state,const 
         const bool balanced=boundary.has_reference && boundary.reference_energy;
         if (octree && face.edge && !face.ghost && boundary.outflow) {
             const auto* inside=high ? ul : ur;
-            diode_flux(inside,axis,high,gamma,ff);
+            if constexpr (dual) dual_diode_flux(inside,axis,high,gamma,boundary.sw1,ff);
+            else diode_flux(inside,axis,high,gamma,ff);
             if (balanced) {
                 const double ref=high ? pl : pr,v=inside[axis+1];
                 const double advective=(high ? v : -v)<0 ? 0.0 : v*v/inside[0];
                 ff[axis+1]=advective+pressure_perturbation(inside,ref,gamma)+(1-mean_ratio)*(gamma-1)*ref;
             }
         } else {
-            if (balanced) equilibrium_hllc(ul,ur,pl,pr,axis,gamma,mean_ratio,ff);
+            if constexpr (dual) dual_hllc(ul,ur,axis,gamma,boundary.sw1,ff);
+            else if (balanced) equilibrium_hllc(ul,ur,pl,pr,axis,gamma,mean_ratio,ff);
             else if (boundary.euler_only || !boundary.has_reference) hllc(ul,ur,axis,gamma,ff);
             else gravity_hllc(ul,ur,pl,pr,axis,gamma,ff);
-            if (octree && face.edge && !face.ghost) ff[0]=ff[4]=0;
+            if (octree && face.edge && !face.ghost) {
+                ff[0]=ff[4]=0;
+                if constexpr (dual) ff[5]=0;
+            }
         }
         if constexpr (!mass_only) {
             if (boundary.euler_only) return;
@@ -262,10 +268,10 @@ __device__ void numerical_face(const face_point& face,const double* state,const 
 
 // One block owns the four fine panels of a single coarse cell face. Both
 // sides integrate the same ordered Riemann states at the same physical nodes.
-template<bool mass_only>
+template<bool mass_only,bool dual=false>
 __global__ void add_mortar(const double* state,const double* gas,double* rhs,gravity_data grav,
         leaf_boundary boundary,int side,int n,size_type cells,double inv_dx,double gamma,double four_pi_G) {
-    constexpr int nf=mass_only ? 1 : fields;
+    constexpr int nf=mass_only ? 1 : fields+int(dual);
     __shared__ double fluxes[nf][4*face_nodes];
     const int tid=threadIdx.x,ij=blockIdx.x,axis=side/2,a=(axis+1)%3,b=(axis+2)%3;
     const bool high=side&1;
@@ -279,10 +285,10 @@ __global__ void add_mortar(const double* state,const double* gas,double* rhs,gra
         const auto* ghost=boundary.trace[side]+panel*boundary.trace_slots*face_modes*n*n;
         face_point point{size_type(cell),size_type(cell),0,0,axis,side,p,id,n,true,ghost,child};
         const double ratio=mass_only || boundary.euler_only || !boundary.has_reference ? 1 : state[cell]/grav.rho_eq[cell];
-        double ff[fields];
+        double ff[fields+int(dual)];
         if (boundary.fv && subcell_interface(*boundary.fv,cell,side,child).active())
             for (int f=0;f<nf;++f) ff[f]=0;
-        else numerical_face<mass_only,true>(point,state,gas,grav,leaf_table(boundary.rule),cells,ratio,gamma,four_pi_G,boundary,ff);
+        else numerical_face<mass_only,true,dual>(point,state,gas,grav,leaf_table(boundary.rule),cells,ratio,gamma,four_pi_G,boundary,ff);
         for (int f=0;f<nf;++f) fluxes[f][tid]=(high ? -1 : 1)*weight(p/nq,boundary.rule)*weight(p%nq,boundary.rule)*ff[f]/16;
     }
     __syncthreads();
@@ -299,11 +305,11 @@ __global__ void add_mortar(const double* state,const double* gas,double* rhs,gra
     }
 }
 
-template<bool mass_only,bool octree=false>
+template<bool mass_only,bool octree=false,bool dual=false>
 __global__ void stage(const double* state, const double* gas, const double* base, double* next,
         const quadrature* table, gravity_data grav, int n, size_type cells, double inv_dx,
         double gamma, double four_pi_G, double dt, double beta, leaf_boundary boundary={}) {
-    constexpr int nf=mass_only ? 1 : fields;
+    constexpr int nf=mass_only ? 1 : fields+int(dual);
     __shared__ double volume[3][nf][volume_nodes], surface[nf][surface_nodes];
     __shared__ double source[mass_only ? 1 : 3][mass_only ? 1 : volume_nodes];
     const unsigned q=threadIdx.x;
@@ -320,13 +326,19 @@ __global__ void stage(const double* state, const double* gas, const double* base
             for (int d=0; d<3; ++d)
                 volume[d][0][q]=evaluate(state+(d+1)*length,*table,cells,c,q)*table->w[q];
         } else {
-            double u[fields];
+            double u[fields+int(dual)];
             for (int f=0; f<fields-1; ++f) u[f]=evaluate(state+f*length,*table,cells,c,q);
             u[4]=evaluate(gas,*table,cells,c,q);
+            double inv,p;
+            if constexpr (dual) {
+                u[5]=evaluate(state+5*length,*table,cells,c,q);
+                inv=1.0/u[0]; p=dual_pressure(u,inv,gamma,boundary.sw1);
+            }
             if (boundary.euler_only) {
                 for (int d=0;d<3;++d) {
-                    double fv[fields];
-                    flux(u,d,gamma,fv);
+                    double fv[nf];
+                    if constexpr (dual) dual_flux(u,d,inv,p,fv);
+                    else flux(u,d,gamma,fv);
                     source[d][q]=0;
                     for (int f=0;f<nf;++f) volume[d][f][q]=fv[f]*table->w[q];
                 }
@@ -339,8 +351,9 @@ __global__ void stage(const double* state, const double* gas, const double* base
             const double phi=evaluate(grav.phi,*table,cells,c,q);
             const double phi_dot=evaluate(grav.phi_dot,*table,cells,c,q);
             for (int d=0; d<3; ++d) {
-                double fv[fields];
-                flux(u,d,gamma,fv);
+                double fv[nf];
+                if constexpr (dual) dual_flux(u,d,inv,p,fv);
+                else flux(u,d,gamma,fv);
                 const double gd=boundary.has_reference ? evaluate(grav.g_delta+d*length,*table,cells,c,q) : 0.;
                 const double g=(octree ? 0.0 : gd)+evaluate(grav.g_eq+d*length,*table,cells,c,q);
                 const double gdot=evaluate(grav.g_dot+d*length,*table,cells,c,q);
@@ -368,11 +381,11 @@ __global__ void stage(const double* state, const double* gas, const double* base
             face.ghost=boundary.trace[side];
             face.ij=coordinate(c,n,(axis+1)%3)*n+coordinate(c,n,(axis+2)%3);
         }
-        double ff[fields];
+        double ff[fields+int(dual)];
         if (octree && ((face.edge && boundary.finer[side]) ||
                 (boundary.fv && subcell_interface(*boundary.fv,int(c),side).active()))) {
             for (int f=0;f<nf;++f) ff[f]=0;
-        } else numerical_face<mass_only,octree>(face,state,gas,grav,table,cells,mean_ratio,
+        } else numerical_face<mass_only,octree,dual>(face,state,gas,grav,table,cells,mean_ratio,
             gamma,four_pi_G,boundary,ff);
         for (int f=0; f<nf; ++f) surface[f][q]=table->face_w[q]*ff[f];
     }
@@ -418,26 +431,26 @@ __global__ void fv_internal(octree_rhs_input leaf) {
     for (int s=threadIdx.x;s<343;s+=blockDim.x) subcell_internal(leaf,id,s);
 }
 __global__ void fv_faces(octree_rhs_input v,int side,double* rhs,double* escaped,double* hydro) {
-    const int cell=blockIdx.x,tid=threadIdx.x,nf=v.euler_only || v.phi_dot ? 5 : 1;
+    const int cell=blockIdx.x,tid=threadIdx.x,nf=v.euler_only || v.phi_dot ? fields+int(v.dual_energy) : 1;
     const int cells=v.n*v.n*v.n;
     const auto base=subcell_interface(v,cell,side);
     const bool split=base.external && v.finer[side];
-    __shared__ double data[fields][49],normal[49];
+    __shared__ double data[fields+1][49],normal[49];
     for (int k=0;k<(split?4:1);++k) {
         const auto face=split?subcell_interface(v,cell,side,k):base;
         if (!face.active()) continue;
         if (tid<49) {
-            double f[fields],pe;
+            double f[fields+1],pe;
             hybrid_flux(v,face,tid,f,pe);
             for (int a=0;a<nf;++a) data[a][tid]=f[a];
-            if (face.wall && hydro && nf==5) normal[tid]=f[face.axis+1]+hybrid_ratio(v,face,tid)*pe;
+            if (face.wall && hydro && nf>1) normal[tid]=f[face.axis+1]+hybrid_ratio(v,face,tid)*pe;
         }
         __syncthreads();
         if (face.id>=0) {
             for (int i=tid;i<nf*49;i+=blockDim.x)
                 hybrid_lift_fv(v,face,data[i/49],i/49,i%49);
         } else if (tid<nf*modes) hybrid_lift_dg(v,face,data[tid/modes],tid/modes,tid%modes,rhs);
-        if (face.wall && nf==fields && ((tid==4 && escaped)||(tid<4 && hydro))) {
+        if (face.wall && nf>1 && ((tid==4 && escaped)||(tid<4 && hydro))) {
             double sum=0;const auto* row=tid==face.axis+1?normal:data[tid];
             for (int b=0;b<49;++b) sum+=row[b];
             const double w=(side&1 ? 1 : -1)*v.dx*v.dx/49;
@@ -447,13 +460,14 @@ __global__ void fv_faces(octree_rhs_input v,int side,double* rhs,double* escaped
     }
 }
 __global__ void fv_restore_rhs(octree_rhs_input v,double* rhs) {
-    const int id=blockIdx.x,tid=threadIdx.x,nf=v.euler_only || v.phi_dot ? 5 : 1;
-    __shared__ double means[fields];
-    if (tid<nf) means[tid]=subcell_mean(v.fv.rhs+(id*fields+tid)*343);
+    const int id=blockIdx.x,tid=threadIdx.x,stride=fields+int(v.dual_energy);
+    const int nf=v.euler_only || v.phi_dot ? stride : 1;
+    __shared__ double means[fields+1];
+    if (tid<nf) means[tid]=subcell_mean(v.fv.rhs+(id*stride+tid)*343);
     __syncthreads();
     if (tid>=nf*modes) return;
     const int f=tid/modes,m=tid%modes;
-    const auto* sub=v.fv.rhs+(id*fields+f)*343;
+    const auto* sub=v.fv.rhs+(id*stride+f)*343;
     const double mean=means[f];
     double result=mean;
     if (m) {
@@ -820,12 +834,22 @@ void octree_ldg_action_cuda(const double* phi,const double* g,const ldg_octree_t
 }
 
 namespace {
+template<bool mass_only,bool dual>
+void launch_leaf_dg(const octree_rhs_input& leaf,double* rhs,const leaf_boundary& boundary,
+        gravity_data grav,size_type cells) {
+    stage<mass_only,true,dual><<<cells,threads>>>(leaf.gas,leaf.energy,nullptr,rhs,nullptr,
+        grav,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
+    for (int side=0;side<6;++side) if (leaf.finer[side])
+        add_mortar<mass_only,dual><<<leaf.n*leaf.n,threads>>>(leaf.gas,leaf.energy,rhs,grav,
+            boundary,side,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G);
+}
 void launch_leaf(const octree_rhs_input& leaf,double* rhs,double* escaped,double* hydro) {
     const size_type cells=size_type(leaf.n)*leaf.n*leaf.n;
     const bool mass_only=!leaf.euler_only && !leaf.phi_dot;
     leaf_boundary boundary{};
     boundary.rule=leaf.nodes;boundary.outflow=leaf.outflow;boundary.periodic=leaf.periodic;
     boundary.has_reference=leaf.has_reference;boundary.trace_slots=leaf.trace_slots;
+    boundary.sw1=leaf.dual_energy_sw1;
     boundary.reference_energy=leaf.eq_energy!=nullptr;boundary.euler_only=leaf.euler_only;
     boundary.outward=escaped;boundary.outward_hydro=hydro;
     bool hybrid=leaf.fv.count>0;
@@ -841,16 +865,11 @@ void launch_leaf(const octree_rhs_input& leaf,double* rhs,double* escaped,double
     }
     gravity_data grav{leaf.rho_eq,leaf.eq_energy?leaf.eq_energy:leaf.p_eq,leaf.phi,
         leaf.delta_g,leaf.g,leaf.phi_dot,leaf.g_dot};
-    if (mass_only) stage<true,true><<<cells,threads>>>(leaf.gas,leaf.energy,nullptr,rhs,nullptr,
-        grav,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
-    else stage<false,true><<<cells,threads>>>(leaf.gas,leaf.energy,nullptr,rhs,nullptr,
-        grav,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G,0,0,boundary);
-    for (int side=0;side<6;++side) if (leaf.finer[side]) {
-        if (mass_only) add_mortar<true><<<leaf.n*leaf.n,threads>>>(leaf.gas,leaf.energy,rhs,grav,boundary,
-            side,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G);
-        else add_mortar<false><<<leaf.n*leaf.n,threads>>>(leaf.gas,leaf.energy,rhs,grav,boundary,
-            side,leaf.n,cells,1/leaf.dx,leaf.gamma,leaf.four_pi_G);
-    }
+    if (leaf.dual_energy) {
+        if (mass_only) launch_leaf_dg<true,true>(leaf,rhs,boundary,grav,cells);
+        else launch_leaf_dg<false,true>(leaf,rhs,boundary,grav,cells);
+    } else if (mass_only) launch_leaf_dg<true,false>(leaf,rhs,boundary,grav,cells);
+    else launch_leaf_dg<false,false>(leaf,rhs,boundary,grav,cells);
     if (hybrid) {
         if (leaf.fv.count) fv_internal<<<leaf.fv.count,threads>>>(leaf);
         for (int side=0;side<6;++side) fv_faces<<<cells,threads>>>(leaf,side,rhs,escaped,hydro);
@@ -865,19 +884,20 @@ void octree_rhs_cuda_device(const octree_rhs_input& leaf,double* rhs) {
 void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
     const size_type cells=size_type(leaf.n)*leaf.n*leaf.n,length=modes*cells;
     const bool mass_only=!leaf.euler_only && !leaf.phi_dot;
-    const size_type output_length=(mass_only?1:fields)*length;
+    const int nf=fields+int(leaf.dual_energy);
+    const size_type output_length=(mass_only?1:nf)*length;
     const size_type slot=face_modes*leaf.n*leaf.n;
-    const int slots=leaf.euler_only ? 5 : mass_only ? 5+int(leaf.has_reference) : trace_fields;
+    const int slots=leaf.euler_only ? nf : mass_only ? fields+int(leaf.has_reference || leaf.dual_energy) : trace_fields;
     const size_type trace_length=slots*slot;
-    const size_type fv_face_width=(fields+int(leaf.has_reference))*subcell_face;
+    const size_type fv_face_width=(fields+int(leaf.has_reference || leaf.dual_energy))*subcell_face;
     const size_type fv_count=size_type(leaf.fv.count)*subcells_per_cell;
     const bool reference=!leaf.euler_only && leaf.has_reference;
     const bool gravity_fields=!leaf.euler_only && !mass_only;
-    const size_type source_fields=5+int(reference)+int(gravity_fields)*(8+4*int(reference));
+    const size_type source_fields=nf+int(reference)+int(gravity_fields)*(8+4*int(reference));
     size_type size=source_fields*length+output_length;
     if (!mass_only && outward) size+=cells;
     if (!mass_only && leaf.outward_hydro) size+=4*cells;
-    size+=fv_count*(fields*2+(leaf.fv.gas_energy?1:0));
+    size+=fv_count*(nf*2+(leaf.fv.gas_energy?1:0));
     if (leaf.fv.reference_scale) size+=leaf.fv.count;
     size_type integers=(leaf.fv.index?cells:0)+leaf.fv.count;
     for (int s=0;s<6;++s) {
@@ -902,6 +922,9 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
     };
     octree_rhs_input v=leaf;v.trace_slots=slots;
     v.gas=upload(leaf.gas,4*length);v.energy=upload(leaf.energy,length);
+    // Device gas has the same offsets as the RK state. Field 4 on device
+    // already contains the recovered gas energy used by every flux.
+    if (leaf.dual_energy) upload(leaf.gas+5*length,length);
     if (reference) {
         if (leaf.eq_energy) v.eq_energy=upload(leaf.eq_energy,length);
         else v.p_eq=upload(leaf.p_eq,length);
@@ -918,9 +941,9 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
     if (leaf.fv.count) {
         v.fv.selected=upload_index(leaf.fv.selected,leaf.fv.count);
         if (leaf.fv.reference_scale) v.fv.reference_scale=upload(leaf.fv.reference_scale,leaf.fv.count);
-        v.fv.conserved=upload(leaf.fv.conserved,fields*fv_count);
+        v.fv.conserved=upload(leaf.fv.conserved,nf*fv_count);
         if (leaf.fv.gas_energy) v.fv.gas_energy=upload(leaf.fv.gas_energy,fv_count);
-        v.fv.rhs=cursor;cursor+=fields*fv_count;
+        v.fv.rhs=cursor;cursor+=nf*fv_count;
     }
     for (int s=0;s<6;++s) {
         const int pieces=leaf.finer[s]?4:1;
@@ -951,8 +974,8 @@ void octree_rhs_cuda(const octree_rhs_input& leaf,double* rhs,double* outward) {
         check(cudaMemcpy(leaf.outward_hydro+f,sums,sizeof(double),cudaMemcpyDeviceToHost));
     }
     if (leaf.fv.count) {
-        const size_type pitch=fields*subcells_per_cell*sizeof(double);
-        check(cudaMemcpy2D(leaf.fv.rhs,pitch,v.fv.rhs,pitch,(mass_only?1:fields)*343*sizeof(double),
+        const size_type pitch=nf*subcells_per_cell*sizeof(double);
+        check(cudaMemcpy2D(leaf.fv.rhs,pitch,v.fv.rhs,pitch,(mass_only?1:nf)*343*sizeof(double),
             leaf.fv.count,cudaMemcpyDeviceToHost));
     }
     check(cudaMemcpy(rhs,output,output_length*sizeof(double),cudaMemcpyDeviceToHost));

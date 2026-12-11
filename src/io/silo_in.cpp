@@ -74,13 +74,14 @@ static int timestamp;
 static int steps_elapsed;
 static DBfile *db_;
 static bool import_fv_initial;
+static bool has_pan_tau_modes;
 static dir_map_type node_dir_;
 
 #define SILO_TEST(i) \
 	if( i != 0 ) printf( "SILO call failed at %i\n", __LINE__ );
 
 void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gravity, bool read_boundary_degree,
-	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,8> read_pan_grid,
+	bool read_multigrid_order, bool read_hydro_reconstruction, bool read_pan_equilibrium_initial, bool read_pan_oe, std::array<bool,11> read_pan_grid,
 	bool read_output_dt) {
 	const auto func = [&]() {
 		const std::unique_ptr<DBfile, decltype(&DBClose)> opened_db(
@@ -173,6 +174,15 @@ void load_options_from_silo(std::string fname, DBfile *existing_db, bool read_gr
 			opts().problem = problem_type(ri(db, "problem"));
 			if (opts().use_pan_dg() && DBInqVarExists(db,"pan_equilibrium_initial")) {
                 // Earlier Pan checkpoints used reflecting, uniform meshes exclusively.
+                if (read_pan_grid[8]) opts().pan_dual_energy=read_switch("pan_dual_energy",1);
+                auto read_threshold=[&](int flag,const char* name,real& value) {
+                    if (read_pan_grid[flag] && DBInqVarExists(db,name) &&
+                            (DBGetVarType(db,name)!=DB_DOUBLE || DBGetVarLength(db,name)!=1 ||
+                                DBReadVar(db,name,&value)!=0))
+                        throw std::runtime_error(std::string("Invalid Pan checkpoint threshold ")+name);
+                };
+                read_threshold(9,"dual_energy_sw1",opts().dual_energy_sw1);
+                read_threshold(10,"dual_energy_sw2",opts().dual_energy_sw2);
                 if (read_pan_grid[0]) opts().unigrid=read_switch("pan_unigrid",1);
                 if (read_pan_grid[1]) opts().reflect_bc=read_switch("pan_reflect_bc",1);
                 if (read_pan_grid[2]) opts().star_cell_average=read_switch("pan_star_cell_average",0);
@@ -234,6 +244,13 @@ void load_open(std::string fname, dir_map_type map) {
 //		printf("rotational_time = %e\n", silo_output_rotation_time());
 		silo_output_time() /= opts().code_to_s;
 		import_fv_initial = false;
+		has_pan_tau_modes = DBInqVarExists(db_,"pan_dg_tau_modes");
+		if (has_pan_tau_modes) {
+			int modes=0;
+			if (DBGetVarType(db_,"pan_dg_tau_modes")!=DB_INT || DBGetVarLength(db_,"pan_dg_tau_modes")!=1 ||
+				DBReadVar(db_,"pan_dg_tau_modes",&modes)!=0 || modes!=octotiger::pan_dg::modes)
+				throw std::runtime_error("Invalid Pan DG tracer shape in "+fname);
+		}
 		if (opts().use_pan_dg()) {
 			const auto scheme = DBInqVarExists(db_, "hydro_reconstruction") ?
 				read_silo_var<integer>{}(db_, "hydro_reconstruction") : integer(hydro_scheme::legacy);
@@ -302,6 +319,16 @@ void node_server::reconstruct_tree() {
 					throw std::runtime_error("Invalid or missing Pan DG coefficients in " + this_file + ":" + path);
 				}
 				try {
+					if (opts().use_pan_dual_energy() && has_pan_tau_modes) {
+						const auto tracer_path=suffix+"/pan_dg_tau";
+						int shape[2];
+						if (!DBInqVarExists(db,tracer_path.c_str()) ||
+							DBGetVarType(db,tracer_path.c_str())!=DB_DOUBLE ||
+							DBGetVarDims(db,tracer_path.c_str(),2,shape)!=2 ||
+							shape[0]!=INX*INX*INX || shape[1]!=octotiger::pan_dg::modes ||
+							DBReadVar(db,tracer_path.c_str(),grid_ptr->pan_state()+grid::pan_hydro_size)!=0)
+							throw std::runtime_error("Invalid or missing Pan DG entropy tracer in "+this_file+":"+tracer_path);
+					}
 					octotiger::pan_dg::read_fv_state(db,suffix,INX*INX*INX,grid_ptr->pan_subcells());
 				} catch (...) {
 					DBClose(db);
@@ -338,6 +365,14 @@ void node_server::reconstruct_tree() {
 			grid_ptr->set_outflow(std::move(outflow));
 		}
 		grid_ptr->rho_from_species();
+		if (opts().use_pan_dg() && opts().use_pan_dual_energy() && !import_fv_initial && !has_pan_tau_modes) {
+			// Five-field Pan checkpoints published a cell-mean tau only.
+			constexpr int cells=INX*INX*INX;
+			double* tracer=grid_ptr->pan_state()+grid::pan_hydro_size;
+			for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k)
+				tracer[(i*INX+j)*INX+k]=grid_ptr->get_field(tau_i)[hindex(i+H_BW,j+H_BW,k+H_BW)];
+			std::fill_n(tracer+cells,(octotiger::pan_dg::modes-1)*cells,0.);
+		}
 	}
 	current_time = silo_output_time();
 	rotational_time = silo_output_rotation_time();

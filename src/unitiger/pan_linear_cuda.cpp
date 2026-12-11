@@ -46,7 +46,7 @@ void limit_linear_periodic_cuda(double* state,double*,int n,double gamma,bool ce
 }
 
 void limit_linear_leaf_cuda(linear_state host,const double* means,const linear_leaf_faces& halo,int n) {
-    const auto span=modes*host.cells, dofs=fields*span, plane=std::size_t(fields)*n*n;
+    const auto span=modes*host.cells, dofs=(fields+int(host.dual_energy))*span, plane=std::size_t(fields)*n*n;
     auto faces=halo;
     auto size=dofs+fields*host.cells+span*(int(host.rho_eq!=nullptr)+int(host.gas_eq!=nullptr)+int(host.gas_energy!=nullptr));
     for (auto* face:halo.ghost) if (face) size+=plane;
@@ -61,7 +61,7 @@ void limit_linear_leaf_cuda(linear_state host,const double* means,const linear_l
         return target;
     };
     const linear_state v{upload(host.state,dofs),upload(host.gas_energy,span),upload(host.rho_eq,span),
-        upload(host.gas_eq,span),host.cells,host.gamma};
+        upload(host.gas_eq,span),host.cells,host.gamma,host.cell_major,host.dual_energy,host.sw1};
     const double* device_means=upload(means,fields*host.cells);
     for (int f=0;f<6;++f) faces.ghost[f]=upload(halo.ghost[f],plane);
     linear_leaf_kernel<<<(host.cells+127)/128,128>>>(v,device_means,faces,n);

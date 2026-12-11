@@ -75,14 +75,18 @@ UNITIGER_HD inline T pressure(const T* u, T inv_rho, double gamma) {
 }
 
 template<class T>
-UNITIGER_HD inline void flux(const T* u, int axis, double gamma, T* f) {
-    const T inv_rho = T(1.0)/u[0];
+UNITIGER_HD inline void flux_pressure(const T* u, int axis, T inv_rho, T p, T* f) {
     const T normal = u[axis+1]*inv_rho;
-    const T p = pressure(u,inv_rho,gamma);
     f[0] = u[axis+1];
     for (int d=1; d<=3; ++d) f[d] = normal*u[d];
     f[axis+1] += p;
     f[4] = normal*(u[4]+p);
+}
+
+template<class T>
+UNITIGER_HD inline void flux(const T* u, int axis, double gamma, T* f) {
+    const T inv=T(1.0)/u[0];
+    flux_pressure(u,axis,inv,pressure(u,inv,gamma),f);
 }
 
 // Pan et al., JCP 556 (2026) 114807, sect. 3.2, equations (3.4)-(3.7).
@@ -99,8 +103,8 @@ UNITIGER_HD inline void hllc_pressure(const T* l,const T* r,int axis,double gamm
     const T sr = select(vl+cl > vr+cr, vl+cl, vr+cr);
 
     if constexpr (!balanced && std::is_arithmetic_v<T>) {
-        if (sl >= 0.0) { flux(l,axis,gamma,f); return; }
-        if (sr <= 0.0) { flux(r,axis,gamma,f); return; }
+        if (sl >= 0.0) { flux_pressure(l,axis,il,pl,f); return; }
+        if (sr <= 0.0) { flux_pressure(r,axis,ir,pr,f); return; }
     }
 
     const T ql = l[0]*(sl-vl), qr = r[0]*(sr-vr);

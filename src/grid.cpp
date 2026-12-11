@@ -832,7 +832,7 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 	for (integer dim = 0; dim != NDIM; ++dim) {
 		size *= (ub[dim] - lb[dim]);
 	}
-	data.reserve(size+(pan_state() ? pan_state_size : 0));
+	data.reserve(size+(pan_state() ? pan_state_size() : 0));
 
 	for (integer f = 0; f < opts().n_fields; f++) {
 		const auto &u = U[f];
@@ -861,17 +861,21 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 	}
 	if (pan_state()) {
 		using namespace octotiger::pan_dg;
+		const bool dual=opts().use_pan_dual_energy();
 		constexpr int cells = INX*INX*INX;
 		const auto offset = data.size();
-		data.resize(offset+pan_state_size, 0.0);
+		data.resize(offset+pan_state_size(), 0.0);
 		for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k) {
 			const int x=i+lb[0]-2*H_BW, y=j+lb[1]-2*H_BW, z=k+lb[2]-2*H_BW;
 			const int parent=((x/2)*INX+y/2)*INX+z/2, child=(i*INX+j)*INX+k;
 			double* out=data.data()+offset+child;
-			for (int f=0;f<fields;++f)
+			for (int f=0;f<fields+int(dual);++f)
 				transfer_cell<true>((x%2)+2*(y%2)+4*(z%2),pan_state()+f*modes*cells+parent,
 					cells,out+f*modes*cells,cells);
-			limit_positive_cell(out,cells,get_fgamma(),nullptr,opts().pan_nodes);
+			if (dual) {
+				limit_density_cell(out,cells,opts().pan_nodes);
+				limit_density_cell(out+fields*modes*cells,cells,opts().pan_nodes);
+			} else limit_positive_cell(out,cells,get_fgamma(),nullptr,opts().pan_nodes);
 			const int h=hindex(x/2+H_BW,y/2+H_BW,z/2+H_BW);
 			data[pot_i*cells+child]=U[pot_i][h]*(out[0]/U[rho_i][h]);
 			data[rho_i*cells+child]=data[spc_i*cells+child]=out[0];
@@ -879,10 +883,10 @@ std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const s
 			for (int d=0;d<3;++d) {
 				const double momentum=out[(d+1)*modes*cells];
 				data[(sx_i+d)*cells+child]=momentum;
-				thermal-=0.5*momentum*momentum/out[0];
+				if (!dual) thermal-=0.5*momentum*momentum/out[0];
 			}
 			data[egas_i*cells+child]=out[4*modes*cells];
-			data[tau_i*cells+child]=std::pow(thermal,1/get_fgamma());
+			data[tau_i*cells+child]=dual ? out[fields*modes*cells] : std::pow(thermal,1/get_fgamma());
 		}
 	}
 	return data;
@@ -892,7 +896,7 @@ std::vector<real> grid::get_restrict() const {
 	PROFILE();
 	integer Size = opts().n_fields * INX * INX * INX / NCHILD + opts().n_fields;
 	std::vector<real> data;
-	data.reserve(Size+(pan_state() ? pan_state_size/NCHILD : 0));
+	data.reserve(Size+(pan_state() ? pan_state_size()/NCHILD : 0));
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		for (integer i = H_BW; i < H_NX - H_BW; i += 2) {
 			for (integer j = H_BW; j < H_NX - H_BW; j += 2) {
@@ -915,19 +919,26 @@ std::vector<real> grid::get_restrict() const {
 	}
 	if (pan_state()) {
 		using namespace octotiger::pan_dg;
+		const bool dual=opts().use_pan_dual_energy();
 		constexpr int cells=INX*INX*INX, width=INX/2, coarse=cells/8;
 		const auto offset=data.size();
-		data.resize(offset+pan_state_size/8,0.0);
+		data.resize(offset+pan_state_size()/8,0.0);
 		for (int i=0;i<INX;++i) for (int j=0;j<INX;++j) for (int k=0;k<INX;++k) {
 			const int child=(i*INX+j)*INX+k, parent=(i/2*width+j/2)*width+k/2;
-			for (int f=0;f<fields;++f)
+			for (int f=0;f<fields+int(dual);++f)
 				transfer_cell<false>((i%2)+2*(j%2)+4*(k%2),pan_state()+f*modes*cells+child,cells,
 					data.data()+offset+f*modes*coarse+parent,coarse);
 		}
 		// L² restriction preserves each mean but can undershoot on coarse
 		// reconstruction points, including a checkpoint written at regrid.
-		for (int parent=0;parent<coarse;++parent)
-			limit_positive_cell(data.data()+offset+parent,coarse,get_fgamma(),nullptr,opts().pan_nodes);
+		for (int parent=0;parent<coarse;++parent) {
+			double* out=data.data()+offset+parent;
+			if (dual) {
+				limit_density_cell(out,coarse,opts().pan_nodes);
+				limit_density_cell(out+fields*modes*coarse,coarse,opts().pan_nodes);
+				data[tau_i*coarse+parent]=out[fields*modes*coarse];
+			} else limit_positive_cell(out,coarse,get_fgamma(),nullptr,opts().pan_nodes);
+		}
 	}
 	for (integer field = 0; field != opts().n_fields; ++field) {
 		data.push_back(U_out[field]);
@@ -955,13 +966,14 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 	}
 	if (data.size()>std::size_t(index+opts().n_fields)) {
 		constexpr int cells=INX*INX*INX, half=INX/2;
-		if (data.size()!=index+pan_state_size/8+opts().n_fields)
+		if (data.size()!=index+pan_state_size()/8+opts().n_fields)
 			throw std::runtime_error("Invalid restricted Pan coefficient count");
 		// The new parent owns a different subcell partition. Its conservative
 		// P3 restriction supplies the initial data if this region reenters FV.
 		pan_subcells().resize(0);
 		double* out=allocate_pan_state();
-		for (int fm=0;fm<octotiger::pan_dg::fields*octotiger::pan_dg::modes;++fm)
+		const int modal_fields=pan_state_size()/cells;
+		for (int fm=0;fm<modal_fields;++fm)
 			for (int i=0;i<half;++i) for (int j=0;j<half;++j) {
 				std::copy_n(data.data()+index,half,out+fm*cells+((i+i0)*INX+j+j0)*INX+k0);
 				index+=half;
@@ -1226,10 +1238,10 @@ void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflo
 		}
 	}
 	if (data.size()>std::size_t(index)) {
-		if (data.size()!=index+pan_state_size)
+		if (data.size()!=index+pan_state_size())
 			throw std::runtime_error("Invalid prolonged Pan coefficient count");
 		pan_subcells().resize(0);
-		std::copy_n(data.data()+index,pan_state_size,allocate_pan_state());
+		std::copy_n(data.data()+index,pan_state_size(),allocate_pan_state());
 	}
 
 }

@@ -29,7 +29,7 @@ const double* field(const octree_rhs_input& in,int slot,int normal,std::size_t s
     if (slot<4) return in.gas+slot*span;
     switch (slot) {
         case 4: return in.energy;
-        case 5: return in.eq_energy ? in.eq_energy : in.p_eq;
+        case 5: return in.dual_energy ? in.gas+fields*span : (in.eq_energy ? in.eq_energy : in.p_eq);
         case 6: return in.phi;
         case 7: return in.g+normal*span;
         case 8: return in.phi_dot;
@@ -112,7 +112,8 @@ struct pan_exchange::implementation {
     std::vector<int> fv_map,fv_base,fv_size;
     std::vector<std::size_t> fv_sends,fv_recvs;
     std::unique_ptr<double[]> fv_halos,fv_sendbuf,fv_recvbuf;
-    int fv_components=0;
+    int fv_components=0, mean_rows=0;
+    bool fv_tau=false;
     std::size_t scalar_panels=0,hydro_panels=0,slot;
     std::unique_ptr<double[]> hydro,scalar,means,send,recv,scratch;
 
@@ -298,32 +299,47 @@ struct pan_exchange::implementation {
             }
         }
     }
-    void fill_means(std::vector<octree_rhs_input>& local) {
+    void fill_means(std::vector<octree_rhs_input>& local,bool energy_max=false) {
         const int area=n*n;
-        if (!means) means=allocate_field(fields*area*scalar_panels);
+        const int rows=energy_max ? 1 : fields;
+        // Reuse the large modal face buffer whenever it already exists.
+        auto* buffer=hydro.get();
+        if (!buffer) {
+            if (rows>mean_rows) {
+                means=allocate_field(rows*area*scalar_panels);
+                mean_rows=rows;
+            }
+            buffer=means.get();
+        }
         for (auto& in:local) std::fill_n(in.ghost,6,nullptr);
         auto clear=[&](const auto& links) {
             for (const auto& e:links) if (e.delta>0 && e.quadrant==0)
-                std::fill_n(means.get()+e.scalar_panel*fields*area,fields*area,0.0);
+                std::fill_n(buffer+e.scalar_panel*rows*area,rows*area,
+                    energy_max ? -std::numeric_limits<double>::infinity() : 0.0);
         };
         clear(copies);clear(imports);
         auto gather_mean=[&](face f,patch p,double* out) {
             const int a=f.side/2,stride[]={area,n,1},edge=(f.side&1)?(n-1)*stride[a]:0;
-            for (int k=0;k<fields;++k) for (int i=p.i0;i<p.i1;++i) for (int j=p.j0;j<p.j1;++j)
-                *out++=local[f.node].gas[k*area*n+edge+i*stride[(a+1)%3]+j*stride[(a+2)%3]];
+            for (int k=0;k<rows;++k) for (int i=p.i0;i<p.i1;++i) for (int j=p.j0;j<p.j1;++j)
+                *out++=(energy_max ? local[f.node].energy : local[f.node].gas+k*area*n)
+                    [edge+i*stride[(a+1)%3]+j*stride[(a+2)%3]];
         };
         auto receive=[&](const route& e,patch p,const double* src) {
-            auto* dst=means.get()+e.scalar_panel*fields*area;
+            auto* dst=buffer+e.scalar_panel*rows*area;
             auto& in=local[e.here.node];in.ghost[e.here.side]=dst;
             in.finer[e.here.side]=e.delta>0;in.coarser[e.here.side]=e.delta<0;
-            if (!e.delta) {std::copy_n(src,fields*area,dst);return;}
-            for (int k=0;k<fields;++k) for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
+            if (!e.delta) {std::copy_n(src,rows*area,dst);return;}
+            for (int k=0;k<rows;++k) for (int i=0;i<n;++i) for (int j=0;j<n;++j) {
                 const int x=e.quadrant/2*n+i,y=e.quadrant%2*n+j;
-                if (e.delta>0) dst[k*area+x/2*n+y/2]+=0.25*src[k*area+i*n+j];
+                if (e.delta>0) {
+                    auto& dest=dst[k*area+x/2*n+y/2];
+                    const double value=src[k*area+i*n+j];
+                    dest=energy_max ? std::max(dest,value) : dest+0.25*value;
+                }
                 else dst[k*area+i*n+j]=src[k*p.area()+(x/2-p.i0)*(p.j1-p.j0)+y/2-p.j0];
             }
         };
-        exchange_patches(fields,gather_mean,receive);
+        exchange_patches(rows,gather_mean,receive);
     }
 
     int face_cell(int side,int i,int j) const {
@@ -331,8 +347,9 @@ struct pan_exchange::implementation {
         return ((side&1)?(n-1)*stride[axis]:0)+i*stride[(axis+1)%3]+j*stride[(axis+2)%3];
     }
 
-    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference) {
-        fv_components=omit_reference ? fields : fields+1;
+    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference,bool dual_energy) {
+        fv_tau=dual_energy;
+        fv_components=fields+int(dual_energy || !omit_reference);
         const int packet=fv_components*subcell_face;
         const int area=n*n;
         fv_send.clear();fv_local.clear();fv_recv.clear();fv_copy.clear();
@@ -427,9 +444,12 @@ struct pan_exchange::implementation {
             const auto& v=in[f.src.node];const int axis=f.src.side/2;
             for (int bin=0;bin<49;++bin) {
                 const int sub=subcell_face_id(axis,f.src.side&1,bin/7,bin%7,-1);
-                for (int k=0;k<4;++k) data[k*49+bin]=v.fv.conserved[(f.compact*fields+k)*343+sub];
-                data[4*49+bin]=compact_thermal(v.fv,f.compact)[sub];
-                if (fv_components>fields) data[5*49+bin]=v.euler_only?0:subcell_reference(v,f.cell,sub);
+                const auto* conserved=v.fv.conserved+f.compact*(fields+int(fv_tau))*subcells_per_cell;
+                for (int k=0;k<4;++k) data[k*49+bin]=conserved[k*subcells_per_cell+sub];
+                data[4*49+bin]=v.fv.gas_energy ?
+                    v.fv.gas_energy[f.compact*subcells_per_cell+sub] : conserved[4*subcells_per_cell+sub];
+                if (fv_tau) data[5*49+bin]=conserved[5*subcells_per_cell+sub];
+                else if (fv_components>fields) data[5*49+bin]=v.euler_only?0:subcell_reference(v,f.cell,sub);
             }
         };
         auto unpack_fv=[&](const fv_destination& dest,const double* data) {
@@ -587,8 +607,9 @@ void pan_exchange::fill(std::vector<octree_rhs_input>& local,int first,int end,b
     impl_->fill(local,first,end,omit_reference);
 }
 void pan_exchange::fill_means(std::vector<octree_rhs_input>& local) {impl_->fill_means(local);}
-void pan_exchange::prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference) {
-    impl_->prepare_fv(local,omit_reference);
+void pan_exchange::fill_energy_max(std::vector<octree_rhs_input>& local) {impl_->fill_means(local,true);}
+void pan_exchange::prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference,bool dual_energy) {
+    impl_->prepare_fv(local,omit_reference,dual_energy);
 }
 void pan_exchange::fill_oe(std::vector<octree_rhs_input>& local) {impl_->fill(local,0,10);}
 }

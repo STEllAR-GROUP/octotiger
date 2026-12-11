@@ -1,5 +1,6 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/unitiger/pan_dg_oe.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -75,6 +76,23 @@ void check_fluxes() {
         for (int d=0; d<3; ++d)
             check(f[d+1],d == axis ? (7./11.)*contact*contact+0.2 : 0.0);
         check(f[4],contact*(167./110.+0.2));
+    }
+}
+
+void check_dual_energy() {
+    constexpr double sw=0.001, gamma=2, tau=0.5, rho=1;
+    check(dual_internal_energy(2.0,1.0,tau,gamma,sw),1.0);
+    check(dual_internal_energy(1.0001,1.0,tau,gamma,sw),tau*tau);
+    check(dual_internal_energy(-1.0,0.0,tau,gamma,sw),tau*tau);
+    for (int axis=0;axis<3;++axis) for (double velocity:{-3.,-0.25,0.,0.25,3.}) {
+        std::array<double,fields+1> state{rho,0,0,0,-1.0,tau}, flux;
+        state[axis+1]=rho*velocity;
+        const double pressure=(gamma-1)*tau*tau;
+        dual_hllc(state.data(),state.data(),axis,gamma,sw,flux.data());
+        check(flux[0],rho*velocity);
+        check(flux[axis+1],rho*velocity*velocity+pressure);
+        check(flux[4],velocity*(state[4]+pressure));
+        check(flux[5],velocity*tau);
     }
 }
 
@@ -209,6 +227,7 @@ void check_simd() {
 int main() {
     check_basis();
     check_fluxes();
+    check_dual_energy();
     check_damping();
     check_positivity();
     check_planar_damping();

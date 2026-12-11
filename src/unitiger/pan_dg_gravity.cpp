@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include "octotiger/unitiger/pan_dg.hpp"
 #include "octotiger/unitiger/pan_dg_gravity.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 #include "octotiger/unitiger/pan_dg_gravity_operator.hpp"
 #include "octotiger/unitiger/pan_periodic_fv.hpp"
 #include "octotiger/unitiger/pan_dg_oe.hpp"
@@ -117,9 +118,9 @@ void convert_energy(double* out,const double* energy,const double* rho,const dou
 }
 
 std::size_t gravity_cells(const double* state, const double* rho_eq, const double* p_eq,
-        int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule) {
+        int n, double dx, double gamma, double four_pi_G, double dt, int steps,node_rule rule,bool dual_energy,double sw1) {
     const auto cells = cell_count(n);
-    if (!state || (bool(rho_eq)!=bool(p_eq)) || !(dx>0 && dt>0 && gamma>1 && four_pi_G>0)
+    if (!state || (dual_energy && (rho_eq || !(sw1>=0 && sw1<=1))) || (bool(rho_eq)!=bool(p_eq)) || !(dx>0 && dt>0 && gamma>1 && four_pi_G>0)
             || !std::isfinite(dx+dt+gamma+four_pi_G) || steps<1)
         throw std::invalid_argument("invalid Pan DG gravity parameters");
     for (std::size_t c=0; c<cells; ++c) {
@@ -136,6 +137,13 @@ std::size_t gravity_cells(const double* state, const double* rho_eq, const doubl
             for (int m=1;m<modes;++m) spread+=std::abs(field[f][m*cells]);
             radius[f]=spread+(std::abs(center[f])+spread)*margin;
         }
+        const double* tau=dual_energy ? state+fields*modes*cells+c : nullptr;
+        bool tau_positive=true;
+        if (tau) {
+            double spread=0;
+            for (int m=1;m<modes;++m) spread+=std::abs(tau[m*cells]);
+            tau_positive=tau[0]-spread>(std::abs(tau[0])+spread)*margin;
+        }
         const double rho_min=center[0]-radius[0],energy_min=center[4]-radius[4];
         double momentum2=0;
         for (int d=1;d<=3;++d) {
@@ -144,7 +152,7 @@ std::size_t gravity_cells(const double* state, const double* rho_eq, const doubl
         }
         const double ref_max=rho_eq ? center[5]+radius[5]+center[6]+radius[6] : 0.;
         const double max_sum=center[0]+radius[0]+ref_max+(gamma-1)*(center[4]+radius[4]);
-        if (rho_min>std::numeric_limits<double>::min() && std::isfinite(max_sum)
+        if (tau_positive && rho_min>std::numeric_limits<double>::min() && std::isfinite(max_sum)
                 && (!rho_eq || (center[5]>radius[5] && center[6]>radius[6]))
                 && (gamma-1)*(energy_min-0.5*(momentum2/rho_min)*(1+margin))>std::numeric_limits<double>::min())
             continue;
@@ -158,7 +166,14 @@ std::size_t gravity_cells(const double* state, const double* rho_eq, const doubl
             if (!(u[0]>0) || (rho_eq && !(density>0 && equilibrium_pressure>0))
                     || !std::isfinite(density+equilibrium_pressure+u[0]))
                 throw std::domain_error("invalid density or equilibrium pressure at a DG node");
-            const double p = pressure(u,1.0/u[0],gamma);
+            double p;
+            if (tau) {
+                const double tracer=evaluate(tau,cells,row);
+                const double kinetic=(0.5/u[0])*(u[1]*u[1]+u[2]*u[2]+u[3]*u[3]);
+                if (!(tracer>0 && std::isfinite(tracer) && std::isfinite(kinetic) && std::isfinite(u[4])))
+                    throw std::domain_error("Invalid dual-energy state at a Pan DG node");
+                p=(gamma-1)*dual_internal_energy(u[4],kinetic,tracer,gamma,sw1);
+            } else p=pressure(u,1.0/u[0],gamma);
             if (!(p>0 && std::isfinite(p)))
                 throw std::domain_error("invalid gas pressure at a DG node");
         }

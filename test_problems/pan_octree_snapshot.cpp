@@ -1,7 +1,8 @@
 // Distributed under the Boost Software License, Version 1.0.
 #include <silo.h>
 #include "octotiger/unitiger/pan_nodes.hpp"
-#include "octotiger/unitiger/pan_fv_checkpoint.hpp"
+#include "octotiger/io/pan_fv_state.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 #ifdef PAN_TEST_CUDA
 #include <cuda_runtime_api.h>
 #endif
@@ -21,6 +22,7 @@
 
 namespace fs=std::filesystem;
 namespace {
+using modal_ptr=std::unique_ptr<double[],decltype(&std::free)>;
 using file_ptr=std::unique_ptr<DBfile,decltype(&DBClose)>;
 void require(bool condition,const std::string& message) {
     if (!condition) throw std::runtime_error(message);
@@ -37,6 +39,10 @@ struct snapshot {
     std::set<int> levels;
     double high_mode=0;
     int shared=0,cells=0,fv_common=0;
+    bool dual=false;
+    std::size_t tracer_nodes=0,tracer_means=0,nonpositive_raw_nodes=0,nonpositive_raw_means=0;
+    double min_tau=std::numeric_limits<double>::infinity();
+    double min_raw_internal=std::numeric_limits<double>::infinity();
     double fv_drift=0;
     double pmin=std::numeric_limits<double>::infinity(),pmax=-std::numeric_limits<double>::infinity();
     double time=0;
@@ -61,28 +67,22 @@ node_basis selected_nodes(DBfile* master) {
     return table;
 }
 
-pan::pan_fv_checkpoint read_subcells(DBfile* db,const std::string& dir,int cells) {
-    const auto selected=dir+"pan_fv_cells", data=dir+"pan_fv_gas";
+pan::pan_fv_checkpoint read_subcells(DBfile* db,const std::string& dir,int cells,double gamma,double sw1) {
     pan::pan_fv_checkpoint out;
-    if (!DBInqVarExists(db,selected.c_str())) {
-        require(!DBInqVarExists(db,data.c_str()),"orphan FV checkpoint data");
-        return out;
-    }
-    const int n=DBGetVarLength(db,selected.c_str());
-    require(n>0 && n<=cells && DBGetVarType(db,selected.c_str())==DB_INT &&
-        DBGetVarType(db,data.c_str())==DB_DOUBLE && DBGetVarLength(db,data.c_str())==n*out.width,
-        "invalid FV checkpoint layout");
-    out.resize(n);
-    require(DBReadVar(db,selected.c_str(),out.selected.data())==0 &&
-        DBReadVar(db,data.c_str(),out.values.get())==0,"unreadable FV checkpoint");
+    pan::read_fv_state(db,dir.substr(0,dir.size()-1),cells,out);
+    const int n=static_cast<int>(out.selected.size());
     for (int i=0;i<n;++i) {
         require(out.selected[i]>=0 && out.selected[i]<cells && (!i || out.selected[i-1]<out.selected[i]),
             "invalid FV cell ID");
-        const auto* u=out.values.get()+i*out.width;
+        const auto* u=out.values.get()+i*out.width();
         for (int j=0;j<pan::subcells_per_cell;++j) {
             const int stride=pan::subcells_per_cell;
             const double rho=u[j],mx=u[stride+j],my=u[2*stride+j],mz=u[3*stride+j],energy=u[4*stride+j];
-            require(rho>0 && energy>0.5*(mx*mx+my*my+mz*mz)/rho,"nonpositive checkpoint subcell");
+            const double kinetic=0.5*(mx*mx+my*my+mz*mz)/rho;
+            const bool dual=out.field_count>pan::fields;
+            const double tau=dual ? u[pan::fields*stride+j] : 0;
+            const double thermal=dual ? pan::dual_internal_energy(energy,kinetic,tau,gamma,sw1) : energy-kinetic;
+            require(rho>0 && thermal>0 && std::isfinite(thermal) && (!dual || tau>0),"nonpositive checkpoint subcell");
         }
     }
     return out;
@@ -92,14 +92,25 @@ void compare_subcells(snapshot& s,const pan::pan_fv_checkpoint& a,const pan::pan
     while (i<a.selected.size() && j<b.selected.size()) {
         if (a.selected[i]<b.selected[j]) { ++i; continue; }
         if (a.selected[i]>b.selected[j]) { ++j; continue; }
-        for (int v=0;v<a.width;++v)
-            s.fv_drift=std::max(s.fv_drift,std::abs(a.values[i*a.width+v]-b.values[j*a.width+v]));
+        for (int v=0;v<std::min(a.width(),b.width());++v)
+            s.fv_drift=std::max(s.fv_drift,std::abs(a.values[i*a.width()+v]-b.values[j*b.width()+v]));
         ++s.fv_common;
         ++i; ++j;
     }
 }
 
-void check_nodes(snapshot& s,const double* coefficients,int cells,const node_basis& table) {
+void check_nodes(snapshot& s,const double* coefficients,const double* tracer,int cells,const node_basis& table,
+        double gamma,double sw1) {
+    for (int c=0;c<cells;++c) {
+        const auto field=[&](int f) { return coefficients[f*pan::modes*cells+c]; };
+        const double kinetic=0.5*(field(1)*field(1)+field(2)*field(2)+field(3)*field(3))/field(0);
+        const double raw=field(4)-kinetic;
+        s.nonpositive_raw_means+=raw<=0;
+        if (tracer) {
+            require(tracer[c]>0 && std::isfinite(tracer[c]),"nonpositive checkpoint tracer mean");
+            s.tracer_means+=pan::dual_uses_tau(field(4),kinetic,sw1);
+        }
+    }
     for (int c=0;c<cells;++c) for (const auto& row:table) {
         double state[pan::fields];
         for (int f=0;f<pan::fields;++f) {
@@ -109,18 +120,29 @@ void check_nodes(snapshot& s,const double* coefficients,int cells,const node_bas
             state[f]=value;
         }
         const double kinetic=0.5*(state[1]*state[1]+state[2]*state[2]+state[3]*state[3])/state[0];
-        const double internal=state[4]-kinetic;
-        require(state[0]>0 && internal>0,"nonpositive checkpoint density or internal energy at a reconstruction node");
+        const double raw=state[4]-kinetic;
+        double internal=raw;
+        if (tracer) {
+            double tau=tracer[c];
+            for (int m=1;m<pan::modes;++m) tau+=tracer[m*cells+c]*row[m];
+            require(tau>0 && std::isfinite(tau),"nonpositive checkpoint tracer at a reconstruction node");
+            s.min_tau=std::min(s.min_tau,tau);
+            s.tracer_nodes+=pan::dual_uses_tau(state[4],kinetic,sw1);
+            internal=pan::dual_internal_energy(state[4],kinetic,tau,gamma,sw1);
+        }
+        s.nonpositive_raw_nodes+=raw<=0;
+        s.min_raw_internal=std::min(s.min_raw_internal,raw);
+        require(state[0]>0 && std::isfinite(raw) && internal>0 && std::isfinite(internal),"nonpositive checkpoint density or internal energy at a reconstruction node");
         s.min_density=std::min(s.min_density,state[0]);
         s.min_internal=std::min(s.min_internal,internal);
     }
 }
-auto read_modes(DBfile* file,const std::string& variable,int cells) {
+auto read_modes(DBfile* file,const std::string& variable,int cells,int nfields=pan::fields) {
     require(DBGetVarType(file,variable.c_str())==DB_DOUBLE &&
-        DBGetVarLength(file,variable.c_str())==100*cells,"missing P3 gas checkpoint");
+        DBGetVarLength(file,variable.c_str())==pan::modes*nfields*cells,"missing P3 checkpoint coefficients for "+variable);
     auto* data=static_cast<double*>(DBGetVar(file,variable.c_str()));
     require(data!=nullptr,"cannot read P3 gas checkpoint");
-    return std::unique_ptr<double[],decltype(&std::free)>(data,std::free);
+    return modal_ptr(data,std::free);
 }
 snapshot read(const fs::path& path,bool positive,const snapshot* before=nullptr) {
     auto master=open(path);
@@ -134,7 +156,13 @@ snapshot read(const fs::path& path,bool positive,const snapshot* before=nullptr)
     };
     const double cm=unit("code_to_cm"), grams=unit("code_to_g"), seconds=unit("code_to_s");
     const double energy_unit=grams*cm*cm/(seconds*seconds);
+    const bool dual=DBInqVarExists(master.get(),"pan_dg_tau_modes");
+    const double gamma=dual ? unit("pan_dg_gamma") : 0;
+    double sw1=0;
+    if (dual) require(DBReadVar(master.get(),"dual_energy_sw1",&sw1)==0 && std::isfinite(sw1),
+        "missing dual energy pressure switch");
     snapshot s;
+    s.dual=dual;
     for (int block=0;block<mesh->nblocks;++block) {
         std::string reference=mesh->meshnames[block];
         const auto split=reference.find(':');
@@ -158,11 +186,27 @@ snapshot read(const fs::path& path,bool positive,const snapshot* before=nullptr)
         require(s.files.emplace(dir,data_path).second,"duplicate checkpoint leaf");
         const auto name=dir+"pan_dg_state";
         const auto b=read_modes(file.get(),name,cells);
+        const auto tau_name=dir+"pan_dg_tau";
+        modal_ptr tau(nullptr,std::free);
+        if (dual) tau=read_modes(file.get(),tau_name,cells,1);
         s.cells+=cells;
         pan::pan_fv_checkpoint sub;
+        if (positive && dual) {
+            std::unique_ptr<DBquadvar,decltype(&DBFreeQuadvar)> published(
+                DBGetQuadvar(file.get(),(dir+"tau").c_str()),DBFreeQuadvar);
+            require(published && published->nvals==1 && published->nels==cells && published->datatype==DB_DOUBLE,
+                "invalid Silo entropy tracer");
+            const auto* fv_tau=static_cast<const double*>(published->vals[0]);
+            const double tau_unit=std::pow(grams/(seconds*seconds*cm),1./gamma);
+            for (int c=0;c<cells;++c) {
+                const int silo=(c%n*n+c/n%n)*n+c/(n*n);
+                require(std::abs(fv_tau[silo]-tau[c]*tau_unit)<=16*std::numeric_limits<double>::epsilon()*std::abs(fv_tau[silo]),
+                    "Silo entropy tracer differs from the modal mean");
+            }
+        }
         if (positive) {
-            check_nodes(s,b.get(),cells,basis);
-            sub=read_subcells(file.get(),dir,cells);
+            check_nodes(s,b.get(),tau.get(),cells,basis,gamma,sw1);
+            sub=read_subcells(file.get(),dir,cells,gamma,sw1);
         }
         for (int i=0;i<100*cells;++i) {
             require(std::isfinite(b[i]),"nonfinite modal coefficient");
@@ -172,7 +216,11 @@ snapshot read(const fs::path& path,bool positive,const snapshot* before=nullptr)
         if (before && before->files.count(dir)) {
             auto previous=open(before->files.at(dir));
             const auto a=read_modes(previous.get(),name,cells);
-            if (!sub.selected.empty()) compare_subcells(s,read_subcells(previous.get(),dir,cells),sub);
+            if (!sub.selected.empty()) compare_subcells(s,read_subcells(previous.get(),dir,cells,gamma,sw1),sub);
+            if (tau && DBInqVarExists(previous.get(),tau_name.c_str())) {
+                const auto old=read_modes(previous.get(),tau_name,cells,1);
+                for (int i=0;i<pan::modes*cells;++i) s.drift=std::max(s.drift,std::abs(tau[i]-old[i]));
+            }
             ++s.shared;
             for (int i=0;i<100*cells;++i) s.drift=std::max(s.drift,std::abs(b[i]-a[i]));
         }
@@ -228,7 +276,11 @@ int main(int argc,char** argv) {
     try {
         const auto before=read(argv[1],positive), after=read(argv[2],positive,&before);
         if (positive) std::cout<<std::setprecision(17)<<"min_node_density="<<after.min_density
+            <<" raw_nonpositive_means="<<after.nonpositive_raw_means<<" raw_nonpositive_nodes="<<after.nonpositive_raw_nodes
+            <<" min_raw_node_internal="<<after.min_raw_internal
             <<" min_node_internal="<<after.min_internal<<' ';
+        if (positive && after.dual) std::cout<<"tracer_nodes="<<after.tracer_nodes
+            <<" tracer_means="<<after.tracer_means<<" min_node_tau="<<after.min_tau<<' ';
         std::cout<<std::setprecision(17)<<"time="<<after.time<<" initial_time="<<before.time
             <<" initial_leaves="<<before.files.size()<<" leaves="<<after.files.size()
             <<" initial_levels="<<before.levels.size()<<" levels="<<after.levels.size()
@@ -240,6 +292,7 @@ int main(int argc,char** argv) {
             <<" modal_drift="<<after.drift<<" egas_range="<<before.pmax-before.pmin
             <<" mass="<<after.mass<<" mass_change="<<after.mass-before.mass
             <<" gas="<<after.gas<<" binding="<<after.binding<<" gas_change="<<after.gas-before.gas
+            <<" energy_plus_outflow_change="<<(after.gas-before.gas)+(after.binding-before.binding)+(after.outflow-before.outflow)
             <<" outflow_change="<<after.outflow-before.outflow<<" binding_change="<<after.binding-before.binding<<'\n';
     } catch (const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

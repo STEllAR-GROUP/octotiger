@@ -241,7 +241,7 @@ void output_stage1(std::string fname, int cycle, bool blocking) {
 					const auto* modes = gridref.pan_state();
 					if (!modes) throw std::logic_error("Missing Pan DG leaf state at checkpoint");
 					// Synchronous output can write the frozen leaf in place.
-					if (!blocking) rc.pan_snapshot.assign(modes, modes + grid::pan_state_size);
+					if (!blocking) rc.pan_snapshot.assign(modes, modes + grid::pan_state_size());
 					rc.pan_modes = blocking ? modes : rc.pan_snapshot.data();
 					const auto& fv=gridref.pan_subcells();
 					if (!fv.selected.empty()) {
@@ -249,9 +249,9 @@ void output_stage1(std::string fname, int cycle, bool blocking) {
 						else {
 							rc.pan_fv_snapshot=std::make_unique<octotiger::pan_dg::pan_fv_checkpoint>();
 							auto& copy=*rc.pan_fv_snapshot;
-							copy.resize(fv.selected.size());
+							copy.resize(fv.selected.size(),fv.field_count);
 							std::copy(fv.selected.begin(),fv.selected.end(),copy.selected.begin());
-							std::copy_n(fv.values.get(),fv.selected.size()*fv.width,copy.values.get());
+							std::copy_n(fv.values.get(),fv.selected.size()*fv.width(),copy.values.get());
 							rc.pan_subcells=&copy;
 						}
 					}
@@ -392,6 +392,9 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				const int dims[] = {INX*INX*INX, octotiger::pan_dg::modes, octotiger::pan_dg::fields};
 				if (DBWrite(db, "pan_dg_state", mesh_vars.pan_modes, dims, 3, DB_DOUBLE) < 0)
 					throw std::runtime_error("Failed to save Pan DG coefficients");
+				if (opts().use_pan_dual_energy() && DBWrite(db,"pan_dg_tau",
+					mesh_vars.pan_modes+grid::pan_hydro_size,dims,2,DB_DOUBLE)<0)
+					throw std::runtime_error("Failed to save Pan DG entropy tracer");
 			}
 			if (mesh_vars.pan_subcells) octotiger::pan_dg::write_fv_state(db,*mesh_vars.pan_subcells);
 			if (!mesh_vars.ghost_vars.empty()) {
@@ -536,8 +539,15 @@ void output_stage4(std::string fname, int cycle) {
 				if (DBWrite(db,name,&value,&one,1,DB_INT)<0)
 					throw std::runtime_error(std::string("Could not write Pan checkpoint option ") + name);
 			};
+			if (opts().use_pan_dual_energy()) {
+				write_setting("pan_dg_tau_modes",octotiger::pan_dg::modes);
+				fr(db,"pan_dg_gamma",grid::get_fgamma());
+			}
 			write_setting("pan_equilibrium_initial",opts().pan_equilibrium_initial);
 			write_setting("pan_oe",opts().pan_oe);
+            write_setting("pan_dual_energy",opts().pan_dual_energy);
+            fr(db,"dual_energy_sw1",opts().dual_energy_sw1);
+            fr(db,"dual_energy_sw2",opts().dual_energy_sw2);
 			write_setting("pan_unigrid",opts().unigrid);
 			write_setting("pan_reflect_bc",opts().reflect_bc);
 			write_setting("pan_star_cell_average",opts().star_cell_average);

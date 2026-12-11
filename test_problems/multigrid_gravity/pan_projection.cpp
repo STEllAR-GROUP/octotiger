@@ -86,10 +86,15 @@ void star_surface() {
         for (int d=0;d<3;++d) x[d]=(ijk[d]+0.5)*dx;
         const auto mean=model.cell_average(x[0],x[1],x[2],dx);
         state_array u;
-        scalar_array reference, energy;
+        scalar_array reference, energy, tracer;
         u.fill(-42);
         reference.fill(-42);
-        project_star_cell(model,x,dx,mean.density,mean.energy,u.data(),stride,gamma_star,reference.data());
+        tracer.fill(-42);
+        // A legacy FV checkpoint supplies the tracer mean independently of the gas mean.
+        const double archive_tau=std::nextafter(mean.tracer,0.);
+        project_star_cell(model,x,dx,mean.density,mean.energy,u.data(),stride,gamma_star,reference.data(),
+            node_rule::legendre,tracer.data(),archive_tau);
+        check(tracer[0]==archive_tau,"Changed the archived stellar tracer mean");
         const bool atmosphere=mean.density==model.atmosphere().density;
         check(u[0]==mean.density && u[4*modes*stride]==mean.energy,"Changed stellar FV average");
         double high_mode=0;
@@ -100,13 +105,14 @@ void star_surface() {
             for (int f=1;f<4;++f) check(u[(f*modes+m)*stride]==0,"Nonstationary stellar projection");
             for (int f=0;f<fields;++f)
                 check(u[(f*modes+m)*stride+1]==-42,"Projection crossed a cell stride");
-            check(reference[m*stride+1]==-42,"Reference crossed a cell stride");
+            check(reference[m*stride+1]==-42 && tracer[m*stride+1]==-42,"Projection crossed a cell stride");
             if (m) high_mode=std::max(high_mode,std::abs(u[m*stride]));
         }
         check((high_mode==0)==atmosphere,"Lost the polynomial profile or perturbed the atmosphere");
         check_samples(u,energy,&reference);
         sample_points([&](const auto& x) {
             const double tolerance=256*std::numeric_limits<double>::epsilon();
+            check(evaluate(tracer.data(),x)>0,"Stellar tracer undershoots zero");
             check(evaluate(u.data(),x)>=model.atmosphere().density-tolerance*mean.density,
                 "Stellar reference undershoots its atmospheric density");
             check(evaluate(energy.data(),x)>=model.atmosphere().energy-tolerance*mean.energy,

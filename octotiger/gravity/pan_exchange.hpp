@@ -25,7 +25,9 @@ public:
     // hydro ghost storage, for derivative jumps in the oscillation filter.
     void fill_oe(std::vector<octree_rhs_input>& local);
     void fill_means(std::vector<octree_rhs_input>& local);
-    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference=false);
+    // Face-adjacent gas-energy maxima for the dual-energy synchronization.
+    void fill_energy_max(std::vector<octree_rhs_input>& local);
+    void prepare_fv(std::vector<octree_rhs_input>& local,bool omit_reference=false,bool dual_energy=false);
 private:
     struct implementation;
     std::unique_ptr<implementation> impl_;

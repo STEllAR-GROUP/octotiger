@@ -1,6 +1,7 @@
 // Distributed under the Boost Software License, Version 1.0.
 #pragma once
 #include "octotiger/unitiger/pan_dg_numerics.hpp"
+#include "octotiger/unitiger/pan_dual_energy.hpp"
 #include <cstddef>
 #include "octotiger/unitiger/pan_dg_config.hpp"
 #include "octotiger/unitiger/pan_subcell.hpp"
@@ -43,6 +44,10 @@ struct octree_rhs_input {
     // Without a prescribed hydrostatic reference use the physical pressure
     // and full gravity in the momentum equation; energy retains the LDG flux.
     bool has_reference=true;
+    // Reference-free dual-energy states append tau as field 5. The same
+    // slot carries tau on ghost/FV faces in place of the reference data.
+    bool dual_energy=false;
+    double dual_energy_sw1=0.001;
 };
 inline constexpr int face_modes=10, trace_fields=10;
 UNITIGER_HD constexpr int face_mode(int b,int c) { return (b+c)*(b+c+1)/2+c; }
