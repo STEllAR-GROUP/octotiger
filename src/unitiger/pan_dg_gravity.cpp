@@ -9,6 +9,7 @@
 #include "octotiger/unitiger/pan_nodes.hpp"
 #include "octotiger/unitiger/pan_dg_poisson.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <numeric>
@@ -19,8 +20,7 @@ constexpr int volume_nodes = nq*nq*nq;
 constexpr int all_nodes = volume_nodes + 6*nq*nq;
 struct projection_tables {
     double value[all_nodes][modes];
-    double project[modes][volume_nodes];
-    constexpr projection_tables(node_rule rule) : value{}, project{} {
+    constexpr projection_tables(node_rule rule) : value{} {
         for (int q = 0; q < all_nodes; ++q) {
             double x[3]{};
             if (q < volume_nodes) {
@@ -35,14 +35,38 @@ struct projection_tables {
             }
             for (int m = 0; m < modes; ++m) {
                 value[q][m] = basis(m,x[0],x[1],x[2]);
-                if (q < volume_nodes)
-                    project[m][q] = inv_mass(m)*value[q][m]*0.125*
-                        weight(q/(nq*nq))*weight(q/nq%nq)*weight(q%nq);
             }
         }
     }
 };
 constexpr projection_tables table{node_rule::legendre},lobatto_check{node_rule::lobatto};
+
+// Contiguous rows follow the inner loop in each direction of the transform.
+struct binding_quadrature {
+    double basis[modes][volume_nodes];
+    double project[volume_nodes][modes];
+    constexpr binding_quadrature() : basis{},project{} {
+        for (int q=0;q<volume_nodes;++q) for (int m=0;m<modes;++m) {
+            basis[m][q]=table.value[q][m];
+            project[q][m]=inv_mass(m)*basis[m][q]*0.125*
+                weight(q/(nq*nq))*weight(q/nq%nq)*weight(q%nq);
+        }
+    }
+};
+constexpr binding_quadrature binding_table{};
+
+void density_potential_values(const double* rho,const double* phi,std::size_t stride,
+        double (&density)[volume_nodes],double (&potential)[volume_nodes]) {
+    std::fill_n(density,volume_nodes,*rho);
+    std::fill_n(potential,volume_nodes,*phi);
+    for (int m=1;m<modes;++m) {
+        const double r=rho[m*stride],v=phi[m*stride];
+        for (int q=0;q<volume_nodes;++q) {
+            density[q]+=binding_table.basis[m][q]*r;
+            potential[q]+=binding_table.basis[m][q]*v;
+        }
+    }
+}
 
 double evaluate(const double* u, std::size_t cells, const double* row) {
     double result = u[0];
@@ -59,7 +83,6 @@ static void convert_relative_energy(double* out, const double* energy, const dou
         const double* rho_eq,const double* phi_eq) {
 #pragma omp parallel for num_threads(threads) if(threads>1)
     for (std::size_t c=0; c<cells; ++c) {
-        double binding[volume_nodes];
         bool stationary=rho_eq!=nullptr;
         for (int m=0;stationary && m<modes;++m)
             stationary=rho[m*cells+c]==rho_eq[m*cells+c] && phi[m*cells+c]==phi_eq[m*cells+c];
@@ -67,19 +90,23 @@ static void convert_relative_energy(double* out, const double* energy, const dou
             for (int m=0;m<modes;++m) out[m*cells+c]=energy[m*cells+c];
             continue;
         }
-        for (int q=0;q<volume_nodes;++q) {
-            const auto& row=table.value[q];
-            const double r=evaluate(rho+c,cells,row),v=evaluate(phi+c,cells,row);
-            if (rho_eq) {
-                const double r0=evaluate(rho_eq+c,cells,row),v0=evaluate(phi_eq+c,cells,row);
-                binding[q]=.5*((r-r0)*v+(r0-mean)*(v-v0));
-            } else binding[q]=.5*(r-mean)*v;
+        double density[volume_nodes],binding[volume_nodes];
+        density_potential_values(rho+c,phi+c,cells,density,binding);
+        if (rho_eq) {
+            double ref_density[volume_nodes],ref_phi[volume_nodes];
+            density_potential_values(rho_eq+c,phi_eq+c,cells,ref_density,ref_phi);
+            for (int q=0;q<volume_nodes;++q)
+                binding[q]=0.5*((density[q]-ref_density[q])*binding[q]+
+                    (ref_density[q]-mean)*(binding[q]-ref_phi[q]));
+        } else {
+            for (int q=0;q<volume_nodes;++q) binding[q]*=0.5*(density[q]-mean);
         }
-        for (int m=0; m<modes; ++m) {
-            double moment = 0.0;
-            for (int q=0; q<volume_nodes; ++q) moment += table.project[m][q]*binding[q];
+        double moment[modes]{};
+        for (int q=0;q<volume_nodes;++q) for (int m=0;m<modes;++m)
+            moment[m]+=binding_table.project[q][m]*binding[q];
+        for (int m=0;m<modes;++m) {
             const auto i=m*cells+c;
-            out[i] = energy[i]+sign*moment;
+            out[i]=energy[i]+sign*moment[m];
         }
     }
 }
