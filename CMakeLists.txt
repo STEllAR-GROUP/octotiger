@@ -711,7 +711,8 @@ if(OCTOTIGER_WITH_KOKKOS)
 endif()
 
 # Unitiger executable
-add_library(unitiger_pan_dg STATIC src/unitiger/pan_dg_cpu.cpp src/unitiger/pan_dg_oe.cpp)
+add_library(unitiger_pan_dg STATIC src/unitiger/pan_dg_cpu.cpp src/unitiger/pan_dg_oe.cpp
+  src/unitiger/pan_dg_gravity.cpp src/unitiger/pan_dg_gravity_cpu.cpp src/unitiger/pan_dg_poisson.cpp)
 target_include_directories(unitiger_pan_dg PUBLIC ${PROJECT_SOURCE_DIR})
 target_compile_features(unitiger_pan_dg PUBLIC cxx_std_17)
 find_package(OpenMP QUIET COMPONENTS CXX)
@@ -719,14 +720,15 @@ if(OpenMP_CXX_FOUND)
   target_link_libraries(unitiger_pan_dg PUBLIC OpenMP::OpenMP_CXX)
 endif()
 if(OCTOTIGER_WITH_CUDA)
-  target_sources(unitiger_pan_dg PRIVATE src/unitiger/pan_dg_cuda.cpp)
+  set(pan_cuda_sources src/unitiger/pan_dg_cuda.cpp src/unitiger/pan_dg_gravity_cuda.cpp)
+  target_sources(unitiger_pan_dg PRIVATE ${pan_cuda_sources})
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT CMAKE_CUDA_COMPILER_LOADED)
-    set_property(SOURCE src/unitiger/pan_dg_cuda.cpp APPEND PROPERTY COMPILE_OPTIONS
+    set_property(SOURCE ${pan_cuda_sources} APPEND PROPERTY COMPILE_OPTIONS
       -x cuda --cuda-gpu-arch=${OCTOTIGER_CUDA_ARCH})
     find_package(CUDAToolkit REQUIRED)
     target_link_libraries(unitiger_pan_dg PRIVATE CUDA::cudart)
   else()
-    set_source_files_properties(src/unitiger/pan_dg_cuda.cpp PROPERTIES LANGUAGE CUDA)
+    set_source_files_properties(${pan_cuda_sources} PROPERTIES LANGUAGE CUDA)
     if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
       target_compile_options(unitiger_pan_dg PRIVATE
         "$<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;--fmad=$<IF:$<BOOL:${OCTOTIGER_WITH_FAST_FP_CONTRACT}>,true,false>>")

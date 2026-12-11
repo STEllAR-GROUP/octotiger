@@ -1,0 +1,457 @@
+// Distributed under the Boost Software License, Version 1.0.
+#include "octotiger/unitiger/pan_dg_gravity.hpp"
+#include "octotiger/unitiger/pan_dg_gravity_operator.hpp"
+#include "octotiger/unitiger/pan_dg_poisson.hpp"
+
+#include <cuda_runtime.h>
+#include <type_traits>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+
+namespace octotiger::pan_dg {
+namespace {
+constexpr int threads = 128;
+constexpr int volume_nodes = nq*nq*nq, face_nodes = nq*nq;
+constexpr int surface_nodes = 6*face_nodes, nodes = volume_nodes + surface_nodes;
+using size_type = std::size_t;
+
+void check(cudaError_t error) {
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
+struct release { void operator()(void* p) const { cudaFree(p); } };
+template<class T> using buffer = std::unique_ptr<T,release>;
+
+#ifndef NDEBUG
+__global__ void poison(double* out, size_type count) {
+    const size_type i = size_type(blockIdx.x)*blockDim.x+threadIdx.x;
+    if (i<count) out[i] = __longlong_as_double(0x7ff0000000000001LL);
+}
+#endif
+int blocks(size_type count) {
+    return static_cast<int>((count+threads-1)/threads);
+}
+template<class T> buffer<T> allocate(size_type count) {
+    T* ptr;
+    check(cudaMalloc(&ptr,count*sizeof(T)));
+    buffer<T> result(ptr);
+#ifndef NDEBUG
+    if constexpr (std::is_same_v<T,double>) {
+        poison<<<blocks(count),threads>>>(ptr,count);
+        check(cudaGetLastError());
+    } else if constexpr (std::is_integral_v<T>) {
+        check(cudaMemset(ptr,0xff,count*sizeof(T)));
+    }
+#endif
+    return result;
+}
+void copy_to_device(double* out, const double* in, size_type count) {
+    check(cudaMemcpy(out,in,sizeof(double)*count,cudaMemcpyHostToDevice));
+}
+
+struct quadrature {
+    double basis_value[modes][nodes];
+    double derivative_value[3][modes][volume_nodes];
+    double w[volume_nodes], face_w[surface_nodes];
+};
+
+constexpr quadrature make_quadrature() {
+    quadrature table{};
+    for (int q=0; q<nodes; ++q) {
+        double xyz[3]{};
+        if (q<volume_nodes) {
+            const int a=q/face_nodes,b=q/nq%nq,c=q%nq;
+            xyz[0]=node(a); xyz[1]=node(b); xyz[2]=node(c);
+            table.w[q]=weight(a)*weight(b)*weight(c)*0.125;
+        } else {
+            const int index=q-volume_nodes, side=index/face_nodes, d=side/2;
+            const int a=index/nq%nq, b=index%nq;
+            xyz[d]=(side&1) ? 1.0 : -1.0;
+            xyz[(d+1)%3]=node(a); xyz[(d+2)%3]=node(b);
+            table.face_w[index]= -xyz[d]*weight(a)*weight(b)*0.25;
+        }
+        for (int m=0; m<modes; ++m) {
+            table.basis_value[m][q]=basis(m,xyz[0],xyz[1],xyz[2]);
+            if (q<volume_nodes) for (int d=0; d<3; ++d)
+                table.derivative_value[d][m][q]=derivative(m,d,xyz[0],xyz[1],xyz[2]);
+        }
+    }
+    return table;
+}
+
+__device__ double evaluate(const double* modal, const quadrature& table,
+        size_type cells, size_type c, int q) {
+    double value=modal[c];
+    for (int m=1; m<modes; ++m) value+=modal[m*cells+c]*table.basis_value[m][q];
+    return value;
+}
+__device__ double gradient_pressure(const double* pe, const quadrature& table,
+        size_type cells, size_type c, int q, int axis, double inv_dx) {
+    double value=0;
+    for (int m=1; m<modes; ++m)
+        value+=pe[m*cells+c]*table.derivative_value[axis][m][q];
+    return 2*inv_dx*value;
+}
+
+__global__ void energy_projection(const double* state, const double* phi, double* energy,
+        const quadrature* table, size_type cells, double mean, double sign) {
+    __shared__ double product[volume_nodes];
+    const int q=threadIdx.x;
+    const size_type c=blockIdx.x;
+    if (q<volume_nodes)
+        product[q]=0.5*(evaluate(state,*table,cells,c,q)-mean)
+            *evaluate(phi,*table,cells,c,q)*table->w[q];
+    __syncthreads();
+    if (q<modes) {
+        double value=0;
+        for (int v=0; v<volume_nodes; ++v) value+=product[v]*table->basis_value[q][v];
+        const size_type i=q*cells+c;
+        energy[i]=state[4*modes*cells+i]+sign*inv_mass(q)*value;
+    }
+}
+
+struct gravity_data {
+    const double *rho_eq, *p_eq, *phi, *g_delta, *g_eq, *phi_dot, *g_dot;
+};
+// The first pass returns the weak continuity residual for the dotted Poisson
+// solve, including exactly the same HLLC flux as the conservative update.
+template<bool mass_only>
+__global__ void stage(const double* state, const double* gas, const double* base, double* next,
+        const quadrature* table, gravity_data grav, int n, size_type cells, double inv_dx,
+        double gamma, double four_pi_G, double dt, double beta) {
+    constexpr int nf=mass_only ? 1 : fields;
+    __shared__ double volume[3][nf][volume_nodes], surface[nf][surface_nodes];
+    __shared__ double source[mass_only ? 1 : 3][mass_only ? 1 : volume_nodes];
+    const unsigned q=threadIdx.x;
+    const size_type c=blockIdx.x, length=modes*cells;
+    const double mean_ratio=mass_only ? 1.0 : state[c]/grav.rho_eq[c];
+    if (q<volume_nodes) {
+        if constexpr (mass_only) {
+            for (int d=0; d<3; ++d)
+                volume[d][0][q]=evaluate(state+(d+1)*length,*table,cells,c,q)*table->w[q];
+        } else {
+            double u[fields];
+            for (int f=0; f<fields-1; ++f) u[f]=evaluate(state+f*length,*table,cells,c,q);
+            u[4]=evaluate(gas,*table,cells,c,q);
+            const double pe=evaluate(grav.p_eq,*table,cells,c,q);
+            const double re=evaluate(grav.rho_eq,*table,cells,c,q);
+            const double phi=evaluate(grav.phi,*table,cells,c,q);
+            const double phi_dot=evaluate(grav.phi_dot,*table,cells,c,q);
+            for (int d=0; d<3; ++d) {
+                double fv[fields];
+                flux(u,d,gamma,fv);
+                const double gd=evaluate(grav.g_delta+d*length,*table,cells,c,q);
+                const double g=gd+evaluate(grav.g_eq+d*length,*table,cells,c,q);
+                const double gdot=evaluate(grav.g_dot+d*length,*table,cells,c,q);
+                source[d][q]=table->w[q]*gravity_momentum_source(u[0],re,mean_ratio,
+                    gradient_pressure(grav.p_eq,*table,cells,c,q,d,inv_dx),gd);
+                fv[d+1]-=mean_ratio*pe;
+                fv[4]+=gravity_energy_flux(fv[0],phi,g,phi_dot,gdot,four_pi_G);
+                for (int f=0; f<nf; ++f) volume[d][f][q]=fv[f]*table->w[q];
+            }
+        }
+    }
+    if (q<surface_nodes) {
+        const int side=q/face_nodes, axis=side/2;
+        const bool high=side&1;
+        const size_type other=ldg_neighbor(n,c,axis,high);
+        const size_type left=high ? c : other, right=high ? other : c;
+        const int qleft=volume_nodes+(side|1)*face_nodes+q%face_nodes, qright=qleft-face_nodes;
+        double ul[fields],ur[fields],ff[fields];
+        for (int f=0; f<fields; ++f) {
+            const auto* field=f==4 ? gas : state+f*length;
+            ul[f]=evaluate(field,*table,cells,left,qleft);
+            ur[f]=evaluate(field,*table,cells,right,qright);
+        }
+        const double pl=evaluate(grav.p_eq,*table,cells,left,qleft);
+        const double pr=evaluate(grav.p_eq,*table,cells,right,qright);
+        gravity_hllc(ul,ur,pl,pr,axis,gamma,ff);
+        if constexpr (!mass_only) {
+            double ph=evaluate(grav.phi,*table,cells,left,qleft);
+            double pd=evaluate(grav.phi_dot,*table,cells,left,qleft);
+            double gh=evaluate(grav.g_eq+axis*length,*table,cells,right,qright);
+            double gd=evaluate(grav.g_dot+axis*length,*table,cells,right,qright);
+            gh+=evaluate(grav.g_delta+axis*length,*table,cells,right,qright);
+            gh+=evaluate(grav.phi,*table,cells,right,qright)-ph;
+            gd+=evaluate(grav.phi_dot,*table,cells,right,qright)-pd;
+            ff[axis+1]-=mean_ratio*equilibrium_face_pressure(pl,pr);
+            ff[4]+=gravity_energy_flux(ff[0],ph,gh,pd,gd,four_pi_G);
+        }
+        for (int f=0; f<nf; ++f) surface[f][q]=table->face_w[q]*ff[f];
+    }
+    __syncthreads();
+    if (q<nf*modes) {
+        const int f=q/modes, m=q%modes;
+        double residual=0;
+        for (int d=0; d<3; ++d) {
+            if (degree(m,d)==0) continue;
+            for (int v=0; v<volume_nodes; ++v)
+                residual+=2*volume[d][f][v]*table->derivative_value[d][m][v];
+        }
+        for (int s=0; s<surface_nodes; ++s)
+            residual+=surface[f][s]*table->basis_value[m][volume_nodes+s];
+        residual*=inv_dx;
+        if constexpr (!mass_only) {
+            if (f>=1 && f<=3)
+                for (int v=0; v<volume_nodes; ++v) residual+=source[f-1][v]*table->basis_value[m][v];
+        }
+        const size_type i=q*cells+c;
+        if constexpr (mass_only) next[i]=inv_mass(m)*residual;
+        else next[i]=state[i]+(1-beta)*(base[i]-state[i])+beta*dt*inv_mass(m)*residual;
+    }
+}
+
+__global__ void validate_state(const double* state, const quadrature* table,
+        size_type cells, double gamma, int* invalid) {
+    const int q=threadIdx.x;
+    const size_type c=blockIdx.x;
+    if (q>=nodes) return;
+    double u[fields];
+    for (int f=0; f<fields; ++f) u[f]=evaluate(state+f*modes*cells,*table,cells,c,q);
+    const double p=pressure(u,1/u[0],gamma);
+    if (!(u[0]>0 && p>0 && isfinite(u[0]) && isfinite(p))) atomicExch(invalid,1);
+}
+
+__device__ double block_sum(double value) {
+    __shared__ double partial[threads];
+    partial[threadIdx.x]=value;
+    __syncthreads();
+    for (int stride=threads/2; stride; stride/=2) {
+        if (threadIdx.x<stride) partial[threadIdx.x]+=partial[threadIdx.x+stride];
+        __syncthreads();
+    }
+    return partial[0];
+}
+__global__ void reduce_sum(double* partial, int count) {
+    double sum=0;
+    for (int i=threadIdx.x; i<count; i+=threads) sum+=partial[i];
+    sum=block_sum(sum);
+    if (!threadIdx.x) partial[0]=sum;
+}
+__global__ void mean_partial(const double* a,const double* b,double* out,size_type cells,bool centered) {
+    const size_type c=size_type(blockIdx.x)*threads+threadIdx.x;
+    const double origin=centered ? a[0]-(b ? b[0] : 0) : 0;
+    const double sum=block_sum(c<cells ? (a[c]-(b ? b[c] : 0))-origin : 0);
+    if (!threadIdx.x) out[blockIdx.x]=sum;
+}
+struct mode_weights {
+    double inverse_diagonal[modes], mass[modes];
+};
+__global__ void initialize_cg(const double* rhs,const double* subtract,double mean,double factor,
+        double* phi,double* residual,double* partial,size_type cells) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    double contribution=0;
+    if (i<modes*cells) {
+        const int m=int(i/cells);
+        const double value=rhs[i]-(subtract ? subtract[i] : 0);
+        const double origin=rhs[0]-(subtract ? subtract[0] : 0);
+        const double r=-factor*(m==0 ? (value-origin)-mean : value);
+        phi[i]=0; residual[i]=r;
+        contribution=m==0 ? r : 0;
+    }
+    const double sum=block_sum(contribution);
+    if (!threadIdx.x) partial[blockIdx.x]=sum;
+}
+__global__ void derivative_kernel(const double* phi,double* gradient,int n,size_type cells,double inv_dx) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    if (i>=modes*cells) return;
+    const int m=int(i/cells);
+    for (int d=0; d<3; ++d)
+        gradient[d*modes*cells+i]=ldg_gradient(phi,n,inv_dx,i%cells,m,d);
+}
+__global__ void laplacian_kernel(const double* direction,const double* gradient,double* applied,
+        double* partial,int n,size_type cells,double inv_dx,mode_weights weights) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    double contribution=0;
+    if (i<modes*cells) {
+        const int m=int(i/cells);
+        double value=0;
+        for (int d=0; d<3; ++d)
+            value+=ldg_negative_laplacian_axis(direction,gradient+d*modes*cells,
+                n,inv_dx,i%cells,m,d);
+        applied[i]=value;
+        contribution=direction[i]*value*weights.mass[m];
+    }
+    const double sum=block_sum(contribution);
+    if (!threadIdx.x) partial[blockIdx.x]=sum;
+}
+__global__ void update_cg(double* phi,double* residual,const double* direction,
+        const double* applied,double alpha,double* partial,size_type cells) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    double contribution=0;
+    if (i<modes*cells) {
+        const int m=int(i/cells);
+        phi[i]+=alpha*direction[i];
+        const double r=residual[i]-alpha*applied[i];
+        residual[i]=r;
+        contribution=m==0 ? r : 0;
+    }
+    const double sum=block_sum(contribution);
+    if (!threadIdx.x) partial[blockIdx.x]=sum;
+}
+__global__ void project_residual(double* residual,const double* sum,size_type cells) {
+    const size_type c=size_type(blockIdx.x)*threads+threadIdx.x;
+    if (c<cells) residual[c]-=sum[0]/cells;
+}
+template<bool initial>
+__global__ void norm_partial(const double* residual,double* direction,double* partial,
+        size_type cells,mode_weights weights) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    double contribution=0;
+    if (i<modes*cells) {
+        const int m=int(i/cells);
+        const double z=weights.inverse_diagonal[m]*residual[i];
+        if constexpr (initial) direction[i]=z;
+        contribution=z*residual[i]*weights.mass[m];
+    }
+    const double sum=block_sum(contribution);
+    if (!threadIdx.x) partial[blockIdx.x]=sum;
+}
+__global__ void update_direction(double* direction,const double* residual,double beta,
+        size_type cells,mode_weights weights) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    if (i<modes*cells)
+        direction[i]=weights.inverse_diagonal[i/cells]*residual[i]+beta*direction[i];
+}
+__global__ void shift_phi(double* phi,double mean,size_type cells) {
+    const size_type c=size_type(blockIdx.x)*threads+threadIdx.x;
+    if (c<cells) phi[c]-=mean;
+}
+__global__ void add_phi(double* phi,const double* eq,size_type length) {
+    const size_type i=size_type(blockIdx.x)*threads+threadIdx.x;
+    if (i<length) phi[i]+=eq[i];
+}
+
+class device_poisson {
+    int n_, blocks_;
+    size_type cells_;
+    double inv_dx_;
+    mode_weights weights_;
+    buffer<double> residual_, direction_, applied_, partial_;
+    double reduced(int count) {
+        reduce_sum<<<1,threads>>>(partial_.get(),count);
+        double sum;
+        check(cudaMemcpy(&sum,partial_.get(),sizeof(double),cudaMemcpyDeviceToHost));
+        return sum;
+    }
+    template<bool initial>
+    double projected_norm() {
+        reduce_sum<<<1,threads>>>(partial_.get(),blocks(cells_));
+        project_residual<<<blocks(cells_),threads>>>(residual_.get(),partial_.get(),cells_);
+        norm_partial<initial><<<blocks_,threads>>>(residual_.get(),direction_.get(),partial_.get(),
+            cells_,weights_);
+        return reduced(blocks_);
+    }
+public:
+    device_poisson(int n,size_type cells,double dx):
+        n_(n),blocks_(blocks(modes*cells)),cells_(cells),inv_dx_(1/dx),
+        residual_(allocate<double>(modes*cells)),direction_(allocate<double>(modes*cells)),
+        applied_(allocate<double>(modes*cells)),partial_(allocate<double>(blocks_)) {
+        for (int m=0; m<modes; ++m) {
+            weights_.mass[m]=1/inv_mass(m);
+            weights_.inverse_diagonal[m]=ldg_inverse_diagonal(m,inv_dx_);
+        }
+    }
+    double mean(const double* a,const double* b=nullptr,bool centered=false) {
+        const int groups=blocks(cells_);
+        mean_partial<<<groups,threads>>>(a,b,partial_.get(),cells_,centered);
+        return reduced(groups)/cells_;
+    }
+    // The operator image is unused until after the RHS has been copied into
+    // the residual. Let the continuity stage write its modal RHS there.
+    double* source_workspace() { return applied_.get(); }
+    void solve(const double* source,const double* subtract,double coupling,
+            double* phi,double* gradient) {
+        // Center the constant modes about one cell before summation. A uniform
+        // non-binary density then produces an exactly zero periodic source.
+        const double mean_source=mean(source,subtract,true);
+        initialize_cg<<<blocks_,threads>>>(source,subtract,mean_source,coupling,phi,
+            residual_.get(),partial_.get(),cells_);
+        double norm=projected_norm<true>();
+        const double tolerance=norm*1e-26;
+        for (int i=0; norm>tolerance; ++i) {
+            if (i>=128*n_+256) throw std::runtime_error("Pan CUDA Poisson solve failed to converge");
+            derivative_kernel<<<blocks_,threads>>>(direction_.get(),gradient,n_,cells_,inv_dx_);
+            laplacian_kernel<<<blocks_,threads>>>(direction_.get(),gradient,applied_.get(),
+                partial_.get(),n_,cells_,inv_dx_,weights_);
+            const double denom=reduced(blocks_);
+            if (!(denom>0 && std::isfinite(denom)))
+                throw std::runtime_error("Pan CUDA Poisson solve lost positive definiteness");
+            update_cg<<<blocks_,threads>>>(phi,residual_.get(),direction_.get(),applied_.get(),
+                norm/denom,partial_.get(),cells_);
+            const double new_norm=projected_norm<false>();
+            if (new_norm>tolerance)
+                update_direction<<<blocks_,threads>>>(direction_.get(),residual_.get(),
+                    new_norm/norm,cells_,weights_);
+            norm=new_norm;
+        }
+        if (!std::isfinite(norm)) throw std::domain_error("nonfinite Pan CUDA Poisson source");
+        const double gauge=mean(phi);
+        shift_phi<<<blocks(cells_),threads>>>(phi,gauge,cells_);
+        derivative_kernel<<<blocks_,threads>>>(phi,gradient,n_,cells_,inv_dx_);
+    }
+};
+} // namespace
+
+double advance_gravity_cuda(double* state,const double* rho_eq,const double* p_eq,
+        int n,double dx,double gamma,double four_pi_G,double dt,int steps,double* total_energy) {
+    const size_type cells=gravity_cells(state,rho_eq,p_eq,n,dx,gamma,four_pi_G,dt,steps);
+    if (cells>std::numeric_limits<int>::max()) throw std::invalid_argument("Pan CUDA grid too large");
+    const size_type length=modes*cells, count=fields*length;
+    auto base=allocate<double>(count), first=allocate<double>(count), second=allocate<double>(count);
+    auto re=allocate<double>(length), pe=allocate<double>(length);
+    auto phi_eq=allocate<double>(length), g_eq=allocate<double>(3*length);
+    auto phi=allocate<double>(length), g_delta=allocate<double>(3*length);
+    auto phi_dot=allocate<double>(length), g_dot=allocate<double>(3*length);
+    auto gas=allocate<double>(length);
+    auto table=allocate<quadrature>(1);
+    const auto quad=make_quadrature();
+    check(cudaMemcpy(table.get(),&quad,sizeof(quad),cudaMemcpyHostToDevice));
+    copy_to_device(base.get(),state,count);
+    copy_to_device(re.get(),rho_eq,length);
+    copy_to_device(pe.get(),p_eq,length);
+
+    device_poisson solve(n,cells,dx);
+    const double mean=solve.mean(base.get());
+    const auto start=std::chrono::steady_clock::now();
+    solve.solve(re.get(),nullptr,four_pi_G,phi_eq.get(),g_eq.get());
+    const auto potential=[&](const double* u) {
+        solve.solve(u,re.get(),four_pi_G,phi.get(),g_delta.get());
+        add_phi<<<blocks(length),threads>>>(phi.get(),phi_eq.get(),length);
+    };
+    potential(base.get());
+    energy_projection<<<cells,volume_nodes>>>(base.get(),phi.get(),base.get()+4*length,
+        table.get(),cells,mean,1);
+    const gravity_data grav{re.get(),pe.get(),phi.get(),g_delta.get(),g_eq.get(),phi_dot.get(),g_dot.get()};
+    const double beta[3]={1,0.25,2.0/3.0};
+    for (int step=0; step<steps; ++step) {
+        for (int s=0; s<3; ++s) {
+            const double* u=s==0 ? base.get() : s==1 ? first.get() : second.get();
+            double* out=s==0 ? first.get() : s==1 ? second.get() : base.get();
+            if (step!=0 || s!=0) potential(u);
+            energy_projection<<<cells,volume_nodes>>>(u,phi.get(),gas.get(),table.get(),cells,mean,-1);
+            stage<true><<<cells,threads>>>(u,gas.get(),nullptr,solve.source_workspace(),table.get(),grav,
+                n,cells,1/dx,gamma,four_pi_G,dt,beta[s]);
+            solve.solve(solve.source_workspace(),nullptr,four_pi_G,phi_dot.get(),g_dot.get());
+            stage<false><<<cells,threads>>>(u,gas.get(),base.get(),out,table.get(),grav,
+                n,cells,1/dx,gamma,four_pi_G,dt,beta[s]);
+        }
+    }
+    const double integral = total_energy ? solve.mean(base.get()+4*length)*cells*dx*dx*dx : 0;
+    potential(base.get());
+    energy_projection<<<cells,volume_nodes>>>(base.get(),phi.get(),base.get()+4*length,table.get(),cells,mean,-1);
+    auto invalid=allocate<int>(1);
+    check(cudaMemset(invalid.get(),0,sizeof(int)));
+    validate_state<<<cells,nodes>>>(base.get(),table.get(),cells,gamma,invalid.get());
+    check(cudaGetLastError());
+    int rejected;
+    check(cudaMemcpy(&rejected,invalid.get(),sizeof(int),cudaMemcpyDeviceToHost));
+    if (rejected) throw std::domain_error("inadmissible Pan CUDA gravity state");
+    const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    check(cudaMemcpy(state,base.get(),count*sizeof(double),cudaMemcpyDeviceToHost));
+    if (total_energy) *total_energy=integral;
+    return elapsed;
+}
+} // namespace octotiger::pan_dg

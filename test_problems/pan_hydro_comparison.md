@@ -41,3 +41,27 @@ OMP_PROC_BIND=true OMP_PLACES=cores taskset -c 4-7 \
     --octotiger-cuda "$CUDA_BUILD/octotiger" \
     --min-dg-order 3.5 --output pan_hydro_mrcharlie.csv
 ```
+
+## Periodic self-gravity
+
+Uni-Tiger also implements the well-balanced Euler–Poisson update from
+[Pan et al., §3.4](https://doi.org/10.1016/j.jcp.2026.114807) on the same uniform P3 mesh.
+For a hydrostatic polytrope or a Jeans perturbation on the periodic cube, run:
+
+```sh
+unitiger --hydro=pan_dg --problem=polytrope --backend=simd --cells=8
+unitiger --hydro=pan_dg --problem=jeans --backend=cuda --cells=8 --four-pi-G=60
+```
+
+Both backends accept either problem. The Poisson solve subtracts the mean
+density and fixes the mean potential to zero. The conserved energy density
+is gas energy plus half the product of the density perturbation from the mean
+and the potential. The driver prints its integral as `total_energy`.
+The implementation uses periodic wraparound with alternating LDG face traces
+and matrix-free preconditioned conjugate gradients. The gravity runs use SSPRK3
+on smooth positive states with oscillation elimination off.
+
+The `pan_dg_self_gravity` tests check every coefficient of a stationary oblique
+polytrope, then evolve a growing Jeans mode and measure the exchange between gas
+and binding energy. They recompute the potential from the returned gas state
+to check the conserved energy independently of the integrator.
