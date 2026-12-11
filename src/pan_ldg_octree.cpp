@@ -181,7 +181,25 @@ struct octree_ldg::implementation {
         if (n==8) apply_axes(std::integral_constant<int,8>{});
         else apply_axes(std::integral_constant<int,0>{});
     }
-    void apply(const std::vector<double*>& phi,const std::vector<double*>& g,const wall_data* wall,bool laplace) {
+    // Accumulate each mode in native cell order, retaining the original
+    // reduction order across modes and leaves.
+    double add_dot(std::size_t b,const double* left,const double* right,double total) const {
+        for (int m=0;m<modes;++m) {
+            double mode=0;
+            for (std::size_t i=0;i<cells;++i) mode+=left[i]*right[i];
+            total+=mode*scale[local_level[b]].volume/inv_mass(m);
+            left+=cells;
+            right+=cells;
+        }
+        return total;
+    }
+    double dot(const std::vector<double*>& u,const std::vector<double*>& v) const {
+        double sum=0;
+        for (auto b:leaves) sum=add_dot(b,u[b],v[b],sum);
+        return global(sum);
+    }
+    template<bool curvature=false>
+    double apply(const std::vector<double*>& phi,const std::vector<double*>& g,const wall_data* wall,bool laplace) {
         for (auto b:leaves) { in[b].phi=phi[b]; in[b].g=g[b]; }
         exchange.fill(in,6,7);
         for (auto b:leaves) {
@@ -192,46 +210,45 @@ struct octree_ldg::implementation {
 #endif
             block_operator<true>(phi[b],g[b],t,inv_dx,nullptr);
         }
-        if (!laplace) return;
+        if (!laplace) return 0.;
+        double sum=0;
         exchange.fill(in,7,8);
         for (auto b:leaves) {
             const auto t=traces(b,wall);
             const double inv_dx=scale[local_level[b]].inv_dx;
 #ifdef OCTOTIGER_HAVE_PAN_CUDA
-            if (cuda) { octree_ldg_action_cuda(phi[b],g[b],t,n,inv_dx,action[b]); continue; }
+            if (cuda) octree_ldg_action_cuda(phi[b],g[b],t,n,inv_dx,action[b]);
+            else
 #endif
-            block_operator<false>(phi[b],g[b],t,inv_dx,action[b]);
+                block_operator<false>(phi[b],g[b],t,inv_dx,action[b]);
+            if constexpr (curvature) sum=add_dot(b,phi[b],action[b],sum);
         }
+        if constexpr (curvature) return global(sum);
+        return 0.;
     }
-    double dot(const std::vector<double*>& u,const std::vector<double*>& v) const {
-        double out=0;
-        for (auto b:leaves) for (int m=0;m<modes;++m) {
-            const auto* l=u[b]+m*cells;
-            const auto* r=v[b]+m*cells;
-            double mode=0;
-            for (std::size_t k=0;k<cells;++k) mode+=l[k]*r[k];
-            out+=mode*scale[local_level[b]].volume/inv_mass(m);
-        }
-        return global(out);
-    }
-    double precondition(const std::vector<double*>& out) {
-        for (auto b:leaves) for (int m=0;m<modes;++m) {
-            const auto* r=residual[b]+m*cells;
-            auto* z=out[b]+m*cells;
-            const auto& diag=scale[local_level[b]].diagonal;
-            const unsigned wall=upper_wall[b];
-            if (wall==0) {
-                const double factor=diag[0][m];
-                for (std::size_t k=0;k<cells;++k) z[k]=factor*r[k];
-            } else {
-                const bool upper_z=wall&4;
-                const int length=n-int(upper_z);
-                std::size_t cell=0;
-                for (int i=0;i<n;++i) for (int j=0;j<n;++j,cell+=n) {
-                    const unsigned mask=wall&((i==n-1)+2*(j==n-1));
-                    const double factor=diag[mask][m];
-                    for (int k=0;k<length;++k) z[cell+k]=factor*r[cell+k];
-                    if (upper_z) z[cell+length]=diag[mask|4][m]*r[cell+length];
+    // Consume the freshly updated residual while the block is in cache.
+    template<class Update>
+    double precondition(const std::vector<double*>& out,Update update) {
+        for (auto b:leaves) {
+            update(b);
+            for (int m=0;m<modes;++m) {
+                const auto* r=residual[b]+m*cells;
+                auto* z=out[b]+m*cells;
+                const auto& diag=scale[local_level[b]].diagonal;
+                const unsigned wall=upper_wall[b];
+                if (wall==0) {
+                    const double factor=diag[0][m];
+                    for (std::size_t k=0;k<cells;++k) z[k]=factor*r[k];
+                } else {
+                    const bool upper_z=wall&4;
+                    const int length=n-int(upper_z);
+                    std::size_t cell=0;
+                    for (int i=0;i<n;++i) for (int j=0;j<n;++j,cell+=n) {
+                        const unsigned mask=wall&((i==n-1)+2*(j==n-1));
+                        const double factor=diag[mask][m];
+                        for (int k=0;k<length;++k) z[cell+k]=factor*r[cell+k];
+                        if (upper_z) z[cell+length]=diag[mask|4][m]*r[cell+length];
+                    }
                 }
             }
         }
@@ -243,25 +260,36 @@ struct octree_ldg::implementation {
         if (rhs.size()!=in.size() || phi.size()!=in.size() || g.size()!=in.size() || wall.size()!=in.size())
             throw std::invalid_argument("Pan LDG requires arrays in native node order");
         apply(phi,g,&wall,true);
-        for (auto b:leaves) for (std::size_t k=0;k<span;++k) residual[b][k]=-rhs[b][k]-action[b][k];
-        double product=precondition(direction);
+        double product=precondition(direction,[&](auto b) {
+            auto* __restrict__ r=residual[b];
+            const auto* __restrict__ source=rhs[b];
+            const auto* __restrict__ image=action[b];
+            for (std::size_t k=0;k<span;++k) r[k]=-source[k]-image[k];
+        });
         if (product==0) return;
         const double tolerance=1e-24*product;
         for (int iteration=0;iteration<limit;++iteration) {
-            apply(direction,g,nullptr,true);
-            const double curvature=dot(direction,action);
+            const double curvature=apply<true>(direction,g,nullptr,true);
             if (!(curvature>0) || !std::isfinite(product))
                 throw std::runtime_error("Pan LDG Poisson operator lost positive definiteness");
             const double alpha=product/curvature;
-            for (auto b:leaves) for (std::size_t k=0;k<span;++k) {
-                phi[b][k]+=alpha*direction[b][k];
-                residual[b][k]-=alpha*action[b][k];
-            }
-            const double next=precondition(action);
+            const double next=precondition(action,[&](auto b) {
+                auto* __restrict__ potential=phi[b];
+                auto* __restrict__ r=residual[b];
+                const auto* __restrict__ search=direction[b];
+                const auto* __restrict__ image=action[b];
+                for (std::size_t k=0;k<span;++k) {
+                    potential[k]+=alpha*search[k];
+                    r[k]-=alpha*image[k];
+                }
+            });
             if (next<=tolerance) { apply(phi,g,&wall,false); return; }
             const double beta=next/product;
-            for (auto b:leaves) for (std::size_t k=0;k<span;++k)
-                direction[b][k]=action[b][k]+beta*direction[b][k];
+            for (auto b:leaves) {
+                auto* __restrict__ search=direction[b];
+                const auto* __restrict__ z=action[b];
+                for (std::size_t k=0;k<span;++k) search[k]=z[k]+beta*search[k];
+            }
             product=next;
         }
         throw std::runtime_error("Pan LDG multigrid Poisson solve did not converge");
