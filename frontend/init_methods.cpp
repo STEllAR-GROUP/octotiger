@@ -316,17 +316,21 @@ void init_executors(void) {
     }
     std::cout << "KOKKOS/SYCL is enabled!" << std::endl;
 #endif
-#if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP) || defined(KOKKOS_ENABLE_SYCL)
-    kokkos_device_executor mover{};
-    octotiger::fmm::monopole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
-        kokkos_device_executor>(mover);
-    octotiger::fmm::monopole_interactions::get_device_constants<device_buffer<double>,
-        host_buffer<double>, kokkos_device_executor>(mover);
-    octotiger::fmm::multipole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
-        kokkos_device_executor>(mover, true);
-    get_flux_device_masks<device_buffer<bool>, host_buffer<bool>,
-        kokkos_device_executor>(mover);
-    Kokkos::fence();
+#if defined(KOKKOS_ENABLE_CUDA) || defined(KOKKOS_ENABLE_HIP) || defined(KOKKOS_ENABLE_SYCL)
+    // Initialize the device caches before workers can request them. With no
+    // configured devices the caches are empty, so there is no entry for GPU 0.
+    if (opts().number_gpus > 0) {
+        kokkos_device_executor mover{};
+        octotiger::fmm::monopole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
+            kokkos_device_executor>(mover);
+        octotiger::fmm::monopole_interactions::get_device_constants<device_buffer<double>,
+            host_buffer<double>, kokkos_device_executor>(mover);
+        octotiger::fmm::multipole_interactions::get_device_masks<device_buffer<int>, host_buffer<int>,
+            kokkos_device_executor>(mover, true);
+        get_flux_device_masks<device_buffer<bool>, host_buffer<bool>,
+            kokkos_device_executor>(mover);
+        Kokkos::fence();
+    }
 #if HPX_KOKKOS_CUDA_FUTURE_TYPE == 0 
     std::cout << "KOKKOS with polling futures enabled!" << std::endl;
 #else

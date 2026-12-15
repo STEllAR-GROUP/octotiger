@@ -28,7 +28,6 @@ namespace fmm {
         class cuda_multipole_interaction_interface : public multipole_interaction_interface
         {
         public:
-            cuda_multipole_interaction_interface();
             /// Takes AoS input, converts, launches kernel and writes AoS results back into L,L_c
             void compute_multipole_interactions(std::vector<real>& monopoles,
                 std::vector<multipole>& M_ptr,
@@ -36,9 +35,6 @@ namespace fmm {
                 std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
                 std::array<bool, geo::direction::count()>& is_direction_empty,
                 std::array<real, NDIM> xbase, const bool use_root_stencil);
-
-        protected:
-            real theta;
         };
 
     }    // namespace multipole_interactions

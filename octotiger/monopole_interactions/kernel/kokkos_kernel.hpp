@@ -145,7 +145,7 @@ namespace fmm {
         void p2p_kernel_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& monopoles, const kokkos_mask_t& devicemasks,
             const kokkos_buffer_t& constants, kokkos_buffer_t& tmp_potential_expansions,
-            const double dx, const double theta, const long p2p_blocks,
+            const double dx, const double cutoff_squared, const long p2p_blocks,
             const Kokkos::Array<long, 4>&& tiling_config) {
             static_assert(std::is_same<kokkos_backend_t, decltype(executor.instance())>::value,
                   "backend mismatch!");
@@ -156,7 +156,7 @@ namespace fmm {
                 Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
             // Kokkos::parallel_for("kernel p2p", policy_1,
-            //   [monopoles, potential_expansions, devicemasks, dx, theta] CUDA_GLOBAL_METHOD(
+            //   [monopoles, potential_expansions, devicemasks, dx, cutoff_squared] CUDA_GLOBAL_METHOD(
             //       int idx, int idy, int idz) {
             Kokkos::parallel_for(
                 "kernel p2p", policy_1, KOKKOS_LAMBDA(int block_id, int idx, int idy, int idz) {
@@ -180,7 +180,7 @@ namespace fmm {
                         cell_index_coarse_z[i] = ((cell_index.z + i + INX) >> 1) - (INX / 2);
                     }
 
-                    const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                    const simd_t theta_rec_squared(cutoff_squared);
                     simd_t theta_c_rec_squared;
                     double theta_c_rec_squared_array[simd_length];
                     simd_t theta_c_rec_squared2;
@@ -324,7 +324,7 @@ namespace fmm {
             agg_executor_t& agg_exec,
             const agg_kokkos_buffer_t& monopoles_agg, const kokkos_mask_t& devicemasks,
             const kokkos_buffer_t& constants, agg_kokkos_buffer_t& potential_expansions_agg,
-            const agg_kokkos_buffer_t& dx_agg, const double theta,
+            const agg_kokkos_buffer_t& dx_agg, const double cutoff_squared,
             const Kokkos::Array<long, 4>&& tiling_config) {
             if (agg_exec.sync_aggregation_slices()) {
                 const int number_slices = agg_exec.number_slices;
@@ -348,7 +348,7 @@ namespace fmm {
                     Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
                 // Kokkos::parallel_for("kernel p2p", policy_1,
-                //   [monopoles, potential_expansions, devicemasks, dx, theta] CUDA_GLOBAL_METHOD(
+                //   [monopoles, potential_expansions, devicemasks, dx, cutoff_squared] CUDA_GLOBAL_METHOD(
                 //       int idx, int idy, int idz) {
                 Kokkos::parallel_for(
                     "kernel p2p agg", policy_1,
@@ -377,7 +377,7 @@ namespace fmm {
                             cell_index_coarse_z[i] = ((cell_index.z + i + INX) >> 1) - (INX / 2);
                         }
 
-                        const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                        const simd_t theta_rec_squared(cutoff_squared);
                         simd_t theta_c_rec_squared;
                         double theta_c_rec_squared_array[simd_length];
                         simd_t theta_c_rec_squared2;
@@ -521,7 +521,7 @@ namespace fmm {
             const kokkos_buffer_t& center_of_mass_neighbor_soa,
             const kokkos_buffer_t& center_of_mass_cells_soa, kokkos_buffer_t& potential_expansions,
             const multiindex<> neighbor_size, const multiindex<> start_index,
-            const multiindex<> end_index, const multiindex<> dir, const double theta,
+            const multiindex<> end_index, const multiindex<> dir, const double cutoff_squared,
             const multiindex<> cells_start, const multiindex<> cells_end,
             const kokkos_mask_t& devicemasks) {
             const int workitem_offset = (cells_end.z - cells_start.z) % simd_t::size() == 0 ? 0 : 1;
@@ -535,7 +535,7 @@ namespace fmm {
                 Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
             // Kokkos::parallel_for("kernel p2p", policy_1,
-            //   [monopoles, potential_expansions, devicemasks, dx, theta] CUDA_GLOBAL_METHOD(
+            //   [monopoles, potential_expansions, devicemasks, dx, cutoff_squared] CUDA_GLOBAL_METHOD(
             //       int idx, int idy, int idz) {
             Kokkos::parallel_for(
                 "kernel p2m non-rho", policy_1, KOKKOS_LAMBDA(int idx, int idy, int idz) {
@@ -584,7 +584,7 @@ namespace fmm {
                     simd_t Y[NDIM];
 
                     // Required for mask
-                    const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                    const simd_t theta_rec_squared(cutoff_squared);
                     simd_t theta_c_rec_squared;
                     double mask_helper_array[simd_length];
                     double theta_c_rec_squared_array[simd_length];
@@ -716,7 +716,7 @@ namespace fmm {
             const kokkos_buffer_t& center_of_mass_cells_soa, kokkos_buffer_t& potential_expansions,
             kokkos_buffer_t& angular_corrections, const multiindex<> neighbor_size,
             const multiindex<> start_index, const multiindex<> end_index, const multiindex<> dir,
-            const double theta, const multiindex<> cells_start, const multiindex<> cells_end,
+            const double cutoff_squared, const multiindex<> cells_start, const multiindex<> cells_end,
             const kokkos_mask_t& devicemasks, const bool reset_ang_corrs) {
             // TODO(daissgr) Is there no memset async equivalent in Kokkos? That would be better
             if (reset_ang_corrs) {
@@ -807,7 +807,7 @@ namespace fmm {
                     simd_t Y[NDIM];
 
                     // Required for mask
-                    const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                    const simd_t theta_rec_squared(cutoff_squared);
                     simd_t theta_c_rec_squared;
                     double mask_helper_array[simd_length];
                     double theta_c_rec_squared_array[simd_length];
@@ -948,7 +948,7 @@ namespace fmm {
         void launch_interface_p2p_agg(typename Aggregated_Executor<executor_t>::Executor_Slice &agg_exec,
             const aggregated_host_buffer<double, executor_t>& monopoles,
             aggregated_host_buffer<double, executor_t>& results,
-            const aggregated_host_buffer<double, executor_t>& dx, double theta) {
+            const aggregated_host_buffer<double, executor_t>& dx, double cutoff_squared) {
 
             const int max_slices = opts().max_kernels_fused;
             auto alloc_device_double =
@@ -978,7 +978,7 @@ namespace fmm {
             // call kernel
             //
             p2p_kernel_agg_impl<device_simd_t, device_simd_mask_t>(agg_exec, device_monopoles, device_masks,
-                device_constants, device_results, device_dx, theta, 
+                device_constants, device_results, device_dx, cutoff_squared,
                 {1, 2, INX / 2, INX / device_simd_t::size()});
 
             auto fut = aggregrated_deep_copy_async<executor_t>(
@@ -989,7 +989,7 @@ namespace fmm {
         template <typename executor_t,
             std::enable_if_t<is_kokkos_device_executor<executor_t>::value, int> = 0>
         void launch_interface_p2p(executor_t& exec, host_buffer<double>& monopoles,
-            host_buffer<double>& results, double dx, double theta, const size_t device_id) {
+            host_buffer<double>& results, double dx, double cutoff_squared, const size_t device_id) {
             auto gpu_id = device_id;
             stream_pool::select_device<executor_t,
                   round_robin_pool<executor_t>>(gpu_id);
@@ -1008,7 +1008,7 @@ namespace fmm {
 
             // call kernel
             p2p_kernel_impl<device_simd_t, device_simd_mask_t>(exec, device_monopoles, device_masks,
-                device_constants, device_tmp_results, dx, theta, NUMBER_P2P_BLOCKS,
+                device_constants, device_tmp_results, dx, cutoff_squared, NUMBER_P2P_BLOCKS,
                 {1, 2, INX, INX / device_simd_t::size()});
             sum_p2p_results(exec, device_tmp_results, device_results, {1, 1, INX, INX});
 
@@ -1018,7 +1018,7 @@ namespace fmm {
         template <typename executor_t,
             std::enable_if_t<is_kokkos_host_executor<executor_t>::value, int> = 0>
         void launch_interface_p2p(executor_t& exec, host_buffer<double>& monopoles,
-            host_buffer<double>& results, double dx, double theta, const size_t device_id) {
+            host_buffer<double>& results, double dx, double cutoff_squared, const size_t device_id) {
             const host_buffer<int>& host_masks = get_host_masks<host_buffer<int>>();
             const host_buffer<double>& host_constants = get_host_constants<host_buffer<double>>();
 
@@ -1037,7 +1037,7 @@ namespace fmm {
             auto kernel_timer = apex::start("kernel p2p kokkos");
 #endif
             p2p_kernel_impl<host_simd_t, host_simd_mask_t>(exec, monopoles, host_masks,
-                host_constants, results, dx, theta, 1,
+                host_constants, results, dx, cutoff_squared, 1,
                 {1, INX / NUMBER_MONOPOLE_TASKS_X, INX / (2 * NUMBER_MONOPOLE_TASKS_Y),
                 INX / host_simd_t::size()});
             sync_kokkos_host_kernel(exec);
@@ -1054,7 +1054,7 @@ namespace fmm {
             host_buffer<double>& results, host_buffer<double>& ang_corr_results,
             host_buffer<double>& center_of_masses_inner_cells,
             std::vector<host_buffer<double>>& local_expansions,
-            std::vector<host_buffer<double>>& center_of_masses, double dx, double theta,
+            std::vector<host_buffer<double>>& center_of_masses, double dx, double cutoff_squared,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
             const size_t number_p2m_kernels, const size_t device_id) {
             auto gpu_id = device_id;
@@ -1075,7 +1075,7 @@ namespace fmm {
 
             // call p2p kernel
             p2p_kernel_impl<device_simd_t, device_simd_mask_t>(exec, device_monopoles, device_masks,
-                device_constants, device_tmp_results, dx, theta, NUMBER_P2P_BLOCKS,
+                device_constants, device_tmp_results, dx, cutoff_squared, NUMBER_P2P_BLOCKS,
                 {1, 2, INX, INX / device_simd_t::size()});
             sum_p2p_results(exec, device_tmp_results, device_results, {1, 1, INX, INX});
 
@@ -1142,7 +1142,7 @@ namespace fmm {
                             device_local_expansions_neighbors[counter_kernel],
                             device_center_of_masses_neighbors[counter_kernel],
                             device_center_of_masses_inner_cells, device_results, device_corrections,
-                            neighbor_size, start_index, end_index, dir_index, theta, cells_start,
+                            neighbor_size, start_index, end_index, dir_index, cutoff_squared, cells_start,
                             cells_end, device_masks, reset_ang_corrs);
                         // only reset angular correction result buffer for the first run
                         reset_ang_corrs = false;
@@ -1151,7 +1151,7 @@ namespace fmm {
                             device_local_expansions_neighbors[counter_kernel],
                             device_center_of_masses_neighbors[counter_kernel],
                             device_center_of_masses_inner_cells, device_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
+                            start_index, end_index, dir_index, cutoff_squared, cells_start, cells_end,
                             device_masks);
                     }
                     counter_kernel++;
@@ -1170,7 +1170,7 @@ namespace fmm {
             host_buffer<double>& results, host_buffer<double>& ang_corr_results,
             host_buffer<double>& center_of_masses_inner_cells,
             std::vector<host_buffer<double>>& local_expansions,
-            std::vector<host_buffer<double>>& center_of_masses, double dx, double theta,
+            std::vector<host_buffer<double>>& center_of_masses, double dx, double cutoff_squared,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type,
             const size_t number_p2m_kernels, const size_t device_id) {
             const host_buffer<int>& host_masks = get_host_masks<host_buffer<int>>();
@@ -1193,7 +1193,7 @@ namespace fmm {
 #endif
 
             p2p_kernel_impl<host_simd_t, host_simd_mask_t>(exec, monopoles, host_masks,
-                host_constants, results, dx, theta, 1,
+                host_constants, results, dx, cutoff_squared, 1,
                 {1, INX / NUMBER_MONOPOLE_TASKS_X, INX / (2 * NUMBER_MONOPOLE_TASKS_Y),
                 INX / host_simd_t::size()});
             sync_kokkos_host_kernel(exec);
@@ -1247,7 +1247,7 @@ namespace fmm {
                         p2m_kernel_impl_rho<host_simd_t, host_simd_mask_t>(exec,
                             local_expansions[counter_kernel], center_of_masses[counter_kernel],
                             center_of_masses_inner_cells, results, ang_corr_results, neighbor_size,
-                            start_index, end_index, dir_index, theta, cells_start, cells_end,
+                            start_index, end_index, dir_index, cutoff_squared, cells_start, cells_end,
                             host_masks, reset_ang_corrs);
                         // only reset angular correction result buffer for the first run
                         reset_ang_corrs = false;
@@ -1262,7 +1262,7 @@ namespace fmm {
                         p2m_kernel_impl_non_rho<host_simd_t, host_simd_mask_t>(exec,
                             local_expansions[counter_kernel], center_of_masses[counter_kernel],
                             center_of_masses_inner_cells, results, neighbor_size, start_index,
-                            end_index, dir_index, theta, cells_start, cells_end, host_masks);
+                            end_index, dir_index, cutoff_squared, cells_start, cells_end, host_masks);
                         sync_kokkos_host_kernel(exec);
 #ifdef HPX_HAVE_APEX
                         apex::stop(kernel_timer_p2m);
@@ -1329,7 +1329,7 @@ namespace fmm {
                 }
                 launch_interface_p2p_p2m(exec, host_monopoles, host_results, host_corrections,
                     host_center_of_masses_inner_cells, host_local_expansions, host_center_of_masses,
-                    dx, theta, neighbors, type, number_kernels, device_id);
+                    dx, opening_cutoff_squared(theta), neighbors, type, number_kernels, device_id);
                 if (type == RHO) {
                     std::vector<space_vector>& corrections = grid_ptr->get_L_c();
                     for (size_t component = 0; component < 3; component++) {
@@ -1340,7 +1340,7 @@ namespace fmm {
                     }
                 }
             } else {
-                launch_interface_p2p(exec, host_monopoles, host_results, dx, theta, device_id);
+                launch_interface_p2p(exec, host_monopoles, host_results, dx, opening_cutoff_squared(theta), device_id);
             }
 
             // Add results back into non-SoA array
@@ -1390,7 +1390,7 @@ namespace fmm {
                   monopoles, neighbors, type, host_monopoles_slice, grid_ptr);
               host_dx_slice[0] = dx;
 
-              launch_interface_p2p_agg(agg_exec, host_monopoles, host_results, host_dx, theta);
+              launch_interface_p2p_agg(agg_exec, host_monopoles, host_results, host_dx, opening_cutoff_squared(theta));
 
               // Add results back into non-SoA array
               std::vector<expansion>& org = grid_ptr->get_L();

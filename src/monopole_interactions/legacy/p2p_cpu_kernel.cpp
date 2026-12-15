@@ -24,7 +24,7 @@ namespace fmm {
     namespace monopole_interactions {
 
         p2p_cpu_kernel::p2p_cpu_kernel()
-          : theta_rec_squared(sqr(1.0 / opts().theta)) {
+          : cutoff_squared(double(opening_cutoff_squared(opts().theta))) {
             for (size_t i = 0; i < m2m_int_vector::size(); i++) {
                 offset_vector[i] = i;
             }
@@ -139,9 +139,9 @@ namespace fmm {
                         const m2m_vector theta_c_rec_squared2 =
                             Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int2);
 
-                        const m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                        const m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
                         const m2m_vector::mask_type mask2 =
-                            theta_rec_squared > theta_c_rec_squared2;
+                            cutoff_squared > theta_c_rec_squared2;
                         if (Vc::none_of(mask) && Vc::none_of(mask2)) {
                             continue;
                         }

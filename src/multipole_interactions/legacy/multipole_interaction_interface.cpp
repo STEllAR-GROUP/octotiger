@@ -90,6 +90,34 @@ namespace fmm {
             else
                 cpu_launch_counter_non_rho()++;
 
+            // Native CUDA/HIP can send a refined root to the host even in DEVICE_ONLY
+            // mode. The legacy path reads grid data directly and needs no SoA buffers.
+            if (m2m_type == interaction_host_kernel_type::LEGACY ||
+                m2m_type == interaction_host_kernel_type::DEVICE_ONLY) {
+#ifdef HPX_HAVE_APEX
+                std::string kernel_name = "kernel multipole-rho legacy";
+                if (type != RHO)
+                    kernel_name = "kernel multipole-non-rho legacy";
+                auto multipole_timer = apex::start(kernel_name);
+#endif
+                // old-style interaction calculation
+                // computes inner interactions
+                grid_ptr->compute_interactions(type);
+                // computes boundary interactions
+                for (auto const& dir : geo::direction::full_set()) {
+                    if (!is_direction_empty[dir]) {
+                        neighbor_gravity_type& neighbor_data = neighbors[dir];
+                        grid_ptr->compute_boundary_interactions(type, neighbor_data.direction,
+                            neighbor_data.is_monopole, neighbor_data.data);
+                    }
+                }
+                octotiger::fmm::multipole_legacy_cpu_subgrids_launched++;
+#ifdef HPX_HAVE_APEX
+                apex::stop(multipole_timer);
+#endif
+                return;
+            }
+
             cpu_monopole_buffer_t local_monopoles_staging_area(EXPANSION_COUNT_PADDED);
             cpu_expansion_buffer_t local_expansions_staging_area;
             cpu_space_vector_buffer_t center_of_masses_staging_area;
@@ -101,13 +129,11 @@ namespace fmm {
             update_input(monopoles, M_ptr, com_ptr, neighbors, type, dx, xbase,
                 local_monopoles_staging_area, local_expansions_staging_area,
                 center_of_masses_staging_area, grid_ptr, use_root_stencil);
-            compute_interactions(is_direction_empty, neighbors, local_monopoles_staging_area,
+            compute_interactions(local_monopoles_staging_area,
                 local_expansions_staging_area, center_of_masses_staging_area, use_root_stencil);
         }
 
         void multipole_interaction_interface::compute_interactions(
-            std::array<bool, geo::direction::count()>& is_direction_empty,
-            std::vector<neighbor_gravity_type>& all_neighbor_interaction_data,
             const cpu_monopole_buffer_t& local_monopoles,
             const cpu_expansion_buffer_t& local_expansions_SoA,
             const cpu_space_vector_buffer_t& center_of_masses_SoA, const bool use_root_stencil) {
@@ -152,28 +178,6 @@ namespace fmm {
 #else    // should not happen - option gets already checked at application startup
                 std::cerr << "Tried to call Vc kernel in non-Vc build!" << std::endl;
                 abort();
-#endif
-            } else if (m2m_type == interaction_host_kernel_type::LEGACY) {
-#ifdef HPX_HAVE_APEX
-                std::string kernel_name = "kernel multipole-rho legacy";
-                if (type != RHO)
-                    kernel_name = "kernel multipole-non-rho legacy";
-                auto multipole_timer = apex::start(kernel_name);
-#endif
-                // old-style interaction calculation
-                // computes inner interactions
-                grid_ptr->compute_interactions(type);
-                // computes boundary interactions
-                for (auto const& dir : geo::direction::full_set()) {
-                    if (!is_direction_empty[dir]) {
-                        neighbor_gravity_type& neighbor_data = all_neighbor_interaction_data[dir];
-                        grid_ptr->compute_boundary_interactions(type, neighbor_data.direction,
-                            neighbor_data.is_monopole, neighbor_data.data);
-                    }
-                }
-                octotiger::fmm::multipole_legacy_cpu_subgrids_launched++;
-#ifdef HPX_HAVE_APEX
-                apex::stop(multipole_timer);
 #endif
             }
         }

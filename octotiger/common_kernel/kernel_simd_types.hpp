@@ -5,7 +5,9 @@
 
 #pragma once
 
-//#ifdef OCTOTIGER_HAVE_VC
+#ifdef OCTOTIGER_HAVE_VC
+#include "octotiger/hydro_defs.hpp"
+#endif
 
 #include <Vc/Vc>
 
@@ -25,6 +27,18 @@ using m2m_int_vector = Vc::Vector<std::int32_t, Vc::VectorAbi::Avx>;
 #else                         // falling back to fixed_size types
 using m2m_vector = Vc::Vector<double, Vc::VectorAbi::Scalar>;
 using m2m_int_vector = Vc::Vector<std::int32_t, Vc::VectorAbi::Scalar>;
+#endif
+
+#ifdef OCTOTIGER_HAVE_VC
+namespace octotiger::fmm {
+    // P2P processes two y rows at once. All three Vc kernels process full z vectors.
+    constexpr bool valid_vc_grid_size(int width, int lanes) {
+        return width % 2 == 0 && width % lanes == 0;
+    }
+
+    static_assert(valid_vc_grid_size(INX, m2m_vector::size()),
+        "Vc FMM requires an even OCTOTIGER_WITH_GRIDDIM divisible by the SIMD width");
+}
 #endif
 
 //#else // !HAVE_VC
