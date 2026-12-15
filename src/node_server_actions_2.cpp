@@ -497,17 +497,6 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 		for (auto &f : cfuts) {
 			amr_bnd += GET(f);
 		}
-		constexpr auto full_set = geo::octant::full_set();
-		for (auto &ci : full_set) {
-			const auto &flags = amr_flags[ci];
-			for (auto dir : geo::direction::full_set()) {
-				if (dir.is_face()) {
-					if (flags[dir]) {
-						amr_bnd++;
-					}
-				}
-			}
-		}
 	} else {
 		std::vector<future<void>> nfuts;
 		nfuts.reserve(NFACE);
@@ -525,6 +514,7 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 		for (auto &f : nfuts) {
 			GET(f);
 		}
+		amr_bnd = count_amr_faces();
 	}
 	return amr_bnd;
 }

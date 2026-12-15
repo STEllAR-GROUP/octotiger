@@ -25,6 +25,7 @@
 #include <hpx/include/serialization.hpp>
 #include <hpx/mutex.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -97,6 +98,12 @@ private:
 	 * . Only nieces in the face directions are needed, and in each
 	 * face direction there are 4 adjacent neighbors (or zero). This is used for AMR boundary handling - interpolation onto finer boundaries and flux matchinig.*/
 	std::vector<integer> nieces;
+
+	int count_amr_faces() const {
+		// Each refined neighbor of a coarse leaf contributes one fine face per quadrant.
+		return geo::quadrant::count() * std::count(nieces.begin(), nieces.end(), 1);
+	}
+
 	/* An aunt is this node's parent's neighbor, so it is one level coarser.
 	 *  Only aunts in the 6 face directions are required. Used for AMR boundary handling. */
 	std::vector<node_client> aunts;
