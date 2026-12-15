@@ -124,7 +124,6 @@ int main(int argc, char* argv[]) {
     try {
         namespace po = boost::program_options;
         std::string problem, riemann, reconstruction_name, integrator_name, eos_name;
-        double stop_time;
         std::string width_name, layout_name;
         po::options_description options("Options");
         options.add_options()
@@ -141,7 +140,7 @@ int main(int argc, char* argv[]) {
             ("contact-wave", "Measure convergence of a smooth subsonic density wave")
             ("sod-convergence", "Measure 1D shock tube convergence against exact Sod cell averages (also: unitiger sod-convergence)")
             ("mms", "Measure manufactured-solution convergence on 8, 16 and 32 cubed grids (also: unitiger mms)")
-            ("stop-time", po::value(&stop_time)->default_value(unitiger_convergence::final_time), "Final simulation time for ordinary runs")
+            ("stop-time", po::value<double>()->default_value(unitiger_convergence::final_time), "Final simulation time for ordinary runs")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");
         po::positional_options_description positional;
@@ -155,6 +154,7 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
+        const double stop_time = args["stop-time"].as<double>();
         const auto reconstruction = unitiger_reconstruction::parse_scheme(reconstruction_name);
         if (width_name != "auto" && width_name != "1" && width_name != "2" && width_name != "4" && width_name != "8")
             throw std::invalid_argument("SIMD width must be auto, 1, 2, 4 or 8");

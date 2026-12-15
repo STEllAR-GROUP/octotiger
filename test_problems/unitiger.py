@@ -5,13 +5,14 @@ import math
 from pathlib import Path
 import re
 import struct
-import subprocess
+import subprocess  # nosec B404 - CTest runs the locally built executable.
 import sys
 import tempfile
 
 
 def run(binary, directory, *args, error=None, stop_time=0.001):
-    result = subprocess.run(
+    # CTest supplies the resolved target path. Pass arguments directly, without a shell.
+    result = subprocess.run(  # nosec B603
         [binary, *args, *(("--stop-time", str(stop_time)) if stop_time is not None else ())],
         cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
@@ -163,6 +164,9 @@ def check_simd_selection(binary, directory, browser):
 
 
 def main(binary, problem, browser=None):
+    binary = Path(binary).resolve(strict=True)
+    if not binary.is_file() or binary.name not in ("unitiger", "unitiger.exe"):
+        raise ValueError(f"Expected the built unitiger executable, got {binary}")
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
         if problem == "simd-selection":
