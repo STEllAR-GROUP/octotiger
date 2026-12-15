@@ -19,6 +19,8 @@
 //#include "octotiger/sphere_points.hpp"
 
 #include <array>
+#include <bitset>
+#include <memory>
 #include <cstddef>
 #include <string>
 #include <unordered_map>
@@ -40,9 +42,9 @@ private:
 	static std::unordered_map<std::string, int> str_to_index;
 	static std::unordered_map<int, std::string> index_to_str;
 	real dx;
-	std::vector<std::atomic<int>> is_coarse;
-	std::vector<std::atomic<int>> has_coarse;
-	std::vector<std::vector<real>> Ushad;
+	std::bitset<HS_N3> is_coarse;
+	using shadow_field = std::array<real, HS_N3>;
+	std::unique_ptr<shadow_field[]> Ushad;
 	std::vector<std::vector<real>> U;
 	std::array<std::vector<real>, NRF> U0;
 	std::vector<std::vector<std::vector<real>>> flux;
