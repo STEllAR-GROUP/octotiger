@@ -137,12 +137,11 @@ int main(int argc, char* argv[]) {
     try {
         namespace po = boost::program_options;
         std::string problem;
-        double stop_time;
         po::options_description options("Options");
         options.add_options()
             ("help,h", "Show this help")
             ("problem", po::value(&problem)->default_value("kepler"), "kepler, contact, kh, blast (2D, 64x64), or sod (3D, 8x8x8)")
-            ("stop-time", po::value(&stop_time)->default_value(1.0), "Final simulation time")
+            ("stop-time", po::value<double>()->default_value(1.0), "Final simulation time")
             ("create,C", "Write U, Q and F regression references for every step and the final state")
             ("compare", "Require matching references for every step and the final state");
         po::positional_options_description positional;
@@ -156,6 +155,7 @@ int main(int argc, char* argv[]) {
             return EXIT_SUCCESS;
         }
         po::notify(args);
+        const double stop_time = args["stop-time"].as<double>();
         if (!(stop_time > 0.0) || !std::isfinite(stop_time)) {
             throw std::invalid_argument("--stop-time must be positive and finite");
         }

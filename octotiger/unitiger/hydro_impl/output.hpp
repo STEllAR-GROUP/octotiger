@@ -223,9 +223,12 @@ int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, i
     }
     if (write) {
         finish_output(file, filename);
-    } else if (std::fgetc(file.get()) != EOF || std::ferror(file.get())) {
-        std::fprintf(stderr, "Invalid reference length or read error in %s\n", filename.c_str());
-        return 0;
+    } else {
+        unsigned char extra;
+        if (std::fread(&extra, 1, 1, file.get()) != 0 || std::ferror(file.get())) {
+            std::fprintf(stderr, "Invalid reference length or read error in %s\n", filename.c_str());
+            return 0;
+        }
     }
     return 1;
 }

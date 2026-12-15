@@ -4,13 +4,14 @@
 import math
 from pathlib import Path
 import struct
-import subprocess
+import subprocess  # nosec B404 - CTest runs the locally built executable.
 import sys
 import tempfile
 
 
 def run(binary, directory, *args, error=None):
-    result = subprocess.run(
+    # CTest supplies the resolved target path. Pass arguments directly, without a shell.
+    result = subprocess.run(  # nosec B603
         [binary, *args, "--stop-time", "0.001"],
         cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
@@ -46,6 +47,9 @@ def check_evolution(directory, problem):
 
 
 def main(binary, problem):
+    binary = Path(binary).resolve(strict=True)
+    if not binary.is_file() or binary.name not in ("unitiger", "unitiger.exe"):
+        raise ValueError(f"Expected the built unitiger executable, got {binary}")
     with tempfile.TemporaryDirectory(prefix=f"unitiger-{problem}-") as tmp:
         directory = Path(tmp)
         if problem != "sod":
