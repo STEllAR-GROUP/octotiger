@@ -2489,22 +2489,28 @@ void grid::next_u(integer rk, real t, real dt) {
 		const real out0 = U_out0[field];
 		U_out[field] = (ONE - rk_beta[rk]) * out0 + rk_beta[rk] * out1;
 	}
+	const auto eos = opts().eos;
+	const real rho_floor = opts().rho_floor;
+	const real tau_floor = opts().tau_floor;
+	const real thermal_floor = rho_floor > ZERO && tau_floor > ZERO && eos != IPR ?
+		std::pow(tau_floor, fgamma) : ZERO;
+	const real wd_energy_floor = rho_floor > ZERO && eos == WD ?
+		ztwd_energy(rho_floor) + thermal_floor : ZERO;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
-				if ((opts().tau_floor > 0.0) && (opts().eos != IPR)) {
-					U[tau_i][iii] = std::max(U[tau_i][iii], opts().tau_floor);
+				if ((tau_floor > 0.0) && (eos != IPR)) {
+					U[tau_i][iii] = std::max(U[tau_i][iii], tau_floor);
 				} else if (U[tau_i][iii] < ZERO) {
 					printf("Tau is negative- %e %i %i %i  %e %e %e\n", real(U[tau_i][iii]), int(i), int(j), int(k),
 							(double) X[XDIM][iii], (double) X[YDIM][iii], (double) X[ZDIM][iii]);
 					printf("Use tau_floor option\n");
 					abort();
 				}
-				if (opts().rho_floor > 0.0) {
-					double x;
-					x = 0.0;
+				if (rho_floor > 0.0) {
+					double x = 0.0;
 					for (int s = 0; s < opts().n_species; s++) {
 						U[spc_i + s][iii] = std::max(U[spc_i + s][iii], 0.0);
 						x += U[spc_i + s][iii];
@@ -2516,20 +2522,26 @@ void grid::next_u(integer rk, real t, real dt) {
 					} else {
 						U[spc_i + opts().n_species - 1][iii] = 1.0;
 					}
-					if (U[rho_i][iii] < opts().rho_floor) {
-						x = 1.0 - std::max(U[rho_i][iii], 0.0) / opts().rho_floor;
-						U[rho_i][iii] = opts().rho_floor;
-						if (opts().eos == IPR) {
+					if (U[rho_i][iii] < rho_floor) {
+						x = 1.0 - std::max(U[rho_i][iii], 0.0) / rho_floor;
+						U[rho_i][iii] = rho_floor;
+						if (eos == IPR) {
                                                         U[egas_i][iii] += x * ((opts().ipr_eint_floor) - U[egas_i][iii]);
                                                         U[tau_i][iii] -= x * U[tau_i][iii];
 						} else {
-							U[tau_i][iii] += x * (opts().tau_floor - U[tau_i][iii]);
-							U[egas_i][iii] += x * (std::pow(opts().tau_floor, fgamma) - U[egas_i][iii]);
+							U[tau_i][iii] += x * (tau_floor - U[tau_i][iii]);
+							U[egas_i][iii] += x * (thermal_floor - U[egas_i][iii]);
 						}
 						U[sx_i][iii] -= x * U[sx_i][iii];
 						U[sy_i][iii] -= x * U[sy_i][iii];
 						U[sz_i][iii] -= x * U[sz_i][iii];
-
+						if (eos == WD) {
+							// The density blend changes the cold EOS energy and damps
+							// momentum. Bound the result using the final cell state.
+							const real kinetic = HALF * (sqr(U[sx_i][iii]) + sqr(U[sy_i][iii]) +
+								sqr(U[sz_i][iii])) / rho_floor;
+							U[egas_i][iii] = std::max(U[egas_i][iii], kinetic + wd_energy_floor);
+						}
 					}
 					for (int s = 0; s < opts().n_species; s++) {
 						U[spc_i + s][iii] *= U[rho_i][iii];
