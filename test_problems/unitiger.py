@@ -214,7 +214,10 @@ def main(binary, problem, browser=None):
         run(binary, directory, "sod", "--reconstruction=other", error="Unknown reconstruction")
         run(binary, directory, "sod", "--time_integrator=other", error="Unknown time integrator")
         run(binary, directory, "sod", "--simd-width=3", error="4 or 8")
-        run(binary, directory, "sod", "--hllc-layout=other", error="face4 or faces")
+        for layout in ("other", "sides"):
+            diagnostic = run(binary, directory, "sod", f"--hllc-layout={layout}", error="HLLC layout must be")
+            if not all(option in diagnostic for option in ("auto", "face4", "faces")):
+                raise RuntimeError(f"Missing HLLC layout choices in diagnostic\n{diagnostic}")
         for suite in ("convergence", "--convergence"):
             run(binary, directory, suite, error="sets its own final time")
         run(binary, directory, "contact-wave", "--convergence", error="single problem")
@@ -223,7 +226,6 @@ def main(binary, problem, browser=None):
         run(binary, directory, "--problem", "sod", "--simd-width=8", "--hllc-layout=faces", "--compare")
         for width in (2, 4, 8):
             run(binary, directory, "sod", f"--simd-width={width}", "--hllc-layout=face4", "--compare")
-        run(binary, directory, "sod", "--hllc-layout=sides", error="face4 or faces")
         run(binary, directory, "sod", "--riemann=hllc", "--reconstruction=weno3",
             "--time_integrator=rk3", "--compare")
         run(binary, directory, "sod", "--reconstruction=legacy", "--compare", error="reference")
