@@ -114,7 +114,9 @@ public:
 	real hydro_signal_speed(const std::vector<real>& egas, const std::vector<real>& tau, const std::vector<real>& sx, const std::vector<real>& sy, const std::vector<real>& sz,
 			const std::vector<real>& rho);
 
-	void clear_amr();
+	void clear_amr() {
+		is_coarse.reset();
+	}
 	void set_rad_amr_boundary(const std::vector<real>&, const geo::direction&);
 	void complete_rad_amr_boundary();
 	std::vector<real> get_subset(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);

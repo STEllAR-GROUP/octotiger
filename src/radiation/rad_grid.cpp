@@ -865,10 +865,6 @@ void node_server::erad_init() {
 	}
 }
 
-void rad_grid::clear_amr() {
-	is_coarse.reset();
-}
-
 void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::direction &dir) {
 	PROFILE();
 
