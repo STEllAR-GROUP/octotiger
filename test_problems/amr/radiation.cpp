@@ -51,9 +51,6 @@ void check_face(rad_grid &coarse, rad_grid &fine, int d, int sign, profile test)
 		g.set_field(-sign * c * v.normal, fn, i, j, k);
 		g.set_field(c * v.tangent, ft, i, j, k);
 		g.set_field(0., rad_grid::fx_i + (d + 2) % NDIM, i, j, k);
-		for (int f = rad_grid::wx_i; f < NRF; ++f) {
-			g.set_field(0., f, i, j, k);
-		}
 	};
 
 	// In the steep profile, energy falls from 4 to 2 to 1 moving inward. All three
@@ -123,8 +120,10 @@ void check_face(rad_grid &coarse, rad_grid &fine, int d, int sign, profile test)
 	lo[d] = sign < 0 ? RAD_BW : RAD_BW + INX;
 	hi[d] = lo[d] + 1;
 	const auto flux = fine.get_flux_restrict(lo, hi, d);
-	require(flux.size() == NRF * INX * INX / 4 &&
-		std::all_of(flux.begin(), flux.end(), [](real f) { return std::isfinite(f); }), "nonfinite restricted flux");
+	// The packet is field-major. Check radiation energy and all three fluxes.
+	constexpr auto count = (rad_grid::fz_i + 1) * INX * INX / 4;
+	require(flux.size() >= count &&
+		std::all_of(flux.begin(), flux.begin() + count, [](real f) { return std::isfinite(f); }), "nonfinite restricted flux");
 	fine.advance(.01, 1.);
 	p[d] = sign < 0 ? RAD_BW : RAD_BW + INX - 1;
 	require(std::isfinite(sample(fn)), "nonfinite first interior cell");

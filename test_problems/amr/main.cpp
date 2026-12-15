@@ -52,7 +52,7 @@ void test_migration() {
 		for (int j = 0; j < RAD_NX; ++j) {
 			for (int k = 0; k < RAD_NX; ++k) {
 				parent.set_field(10. + i + j + k, rad_grid::er_i, i, j, k);
-				for (int f = 1; f < NRF; ++f) {
+				for (int f = rad_grid::fx_i; f <= rad_grid::fz_i; ++f) {
 					parent.set_field(0., f, i, j, k);
 				}
 			}
