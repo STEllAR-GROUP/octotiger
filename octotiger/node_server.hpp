@@ -73,13 +73,36 @@ private:
 	std::array<real, NDIM> xmin;
 	real dx;
 
-  size_t number_hydro_exchange_promises;
-  std::vector<hpx::promise<void>> ready_for_hydro_exchange;
-  std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
-  std::vector<hpx::promise<void>> boundaries_exchanged;
+	// A neighbor can already be waiting on the next exchange while another
+	// finishes the previous one. Each slot has one writer and many readers.
+	static constexpr std::size_t hydro_slots = 3;
+	struct hydro_signal {
+		hpx::promise<void> promise;
+		// Acquire once. Concurrent get_shared_future() calls mutate the promise.
+		hpx::shared_future<void> ready = promise.get_shared_future();
 
-  std::vector<hpx::promise<void>> ready_for_hydro_update;
-  std::vector<hpx::future<void>> all_neighbors_got_hydro;
+		hydro_signal() = default;
+		hydro_signal(hydro_signal&&) noexcept = default;
+		hydro_signal& operator=(hydro_signal&&) noexcept = default;
+
+		~hydro_signal() {
+			// On teardown the look-ahead slots have no readers. Retire them
+			// without generating a broken_promise exception for each one.
+			if (ready.valid() && !ready.is_ready()) {
+				promise.set_value();
+			}
+		}
+
+		void recycle() {
+			if (ready.is_ready()) {
+				*this = hydro_signal{};
+			}
+		}
+	};
+	std::vector<hydro_signal> ready_for_hydro_exchange;
+	std::vector<hydro_signal> ready_for_amr_hydro_exchange;
+	std::vector<hydro_signal> ready_for_hydro_update;
+	hpx::future<void> all_neighbors_got_hydro;
 
 	/* this node*/
 	node_client me;
