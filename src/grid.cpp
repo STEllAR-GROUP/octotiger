@@ -38,7 +38,6 @@
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
 std::vector<int> grid::field_bw;
-std::vector<int> grid::energy_bw;
 std::unordered_map<std::string, int> grid::str_to_index_hydro;
 std::unordered_map<std::string, int> grid::str_to_index_gravity;
 std::unordered_map<int, std::string> grid::index_to_str_hydro;
@@ -74,8 +73,6 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 
 void grid::static_init() {
 	field_bw.resize(opts().n_fields, 3);
-	energy_bw.resize(opts().n_fields, 0);
-	energy_bw[egas_i] = 1;
 	for (int dim = 0; dim < NDIM; dim++) {
 		field_bw[lx_i + dim] = 2;
 	}
@@ -912,49 +909,44 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
-	const auto &bw = energy_only ? energy_bw : field_bw;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+	// On the first exchange after regridding the sender may not yet know
+	// this is a leaf. The packet size distinguishes one layer from two.
+	const bool thin = energy_only && data.size() == get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, energy_width(true));
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	for (int field = energy_only ? egas_i : 0; field < end; ++field) {
+		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, energy_only ? energy_width(thin) : field_bw[field]);
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					Ufield[hindex(i, j, k)] = data[iter];
-					++iter;
-				}
+				std::copy_n(data.begin() + iter, ub[ZDIM] - lb[ZDIM], U[field].begin() + hindex(i, j, lb[ZDIM]));
+				iter += ub[ZDIM] - lb[ZDIM];
 			}
 		}
 	}
+	assert(iter == data.size());
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, bool receiver_leaf) {
 	PROFILE();
-
-	const auto &bw = energy_only ? energy_bw : field_bw;
+	const int first = energy_only ? egas_i : 0;
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	const auto width = [&](int field) { return energy_only ? energy_width(receiver_leaf) : field_bw[field]; };
 	std::array<integer, NDIM> lb, ub;
-	std::vector<real> data;
 	integer size = 0;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
+	for (int field = first; field < end; ++field) {
+		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, width(field));
 	}
-	data.resize(size);
-	integer iter = 0;
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+	std::vector<real> data;
+	data.reserve(size);
+	for (int field = first; field < end; ++field) {
+		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, width(field));
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					data[iter] = Ufield[hindex(i, j, k)];
-					++iter;
-				}
+				const auto row = U[field].begin() + hindex(i, j, lb[ZDIM]);
+				data.insert(data.end(), row, row + (ub[ZDIM] - lb[ZDIM]));
 			}
 		}
 	}
 	return data;
-
 }
 
 line_of_centers_t grid::line_of_centers(std::pair<space_vector, space_vector> const &line) {
@@ -1659,7 +1651,7 @@ space_vector grid::center_of_mass() const {
 }
 
 grid::grid(real _dx, std::array<real, NDIM> _xmin) :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true) {
 	dx = _dx;
 	xmin = _xmin;
@@ -1881,14 +1873,14 @@ void grid::allocate() {
 }
 
 grid::grid() :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), dphi_dt(H_N3), is_root(false), is_leaf(true), U_out(
 				opts().n_fields, ZERO), U_out0(opts().n_fields, ZERO) {
 //	allocate();
 }
 
 grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xmin) :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(opts().n_fields, ZERO), U_out0(
 				opts().n_fields, ZERO), dphi_dt(H_N3) {
 
@@ -2067,7 +2059,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
-					const auto iii = hindex(i, j, k);
+					const auto iii = i * dni + j * dnj + k * dnk;
 					const auto u = amr_test(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (int f = 0; f < opts().n_fields; f++) {
 						U[f][iii] = u[f];
