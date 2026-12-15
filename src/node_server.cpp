@@ -517,11 +517,13 @@ void node_server::initialize(real t, real rt) {
 	for (auto &d : geo::dimension::full_set()) {
 		xmin[d] = grid::get_scaling_factor() * my_location.x_location(d);
 	}
-	if (current_time == ZERO && opts().restart_filename=="") {
-		const auto p = get_problem();
-		grid_ptr = std::make_shared<grid>(p, dx, xmin);
-	} else {
-		grid_ptr = std::make_shared<grid>(dx, xmin);
+	// Migration installs the transferred grid before binding any of its fields.
+	if (!grid_ptr) {
+		if (current_time == ZERO && opts().restart_filename.empty()) {
+			grid_ptr = std::make_shared<grid>(get_problem(), dx, xmin);
+		} else {
+			grid_ptr = std::make_shared<grid>(dx, xmin);
+		}
 	}
 	if (opts().radiation) {
 		rad_grid_ptr = grid_ptr->get_rad_grid();
@@ -568,8 +570,8 @@ node_server::node_server(const node_location &loc, const node_client &parent_id,
 
 node_server::node_server(const node_location &_my_location, integer _step_num, bool _is_refined, real _current_time, real _rotational_time,
 		const std::array<integer, NCHILD> &_child_d, grid _grid, const std::vector<hpx::id_type> &_c, std::size_t _hcycle, std::size_t _rcycle,
-		std::size_t _gcycle, integer position_) {
-	my_location = _my_location;
+		std::size_t _gcycle, integer position_) :
+		my_location(_my_location), grid_ptr(std::make_shared<grid>(std::move(_grid))) {
 	initialize(_current_time, _rotational_time);
 	position = position_;
 	hcycle = _hcycle;
@@ -577,10 +579,6 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 	rcycle = _rcycle;
 	is_refined = _is_refined;
 	step_num = _step_num;
-	current_time = _current_time;
-	rotational_time = _rotational_time;
-//     grid test;
-	grid_ptr = std::make_shared<grid>(std::move(_grid));
 	if (is_refined) {
 		std::copy(_c.begin(), _c.end(), children.begin());
 	}
