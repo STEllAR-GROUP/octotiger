@@ -937,61 +937,85 @@ void rad_grid::complete_rad_amr_boundary() {
 	if (is_coarse.none()) {
 		return;
 	}
-
-	const real clight = physcon().c / opts().clight_retard;
-	const auto admissible = [clight](const std::array<real, NRF> &u) {
-		const real limit = clight * u[er_i];
-		return u[er_i] > 0.0 && u[fx_i] * u[fx_i] + u[fy_i] * u[fy_i] + u[fz_i] * u[fz_i] <= limit * limit;
-	};
-
-	for (int i0 = 1; i0 < HS_NX - 1; i0++) {
-		for (int j0 = 1; j0 < HS_NX - 1; j0++) {
-			for (int k0 = 1; k0 < HS_NX - 1; k0++) {
+	const auto c = physcon().c / opts().clight_retard;
+	for (int i0 = 1; i0 < HS_NX - 1; ++i0) {
+		for (int j0 = 1; j0 < HS_NX - 1; ++j0) {
+			for (int k0 = 1; k0 < HS_NX - 1; ++k0) {
 				const int center = hSindex(i0, j0, k0);
 				if (!is_coarse[center]) {
 					continue;
 				}
-				// Opposite octants have equal and opposite limited slopes.
-				for (int jr = 0; jr < 2; jr++) {
-					for (int kr = 0; kr < 2; kr++) {
-						const int x = -HS_DNX;
-						const int y = jr ? HS_DNY : -HS_DNY;
-						const int z = kr ? HS_DNZ : -HS_DNZ;
-						std::array<real, NRF> fine[2];
-#ifndef NDEBUG
-						for (auto &state : fine) {
-							state.fill(std::numeric_limits<real>::signaling_NaN());
-						}
-#endif
-						for (int f = 0; f < NRF; f++) {
-							const auto &uc = Ushad[f];
-							const real u0 = uc[center];
-							const auto slope = [&](int d) {
-								return minmod_theta(uc[center + d] - u0, u0 - uc[center - d], 64. / 37.);
-							};
-							const real axes = (9. / 64.) * (slope(x) + slope(y) + slope(z));
-							const real edges = (3. / 64.) * (slope(x + y) + slope(y + z) + slope(x + z));
-							const real corner = (1. / 64.) * slope(x + y + z);
-							fine[0][f] = u0 + axes + edges + corner;
-							fine[1][f] = u0 - axes - edges - corner;
-						}
 
-						// Revert both siblings together to preserve the mean energy and flux.
-						if (!admissible(fine[0]) || !admissible(fine[1])) {
-							for (int f = er_i; f <= fz_i; f++) {
-								fine[0][f] = fine[1][f] = Ushad[f][center];
-							}
+				// Opposite children have opposite slopes. Reuse the 13 independent
+				// stencil directions and keep only this octet until it is limited.
+				std::array<std::array<real, NCHILD>, NRF> child;
+				for (int f = 0; f < NRF; ++f) {
+#ifndef NDEBUG
+					child[f].fill(std::numeric_limits<real>::signaling_NaN());
+#endif
+					auto const &u = Ushad[f];
+					const auto u0 = u[center];
+					const auto slope = [&](int offset) {
+						return minmod_theta(u[center + offset] - u0, u0 - u[center - offset], 64. / 37.);
+					};
+					const auto sx = slope(HS_DNX);
+					const auto sy = slope(HS_DNY);
+					const auto sz = slope(HS_DNZ);
+					const auto yz_plus = slope(HS_DNY + HS_DNZ);
+					const auto yz_minus = slope(HS_DNY - HS_DNZ);
+					const auto xz_plus = slope(HS_DNX + HS_DNZ);
+					const auto xz_minus = slope(HS_DNX - HS_DNZ);
+					for (int y : {-1, 1}) {
+						const auto xy = slope(HS_DNX + y * HS_DNY);
+						for (int z : {-1, 1}) {
+							const auto yz = y * (y == z ? yz_plus : yz_minus);
+							const auto xz = z > 0 ? xz_plus : xz_minus;
+							const auto xyz = slope(HS_DNX + y * HS_DNY + z * HS_DNZ);
+							const auto a = (9. / 64.) * (sx + y * sy + z * sz);
+							const auto b = (3. / 64.) * (xy + yz + xz);
+							const auto h = (1. / 64.) * xyz;
+							const int q = 4 + 2 * (y > 0) + (z > 0);
+							child[f][q] = ((u0 + a) + b) + h;
+							child[f][7 - q] = ((u0 - a) - b) - h;
 						}
-						for (int ir = 0; ir < 2; ir++) {
-							const int i = 2 * i0 - RAD_BW + ir;
-							const int j = 2 * j0 - RAD_BW + (jr ^ ir);
-							const int k = 2 * k0 - RAD_BW + (kr ^ ir);
-							if (i >= 0 && i < RAD_NX && j >= 0 && j < RAD_NX && k >= 0 && k < RAD_NX) {
-								const int index = rindex(i, j, k);
-								for (int f = 0; f < NRF; f++) {
-									U[f][index] = fine[ir][f];
-								}
-							}
+					}
+				}
+
+				// cE - |F| is concave. A common slope factor based on the worst
+				// deficit preserves the coarse mean and keeps all eight states
+				// realizable. Leave admissible octets unchanged.
+				const auto ce0 = c * Ushad[er_i][center];
+				const auto guard = 16 * std::numeric_limits<real>::epsilon() * ce0;
+				const auto norm2 = [](real x, real y, real z) { return x * x + y * y + z * z; };
+				real deficit = 0.;
+				for (int q = 0; q < NCHILD; ++q) {
+					const auto ce = c * child[er_i][q];
+					const auto f2 = norm2(child[fx_i][q], child[fy_i][q], child[fz_i][q]);
+					if (ce <= 0. || f2 > ce * ce) {
+						deficit = std::max(deficit, std::sqrt(f2) - ce + guard);
+					}
+				}
+				if (deficit > 0.) {
+					const auto f0 = std::sqrt(norm2(Ushad[fx_i][center], Ushad[fy_i][center], Ushad[fz_i][center]));
+					const auto margin = std::max(ce0 - f0 - guard, 0.);
+					const auto theta = margin / (margin + deficit);
+					for (int f = 0; f < NRF; ++f) {
+						const auto u0 = Ushad[f][center];
+						for (auto &v : child[f]) {
+							v = u0 + theta * (v - u0);
+						}
+					}
+				}
+
+				// An odd boundary width clips the outermost layer of octets.
+				for (int q = 0; q < NCHILD; ++q) {
+					const int i = 2 * i0 - RAD_BW + (q >> 2);
+					const int j = 2 * j0 - RAD_BW + ((q >> 1) & 1);
+					const int k = 2 * k0 - RAD_BW + (q & 1);
+					if (i >= 0 && i < RAD_NX && j >= 0 && j < RAD_NX && k >= 0 && k < RAD_NX) {
+						const int index = rindex(i, j, k);
+						for (int f = 0; f < NRF; ++f) {
+							U[f][index] = child[f][q];
 						}
 					}
 				}
