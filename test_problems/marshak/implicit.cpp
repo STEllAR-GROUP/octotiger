@@ -19,11 +19,31 @@ bool check_equilibrium() {
     const real radiation = (4 * M_PI / physcon().c) * B_p(1., gas, 1.);
     const real dt = 1.e-12;
     const space_vector zero(0.);
-    const auto rates = octotiger::radiation::detail::implicit_radiation_step(
+    const auto state = octotiger::radiation::detail::implicit_radiation_step(
         radiation, gas, zero, zero, 1., 1., 0., 0., dt);
-    if (rates.first != 0 || gas != 1 || rates.second[0] != 0 ||
-        rates.second[1] != 0 || rates.second[2] != 0) {
-        std::cerr << "Stiff equilibrium changed, gas=" << gas << " dE/dt=" << rates.first << '\n';
+    if (state.first != radiation || gas != 1 || state.second[0] != 0 ||
+        state.second[1] != 0 || state.second[2] != 0) {
+        std::cerr << "Stiff equilibrium changed, gas=" << gas << " E=" << state.first << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool check_cold_absorption() {
+    // In this stiff, static cell, E_final / E_initial is below machine
+    // epsilon. Its LTE value is still well resolved in double precision.
+    physcon().c = 2.99792458e10;
+    physcon().sigma = 5.67051e-5;
+    const real E0 = 75.;
+    real gas = 1.e6;
+    const real total = gas + E0;
+    const space_vector zero(0.);
+    const auto state = octotiger::radiation::detail::implicit_radiation_step(
+        E0, gas, zero, zero, 1., 1., 0., 1., 2.5e-4);
+    const real lte = 4. * M_PI * B_p(1., total, 1.) / physcon().c;
+    if (!(std::abs(state.first / lte - 1.) < 1.e-12 &&
+          std::abs(gas + state.first - total) < 1.e-14 * total)) {
+        std::cerr << "Cold absorption E=" << state.first << " expected " << lte << '\n';
         return false;
     }
     return true;
@@ -102,8 +122,12 @@ int hpx_main() {
     physcon().mh = 2.;
     physcon().kb = 1.;
     const bool ok = check_equilibrium() && check_stiff_exchange() && check_momentum();
+    physcon().kb = 1.380658e-16;
+    physcon().mh = 1.6733e-24;
+    grid::set_fgamma(5./3.);
+    const bool cold = check_cold_absorption();
     hpx::finalize();
-    return ok ? 0 : 1;
+    return ok && cold ? 0 : 1;
 }
 
 int main(int argc, char** argv) {
