@@ -20,7 +20,7 @@ namespace fmm {
             std::array<std::vector<multiindex<>>, 8> stencils;
 
             // used to check the radii of the outer and inner sphere
-            const real theta0 = opts().theta;
+            const int cutoff_squared = opening_cutoff_squared(opts().theta);
             // const real theta0 = 1/6;
 
             // int64_t i0 = 0;
@@ -49,10 +49,10 @@ namespace fmm {
                                     const int64_t j1_c = (j1 + INX) / 2 - INX / 2;
                                     const int64_t j2_c = (j2 + INX) / 2 - INX / 2;
 
-                                    const real theta_c = detail::reciprocal_distance(
+                                    const auto coarse_squared = detail::distance_squared_reciprocal(
                                         i0_c, i1_c, i2_c, j0_c, j1_c, j2_c);
 
-                                    if (theta_c > theta0) {
+                                    if (coarse_squared < cutoff_squared) {
                                         stencil.emplace_back(j0 - i0, j1 - i1, j2 - i2);
                                     }
                                 }

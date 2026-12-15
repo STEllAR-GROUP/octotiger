@@ -40,7 +40,7 @@ namespace fmm {
                 std::shared_ptr<grid>& grid, const bool contains_multipole_neighbor);
 
         protected:
-            real theta;
+            int cutoff_squared;
             /// Host-side pinned memory buffer for potential expansions results
             // struct_of_array_data<expansion, real, 20, INNER_CELLS, SOA_PADDING,
             //     std::vector<real, cuda_pinned_allocator<real>>>

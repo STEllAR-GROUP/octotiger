@@ -92,22 +92,25 @@ void check_case(real dx, gsolve_type type, bool sparse) {
     auto block = std::make_shared<grid>(dx, std::array<real, NDIM>{-0.375, 0.125, -0.625});
     block->set_root();
     auto &density = block->get_field(rho_i);
-    std::fill(density.begin(), density.end(), 1.0);
-    block->compute_multipoles(RHO);
-
-    // The interaction interface receives masses for RHO and signed mass rates for DRHODT.
-    // Initialize geometry with positive density, then supply each source type directly.
-    auto &sources = block->get_mon();
+    // Build the centers from the actual density, including empty groups of eight.
     for (integer index = 0; index != G_N3; ++index) {
         auto const position = coordinates(index);
         real value = 0.125 + ((3 * position[0] + 5 * position[1] + 7 * position[2]) % 23) / 29.0;
         if (sparse) {
             value = index == 0 ? 2.0 : (index == G_N3 - 1 ? 3.0 : 0.0);
         }
-        if (type == DRHODT && (position[0] + position[1] + position[2]) % 2 != 0) {
-            value = -value;
+        density[hindex(position[0] + H_BW, position[1] + H_BW, position[2] + H_BW)] = value;
+    }
+    block->compute_multipoles(RHO);
+    auto &sources = block->get_mon();
+    // Signed mass rates use the same expansion centers as the density solve.
+    if (type == DRHODT) {
+        for (integer index = 0; index != G_N3; ++index) {
+            auto const position = coordinates(index);
+            if ((position[0] + position[1] + position[2]) % 2 != 0) {
+                sources[index] = -sources[index];
+            }
         }
-        sources[index] = value * dx * dx * dx;
     }
 
     std::vector<neighbor_gravity_type> neighbors(geo::direction::count());
@@ -131,7 +134,42 @@ void check_case(real dx, gsolve_type type, bool sparse) {
     }
     std::fill(block->get_L_c().begin(), block->get_L_c().end(), space_vector(9.0));
     block->compute_interactions(type);
-    check_results(*block, sources, dx, "grid interactions", type, sparse);
+    block->compute_expansions(type);
+    check_results(*block, sources, dx, "grid expansions", type, sparse);
+}
+
+void check_leaf_axis() {
+    // Leaf grids have monopoles and no multipole entries. Check both an empty
+    // grid and a single occupied cell exactly on the y axis.
+    real const dx = 0.125;
+    std::array<real, NDIM> const origin{-0.5 * dx, 0, -0.5 * dx};
+    auto block = std::make_shared<grid>(dx, origin);
+    auto &density = block->get_field(rho_i);
+    std::fill(density.begin(), density.end(), 0.0);
+    for (bool occupied : {false, true}) {
+        density[hindex(H_BW, H_BW, H_BW)] = occupied ? 1.0 : 0.0;
+        auto const poles = block->compute_multipoles(RHO);
+        auto const [axis, center] = block->find_axis();
+        for (integer d = 0; d < NDIM; ++d) {
+            real const expected = origin[d] + (occupied ? 0.5 * dx : 0.5 * INX * dx);
+            real const direction = d == (occupied ? YDIM : XDIM) ? 1.0 : 0.0;
+            if (center[d] != expected || !std::isfinite(axis[d]) ||
+                std::abs(std::abs(axis[d]) - direction) > 1.e-12) {
+                std::cerr << "Incorrect leaf axis or center in dimension " << d << '\n';
+                ++failures;
+            }
+            if (poles.second.back()[d] != origin[d] + (INX - 1) * dx) {
+                std::cerr << "Empty parent has incorrect center in dimension " << d << '\n';
+                ++failures;
+            }
+        }
+        for (integer i = 0; i < multipole::size(); ++i) {
+            if (poles.first.back()[i] != 0.0) {
+                std::cerr << "Nonzero multipole in vacuum\n";
+                ++failures;
+            }
+        }
+    }
 }
 
 } // namespace
@@ -150,6 +188,7 @@ int hpx_main(hpx::program_options::variables_map &arguments) {
     compute_factor();
     compute_ilist();
     grid::static_init();
+    check_leaf_axis();
     for (real const dx : {0.125, 0.7}) {
         for (gsolve_type const type : {RHO, DRHODT}) {
             for (bool const sparse : {false, true}) {

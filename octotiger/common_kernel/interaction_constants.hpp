@@ -8,6 +8,7 @@
 #include "octotiger/defs.hpp"
 
 #include <cinttypes>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -36,6 +37,20 @@ namespace fmm {
 
 
     constexpr real THETA_FLOOR = OCTOTIGER_THETA_MINIMUM;
+
+    // First integer squared separation in the far field. Resolve the nearest
+    // shell with the original 1/sqrt(d2) <= theta rule, since squaring the
+    // reciprocal of theta can round to the wrong side of an integer. Only
+    // the host computes this cutoff, before entering any interaction loop.
+    inline int opening_cutoff_squared(real theta) {
+        const real inverse = 1.0 / theta;
+        const int nearest = static_cast<int>(inverse * inverse + 0.5);
+        if (nearest == 0) {
+            return 1;
+        }
+        return nearest + (1.0 / std::sqrt(real(nearest)) > theta);
+    }
+
     constexpr int STENCIL_WIDTH_HELPER = static_cast<int>(2.0 / THETA_FLOOR);
     constexpr int STENCIL_WIDTH = (STENCIL_WIDTH_HELPER % 2 == 0) ? STENCIL_WIDTH_HELPER + 1 : STENCIL_WIDTH_HELPER;
 

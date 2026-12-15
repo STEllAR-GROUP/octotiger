@@ -17,6 +17,7 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/grid_fmm.hpp"
 #include "octotiger/monopole_interactions/legacy/monopole_interaction_interface.hpp"
+#include "octotiger/multipole_interactions/legacy/multipole_interaction_interface.hpp"
 #include "octotiger/options.hpp"
 
 namespace {
@@ -116,6 +117,43 @@ result evaluate(interaction_host_kernel_type host, gsolve_type type,
     return {target->get_L(), target->get_L_c()};
 }
 
+result evaluate_refined_root(interaction_host_kernel_type host, gsolve_type type) {
+    opts().multipole_host_kernel_type = host;
+    auto target = std::make_shared<grid>(cell_width, std::array<real, NDIM>{0.0, 0.0, 0.0});
+    std::fill(target->get_field(rho_i).begin(), target->get_field(rho_i).end(), 1.0);
+    target->compute_multipoles(RHO);
+    multipole_pass_type children;
+    children.first.resize(G_N3);
+    children.second = *target->get_com_ptr()[0];
+    for (auto &moment : children.first) {
+        moment = 0.0;
+        moment[0] = 1.0;
+        moment[10] = 0.001;
+    }
+    target->set_leaf(false);
+    target->set_root(true);
+    target->compute_multipoles(RHO, &children);
+    if (type == DRHODT) {
+        auto &moments = target->get_M();
+        for (size_t i = 0; i < moments.size(); ++i) {
+            moments[i] = 0.0;
+            moments[i][1] = 0.01 * (static_cast<int>(i % 11) - 5);
+        }
+    }
+    std::fill(target->get_L().begin(), target->get_L().end(), 0.0);
+    std::fill(target->get_L_c().begin(), target->get_L_c().end(), 0.0);
+    std::vector<neighbor_gravity_type> neighbors(geo::direction::count());
+    std::array<bool, geo::direction::count()> empty;
+    empty.fill(true);
+    // The CUDA/HIP dispatcher enters this path when root_node_on_device is false.
+    octotiger::fmm::multipole_interactions::multipole_interaction_interface interactor;
+    interactor.set_grid_ptr(target);
+    interactor.compute_multipole_interactions(target->get_mon(), target->get_M(),
+        target->get_com_ptr(), neighbors, type, cell_width, empty,
+        {0.5 * cell_width, 0.5 * cell_width, 0.5 * cell_width}, true);
+    return {target->get_L(), target->get_L_c()};
+}
+
 void compare(result const &actual, result const &expected) {
     for (size_t i = 0; i < actual.potential.size(); ++i) {
         for (integer component = 0; component < actual.potential[i].size(); ++component) {
@@ -168,10 +206,16 @@ int hpx_main(hpx::program_options::variables_map &) {
             "fixture must have a nonzero multipole boundary contribution");
         compare(evaluate(DEVICE_ONLY, type, true, false), monopoles);
         compare(evaluate(DEVICE_ONLY, type, true, true), mixed);
+
+        auto const root = evaluate_refined_root(LEGACY, type);
+        check(std::any_of(root.potential.begin(), root.potential.end(),
+                  [](expansion const &e) { return std::abs(e[0]) > 1.e-8; }),
+            "refined root fixture must have a nonzero potential");
+        compare(evaluate_refined_root(DEVICE_ONLY, type), root);
     }
     if (failures == 0) {
         std::cout << "DEVICE_ONLY CPU fallback matches LEGACY for RHO and DRHODT, "
-                     "including monopole and multipole boundaries\n";
+                     "including mixed boundaries and refined roots\n";
     } else {
         std::cerr << failures << " DEVICE_ONLY fallback checks failed\n";
     }

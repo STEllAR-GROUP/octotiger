@@ -23,6 +23,7 @@
 #include "octotiger/monopole_interactions/legacy/cuda_monopole_interaction_interface.hpp"
 #include "octotiger/monopole_interactions/legacy/p2m_interaction_interface.hpp"
 #include "octotiger/monopole_interactions/legacy/monopole_cuda_kernel.hpp"
+#include "octotiger/monopole_interactions/legacy/cuda_stencil.hpp"
 #include "octotiger/monopole_interactions/util/calculate_stencil.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/options.hpp"
@@ -53,7 +54,7 @@ namespace fmm {
     namespace monopole_interactions {
 #ifndef OCTOTIGER_HAVE_HIP
         template <size_t buffer_size>
-        inline void run_p2m_kernel(gsolve_type type, double theta, double* device_center_of_masses,
+        inline void run_p2m_kernel(gsolve_type type, int cutoff_squared, double* device_center_of_masses,
             double* device_local_expansions, double* device_center_of_masses_inner_cells,
             double* device_erg, double* device_erg_corrs,
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -65,7 +66,7 @@ namespace fmm {
                     1, cells_end.y - cells_start.y, cells_end.z - cells_start.z);
                 void* args[] = {&(device_local_expansions), &(device_center_of_masses),
                     &(device_center_of_masses_inner_cells), &(device_erg), &(device_erg_corrs),
-                    &neighbor_size, &start_index, &end_index, &dir_index, &theta, &cells_start};
+                    &neighbor_size, &start_index, &end_index, &dir_index, &cutoff_squared, &cells_start};
                 // executor.post(cudaLaunchKernel<decltype(cuda_p2m_interaction_rho)>,
                 //     cuda_p2m_interaction_rho, grid_spec, threads_per_block, args, 0);
                 launch_p2m_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, args);
@@ -75,7 +76,7 @@ namespace fmm {
                     1, cells_end.y - cells_start.y, cells_end.z - cells_start.z);
                 void* args[] = {&(device_local_expansions), &(device_center_of_masses),
                     &(device_center_of_masses_inner_cells), &(device_erg), &neighbor_size,
-                    &start_index, &end_index, &dir_index, &theta, &cells_start};
+                    &start_index, &end_index, &dir_index, &cutoff_squared, &cells_start};
                 // executor.post(cudaLaunchKernel<decltype(cuda_p2m_interaction_non_rho)>,
                 //     cuda_p2m_interaction_non_rho, grid_spec, threads_per_block, args, 0);
                 launch_p2m_non_rho_cuda_kernel_post(executor, grid_spec, threads_per_block, args);
@@ -85,7 +86,7 @@ namespace fmm {
 
         cuda_monopole_interaction_interface::cuda_monopole_interaction_interface()
           : monopole_interaction_interface()
-          , theta(opts().theta) {}
+          , cutoff_squared(opening_cutoff_squared(opts().theta)) {}
 
         void cuda_monopole_interaction_interface::compute_interactions(std::vector<real>& monopoles,
             std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
@@ -111,11 +112,7 @@ namespace fmm {
                 monopole_interaction_interface::compute_interactions(monopoles, com_ptr, neighbors,
                     type, dx, is_direction_empty, grid_ptr, contains_multipole_neighbor);
             } else {
-                constexpr size_t constant_stencil_size = (FULL_STENCIL_SIZE > 1331) ? 1 : FULL_STENCIL_SIZE;
-                if constexpr (constant_stencil_size == 1) {
-                    throw std::runtime_error("Stencil is too large (theta too small)"
-                                       "Use KOKKOS_CUDA instead or recompile with larger minimal theta!");
-                }
+                check_native_stencil_size();
                 // run on CUDA device
                 cuda_launch_counter()++;
 
@@ -142,7 +139,7 @@ namespace fmm {
                 dim3 const grid_spec_sum(1, 1, INX);
 #if defined(OCTOTIGER_HAVE_CUDA)
                 void* args[] = {&(device_local_monopoles.device_side_buffer),
-                    &(tmp_ergs.device_side_buffer), &theta, &dx};
+                    &(tmp_ergs.device_side_buffer), &cutoff_squared, &dx};
 
                 launch_p2p_cuda_kernel_post(executor, grid_spec, threads_per_block, args);
                 void* args_sum[] = {&(tmp_ergs.device_side_buffer),
@@ -150,7 +147,7 @@ namespace fmm {
                 launch_sum_p2p_results_post(executor, grid_spec_sum, threads_per_block, args_sum);
 #elif defined(OCTOTIGER_HAVE_HIP)
                 hip_p2p_interactions_kernel_post(executor, grid_spec,
-                  threads_per_block, device_local_monopoles.device_side_buffer, tmp_ergs.device_side_buffer, theta, dx);
+                  threads_per_block, device_local_monopoles.device_side_buffer, tmp_ergs.device_side_buffer, cutoff_squared, dx);
                 hip_sum_p2p_results_post(executor, grid_spec_sum,
                   threads_per_block, tmp_ergs.device_side_buffer, erg.device_side_buffer);
 #endif
@@ -340,17 +337,17 @@ namespace fmm {
                             multiindex<> cells_start(0, 0, 0);
                             multiindex<> cells_end(INX, INX, INX);
                             if (dir[0] == 1)
-                                cells_start.x = INX - (STENCIL_MAX + 1);
+                                cells_start.x = INX - STENCIL_MAX;
                             if (dir[0] == -1)
-                                cells_end.x = (STENCIL_MAX + 1);
+                                cells_end.x = STENCIL_MAX;
                             if (dir[1] == 1)
-                                cells_start.y = INX - (STENCIL_MAX + 1);
+                                cells_start.y = INX - STENCIL_MAX;
                             if (dir[1] == -1)
-                                cells_end.y = (STENCIL_MAX + 1);
+                                cells_end.y = STENCIL_MAX;
                             if (dir[2] == 1)
-                                cells_start.z = INX - (STENCIL_MAX + 1);
+                                cells_start.z = INX - STENCIL_MAX;
                             if (dir[2] == -1)
-                                cells_end.z = (STENCIL_MAX + 1);
+                                cells_end.z = STENCIL_MAX;
 
                             // Move data and launch p2m kernel - no synchronization yet
                             // Each branch handles a different p2m kernels type and hence
@@ -378,7 +375,7 @@ namespace fmm {
                                     (buffer_size_kernel_type1 + SOA_PADDING) * 3 * sizeof(double),
                                     cudaMemcpyHostToDevice);
 
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
+                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, cutoff_squared,
                                     center_of_masses_type1.device_side_buffer +
                                         counter_kernel_type1 *
                                             (buffer_size_kernel_type1 + SOA_PADDING) * 3,
@@ -413,7 +410,7 @@ namespace fmm {
                                     (buffer_size_kernel_type2 + SOA_PADDING) * 3 * sizeof(double),
                                     cudaMemcpyHostToDevice);
 
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
+                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, cutoff_squared,
                                     center_of_masses_type2.device_side_buffer +
                                         counter_kernel_type2 *
                                             (buffer_size_kernel_type2 + SOA_PADDING) * 3,
@@ -447,7 +444,7 @@ namespace fmm {
                                     (buffer_size_kernel_type3 + SOA_PADDING) * 3 * sizeof(double),
                                     cudaMemcpyHostToDevice);
 
-                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, theta,
+                                run_p2m_kernel<INX * INX * STENCIL_MAX>(type, cutoff_squared,
                                     center_of_masses_type3.device_side_buffer +
                                         counter_kernel_type3 *
                                             (buffer_size_kernel_type3 + SOA_PADDING) * 3,
@@ -476,7 +473,6 @@ namespace fmm {
                         static_cast<hpx::cuda::experimental::cuda_executor>(executor),
                         cudaMemcpyAsync, potential_expansions_SoA.get_pod(), erg.device_side_buffer,
                         potential_expansions_small_size, cudaMemcpyDeviceToHost);
-                    angular_corrections_SoA.to_non_SoA(grid_ptr->get_L_c());
                     fut.get();
                     potential_expansions_SoA.add_to_non_SoA(grid_ptr->get_L());
                     if (type == RHO)

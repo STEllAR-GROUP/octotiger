@@ -167,14 +167,7 @@ namespace fmm {
                 return;
             }
 #ifdef OCTOTIGER_HAVE_VC    // kernel is only compiled with Vc
-            cpu_expansion_buffer_t local_expansions_compare;
             p2m_kernel kernel;
-            cpu_space_vector_buffer_t center_of_masses_compare;
-
-            // TODO remove m_ptr from legacy update input for the sake of testing
-            // Required for comparisons in later asserts
-            // assert(update_input(M_ptr, com_ptr, neighbors, type, local_expansions_compare,
-            //    center_of_masses_compare));
 
             struct_of_array_data<space_vector, real, 3, INNER_CELLS, SOA_PADDING,
                 std::vector<real, recycler::aggressive_recycle_aligned<real, SIMD_LENGTH_BYTES>>>
@@ -184,7 +177,7 @@ namespace fmm {
             cpu_angular_result_t angular_corrections_SoA;
 
             iterate_inner_cells_padded(
-                [&center_of_masses_inner_cells_staging_area, com0, &angular_corrections_SoA](
+                [&center_of_masses_inner_cells_staging_area, &com0, &angular_corrections_SoA](
                     const multiindex<>& i, const size_t flat_index, const multiindex<>& i_unpadded,
                     const size_t flat_index_unpadded) {
                     center_of_masses_inner_cells_staging_area.set_AoS_value(
@@ -227,9 +220,6 @@ namespace fmm {
                         update_neighbor_input(dir, com_ptr, neighbors, type,
                             local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
                             buffer_size + SOA_PADDING);
-                        /*assert(check_neighbor_conversion(local_expansions_staging_area,
-                            center_of_masses_staging_area, local_expansions_compare,
-                            center_of_masses_compare, dir));*/
 
 #ifdef HPX_HAVE_APEX
                         auto p2m_timer = apex::start(kernel_name);
@@ -256,9 +246,6 @@ namespace fmm {
                         update_neighbor_input(dir, com_ptr, neighbors, type,
                             local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
                             buffer_size + SOA_PADDING);
-                        /*assert(check_neighbor_conversion(local_expansions_staging_area,
-                            center_of_masses_staging_area, local_expansions_compare,
-                            center_of_masses_compare, dir));*/
 
 #ifdef HPX_HAVE_APEX
                         auto p2m_timer = apex::start(kernel_name);
@@ -285,9 +272,6 @@ namespace fmm {
                         update_neighbor_input(dir, com_ptr, neighbors, type,
                             local_expansions_staging_area, center_of_masses_staging_area, grid_ptr,
                             buffer_size + SOA_PADDING);
-                        /*assert(check_neighbor_conversion(local_expansions_staging_area,
-                            center_of_masses_staging_area, local_expansions_compare,
-                            center_of_masses_compare, dir));*/
 
 #ifdef HPX_HAVE_APEX
                         auto p2m_timer = apex::start(kernel_name);

@@ -34,7 +34,7 @@ namespace fmm {
             // so skip non-existing interaction partners faster, one entry per vector variable
             std::vector<bool> vector_is_empty;
 
-            const m2m_vector theta_rec_squared;
+            const m2m_vector cutoff_squared;
             m2m_int_vector offset_vector;
 
             void cell_interactions(const cpu_monopole_buffer_t& __restrict__ mons,

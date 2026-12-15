@@ -38,7 +38,7 @@ namespace fmm {
                 std::array<real, NDIM> xbase, const bool use_root_stencil);
 
         protected:
-            real theta;
+            int cutoff_squared;
         };
 
     }    // namespace multipole_interactions

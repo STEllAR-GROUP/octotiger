@@ -51,7 +51,7 @@ namespace fmm {
 
         cuda_multipole_interaction_interface::cuda_multipole_interaction_interface()
           : multipole_interaction_interface()
-          , theta(opts().theta) {}
+          , cutoff_squared(opening_cutoff_squared(opts().theta)) {}
 
         void cuda_multipole_interaction_interface::compute_multipole_interactions(
             std::vector<real>& monopoles, std::vector<multipole>& M_ptr,
@@ -201,7 +201,7 @@ namespace fmm {
                             &(device_centers.device_side_buffer),
                             &(device_local_expansions.device_side_buffer),
                             &(device_tmp_erg_exp.device_side_buffer),
-                            &(device_tmp_erg_corrs.device_side_buffer), &theta, &second_phase};
+                            &(device_tmp_erg_corrs.device_side_buffer), &cutoff_squared, &second_phase};
                         launch_multipole_rho_cuda_kernel_post(
                             executor, grid_spec, threads_per_block, args);
 
@@ -221,7 +221,7 @@ namespace fmm {
                             device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
                             device_tmp_erg_exp.device_side_buffer, device_tmp_erg_corrs.device_side_buffer,
-                            theta, second_phase);
+                            cutoff_squared, second_phase);
                         hip_sum_multipole_potential_expansions_results_post(executor, grid_spec_sum_expansions,
                             threads_per_block, block_numbers,
                             device_tmp_erg_exp.device_side_buffer,
@@ -241,7 +241,7 @@ namespace fmm {
                         void* args[] = {&(device_local_monopoles.device_side_buffer),
                             &(device_centers.device_side_buffer),
                             &(device_local_expansions.device_side_buffer),
-                            &(device_tmp_erg_exp.device_side_buffer), &theta, &second_phase};
+                            &(device_tmp_erg_exp.device_side_buffer), &cutoff_squared, &second_phase};
                         launch_multipole_non_rho_cuda_kernel_post(
                             executor, grid_spec, threads_per_block, args);
 
@@ -255,7 +255,7 @@ namespace fmm {
                             threads_per_block, device_local_monopoles.device_side_buffer,
                             device_centers.device_side_buffer,
                             device_local_expansions.device_side_buffer,
-                            device_tmp_erg_exp.device_side_buffer, theta, second_phase);
+                            device_tmp_erg_exp.device_side_buffer, cutoff_squared, second_phase);
                         hip_sum_multipole_potential_expansions_results_post(executor, grid_spec_sum_expansions,
                             threads_per_block, block_numbers,
                             device_tmp_erg_exp.device_side_buffer,

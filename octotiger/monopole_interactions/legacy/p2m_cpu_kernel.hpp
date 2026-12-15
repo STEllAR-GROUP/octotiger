@@ -24,7 +24,7 @@ namespace fmm {
         class p2m_kernel
         {
         private:
-            const m2m_vector theta_rec_squared;
+            const m2m_vector cutoff_squared;
             m2m_int_vector offset_vector;
 
             /// Calculates the monopole multipole boundary interactions with solve type rho
