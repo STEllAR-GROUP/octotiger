@@ -190,7 +190,9 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   # Refreshed after correcting the WD sound speed and DRHODT dipole contractions.
   set(rho_regex "rho 1.394994e-03 1.033916e-02")
   set(egas_regex "egas 1.282294e-03 1.179187e-02")
-  set(tau_regex "tau 6.103896e-04 4.523953e-03")
+  # Blocking inward mass flux also removes spurious tau inflow (09daf86fb).
+  # See README.md for the matched LEGACY and VC runs.
+  set(tau_regex "tau 6.103898e-04 4.523953e-03")
   set(pot_regex "pot 4.917759e-03 3.234269e-02")
   set(sx_regex "sx 2.162751e-03 1.434610e-02")
   set(sy_regex "sy 2.162751e-03 1.434610e-02")
