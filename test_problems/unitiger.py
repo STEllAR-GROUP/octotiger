@@ -3,6 +3,7 @@
 
 import math
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -27,8 +28,15 @@ def check_evolution(directory, problem):
     for row in (initial, final):
         if not all(map(math.isfinite, row)) or row[1] <= 0:
             raise RuntimeError(f"Invalid field magnitudes {row}")
-    if initial[1:] == final[1:]:
+    # The periodic contact wave has unit integrated density and velocity 10.
+    if problem == "contact":
+        for row in (initial, final):
+            if not math.isclose(row[1], 1.0, rel_tol=1e-6) or not math.isclose(row[5], 10.0, rel_tol=1e-6):
+                raise RuntimeError(f"Unexpected contact mass or momentum {row[1]}, {row[5]}")
+    elif initial[1:] == final[1:]:
         raise RuntimeError(f"{problem} fields did not evolve")
+    if problem == "kh" and not math.isclose(initial[3], 2.5 ** (1 / 1.4), rel_tol=1e-6):
+        raise RuntimeError(f"KH tracer inconsistent with unit pressure: {initial[3]}")
     # Sod starts at rest and the pressure jump drives momentum.
     if problem == "sod" and (initial[5] != 0 or final[5] <= 0):
         raise RuntimeError(f"Unexpected Sod x-momentum magnitude {initial[5]} -> {final[5]}")
@@ -42,8 +50,7 @@ def main(binary, problem):
         directory = Path(tmp)
         if problem != "sod":
             run(binary, directory, problem)
-            if problem == "kepler":
-                check_evolution(directory, problem)
+            check_evolution(directory, problem)
             # A silently ignored positional name used to run Kepler successfully.
             named = directory / "named"
             named.mkdir()
@@ -61,6 +68,14 @@ def main(binary, problem):
         saved_state = first_state.rename(first_state.with_suffix(".saved"))
         run(binary, directory, "sod", "--compare", error="reference")
         saved_state.rename(first_state)
+        # Corrupt an actual face value without changing the file length.
+        with (directory / "SOD_Q_test_1.data").open("r+b") as reference:
+            value = reference.read(8)
+            reference.seek(0)
+            reference.write(struct.pack("=d", math.nan))
+        run(binary, directory, "sod", "--compare", error="differs")
+        with (directory / "SOD_Q_test_1.data").open("r+b") as reference:
+            reference.write(value)
         with (directory / "SOD_F_test_final.data").open("ab") as reference:
             reference.write(b"x")
         run(binary, directory, "sod")

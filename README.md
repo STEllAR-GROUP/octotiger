@@ -42,7 +42,7 @@ From <https://doi.org/10.1145/3204919.3204938>:
 
 ## Unitiger
 
-Unitiger runs the Octo-Tiger hydrodynamics routines on a single uniform grid. In an HPX 2 build, configure Octo-Tiger with `-DOCTOTIGER_WITH_CXX20=ON` and point `HPX_DIR` to the HPX 2 CMake package. Build the `unitiger` target and run it from a directory for the experiment.
+Unitiger runs the legacy Octo-Tiger hydrodynamics routines on a single uniform grid with PPM reconstruction, a two-wave flux and two-stage Runge–Kutta time integration. In an HPX 2 build, configure Octo-Tiger with `-DOCTOTIGER_WITH_CXX20=ON` and point `HPX_DIR` to the HPX 2 CMake package. Build the `unitiger` target and run it from a directory for the experiment.
 
 ```sh
 cmake --build build --target unitiger
@@ -52,7 +52,7 @@ mkdir -p runs/sod
 
 Select the experiment with `unitiger NAME` or `unitiger --problem NAME`. The default experiment evolves a 64 × 64 Kepler disk to time 1. The same grid supports `contact`, `kh` (Kelvin–Helmholtz), and `blast` (Sedov, requires `OCTOTIGER_WITH_BLAST_TEST=ON`). The Sod shock tube uses an 8 × 8 × 8 grid. Each run writes Silo snapshots, field integrals in `sums.dat`, absolute field integrals in `mags.dat`, and elapsed seconds in `time.dat`.
 
-For a regression experiment, run once with `-C` to write references, then repeat the same problem and stop time with `--compare`. Unitiger checks the conserved fields, reconstructed face states, and fluxes after every step and at the final time. A missing or differing reference makes the comparison exit with a failure. Generate fresh references with this version because older files stored incomplete fields. A short stop time keeps per-step reference files small.
+For a regression experiment, run once with `-C` to write references, then repeat the same problem and stop time with `--compare`. Unitiger checks the updated conserved fields and the face states and fluxes from the second Runge–Kutta stage. It checks each step and a final copy of the last step. A missing or differing reference makes the comparison exit with a failure. Generate fresh references with this version because older files stored incomplete fields. A short stop time keeps per-step reference files small.
 
 ## Citing
 
