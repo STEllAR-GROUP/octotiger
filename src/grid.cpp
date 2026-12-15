@@ -1561,11 +1561,13 @@ std::vector<real> grid::l_sums() const {
 bool grid::refine_me(integer lev, integer last_ngrids) const {
 	PROFILE();
 
-	auto test = get_refine_test();
+	if (lev >= max_level) {
+		return false;
+	}
 	if (lev < min_level) {
-
 		return true;
 	}
+	auto test = get_refine_test();
 	bool rc = false;
 	std::vector<real> state(opts().n_fields);
 	std::array<std::vector<real>, NDIM> dud;
