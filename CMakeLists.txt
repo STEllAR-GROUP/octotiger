@@ -721,6 +721,18 @@ if(NOT OCTOTIGER_WITH_CUDA AND NOT OCTOTIGER_WITH_HIP AND
   endforeach()
 endif()
 
+# Isolate the correctly rounded scalar WD calculation from C++/accelerator
+# flags. In particular, only the explicit fma operations may be contracted.
+if(octotiger_strict_cpu_fp AND CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+  add_library(octotiger_wd_asinh OBJECT third_party/core-math/asinh.c)
+  set_target_properties(octotiger_wd_asinh PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 99)
+  target_compile_definitions(octotiger_wd_asinh PRIVATE cr_asinh=octotiger_wd_asinh)
+  target_compile_options(octotiger_wd_asinh PRIVATE
+    ${octotiger_host_arch_options} -fno-fast-math -ffp-contract=off -frounding-math)
+  target_sources(hydrolib PRIVATE $<TARGET_OBJECTS:octotiger_wd_asinh>)
+  target_compile_definitions(hydrolib PUBLIC OCTOTIGER_HAVE_WD_ASINH)
+endif()
+
 if(MSVC)
   # Enable solution folders for MSVC
   set_property(GLOBAL PROPERTY USE_FOLDERS ON)
