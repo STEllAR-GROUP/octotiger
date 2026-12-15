@@ -84,10 +84,6 @@ namespace fmm {
         }
 #endif
 
-        cuda_monopole_interaction_interface::cuda_monopole_interaction_interface()
-          : monopole_interaction_interface()
-          , cutoff_squared(opening_cutoff_squared(opts().theta)) {}
-
         void cuda_monopole_interaction_interface::compute_interactions(std::vector<real>& monopoles,
             std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
             std::vector<neighbor_gravity_type>& neighbors, gsolve_type type, real dx,
@@ -134,6 +130,7 @@ namespace fmm {
                     local_monopoles.data(), local_monopoles_size, cudaMemcpyHostToDevice);
 
                 // Launch kernel and queue copying of results
+                int cutoff_squared = opening_cutoff_squared(opts().theta);
                 dim3 const grid_spec(1, NUMBER_P2P_BLOCKS, INX);
                 dim3 const threads_per_block(1, INX, INX);
                 dim3 const grid_spec_sum(1, 1, INX);

@@ -15,7 +15,7 @@ int main() {
         const int begin = direction < 0 ? INX - STENCIL_MAX : 0;
         const int end = direction > 0 ? STENCIL_MAX : INX;
         for (int target = 0; target < INX; ++target) {
-            const auto range = p2m_stencil_range(target, direction, begin, end);
+            const auto range = p2m_stencil_range(target, direction, {begin, end});
             if (range.begin < begin || range.end > end) {
                 std::cerr << "P2M source outside the packed neighbor\n";
                 return 1;

@@ -31,11 +31,11 @@ namespace octotiger { namespace fmm { namespace monopole_interactions {
     // Intersect the neighbor's packed interval with the target's stencil.
     // Keep the original packing origin for indexing the neighbor data.
     CUDA_GLOBAL_METHOD constexpr p2m_range p2m_stencil_range(
-        int target, int direction, int begin, int end) {
+        int target, int direction, p2m_range packed) {
         const int center = target - direction * INX;
         const int first = center + STENCIL_MIN;
         const int last = center + STENCIL_MAX + 1;
-        return {begin > first ? begin : first, end < last ? end : last};
+        return {packed.begin > first ? packed.begin : first, packed.end < last ? packed.end : last};
     }
 
 }}}

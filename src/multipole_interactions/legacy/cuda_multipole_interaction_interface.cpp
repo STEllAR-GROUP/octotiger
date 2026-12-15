@@ -49,10 +49,6 @@ namespace octotiger {
 namespace fmm {
     namespace multipole_interactions {
 
-        cuda_multipole_interaction_interface::cuda_multipole_interaction_interface()
-          : multipole_interaction_interface()
-          , cutoff_squared(opening_cutoff_squared(opts().theta)) {}
-
         void cuda_multipole_interaction_interface::compute_multipole_interactions(
             std::vector<real>& monopoles, std::vector<multipole>& M_ptr,
             std::vector<std::shared_ptr<std::vector<space_vector>>>& com_ptr,
@@ -189,6 +185,7 @@ namespace fmm {
                     }
                 } else {
                     // Launch kernel and queue copying of results
+                    int cutoff_squared = opening_cutoff_squared(opts().theta);
                     dim3 const grid_spec(INX, NUMBER_MULTIPOLE_BLOCKS, NUMBER_MULTIPOLE_BLOCKS);
                     dim3 const threads_per_block(1, INX, INX);
                     dim3 const grid_spec_sum_expansions(1, 20, INX);

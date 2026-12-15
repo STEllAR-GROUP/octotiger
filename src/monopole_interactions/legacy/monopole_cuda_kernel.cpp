@@ -243,11 +243,11 @@ namespace fmm {
             double m_partner[20];
             double Y[NDIM];
             const auto xs = p2m_stencil_range(
-                cell_index_unpadded.x, dir.x, start_index.x, end_index.x);
+                cell_index_unpadded.x, dir.x, {start_index.x, end_index.x});
             const auto ys = p2m_stencil_range(
-                cell_index_unpadded.y, dir.y, start_index.y, end_index.y);
+                cell_index_unpadded.y, dir.y, {start_index.y, end_index.y});
             const auto zs = p2m_stencil_range(
-                cell_index_unpadded.z, dir.z, start_index.z, end_index.z);
+                cell_index_unpadded.z, dir.z, {start_index.z, end_index.z});
             for (int x = xs.begin; x < xs.end; ++x) {
                 for (int y = ys.begin; y < ys.end; ++y) {
                     for (int z = zs.begin; z < zs.end; ++z) {
@@ -360,11 +360,11 @@ namespace fmm {
             double m_partner[20];
             double Y[NDIM];
             const auto xs = p2m_stencil_range(
-                cell_index_unpadded.x, dir.x, start_index.x, end_index.x);
+                cell_index_unpadded.x, dir.x, {start_index.x, end_index.x});
             const auto ys = p2m_stencil_range(
-                cell_index_unpadded.y, dir.y, start_index.y, end_index.y);
+                cell_index_unpadded.y, dir.y, {start_index.y, end_index.y});
             const auto zs = p2m_stencil_range(
-                cell_index_unpadded.z, dir.z, start_index.z, end_index.z);
+                cell_index_unpadded.z, dir.z, {start_index.z, end_index.z});
             for (int x = xs.begin; x < xs.end; ++x) {
                 for (int y = ys.begin; y < ys.end; ++y) {
                     for (int z = zs.begin; z < zs.end; ++z) {
