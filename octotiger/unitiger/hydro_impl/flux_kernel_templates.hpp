@@ -67,7 +67,8 @@ CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const double omega, c
     simd_t this_ap, this_am;    // tmps
 
     auto rho = local_q[rho_i];
-    auto rhoinv = (1.) / rho;
+    auto const rightRhoInv = (1.) / rho;
+    auto rhoinv = rightRhoInv;
     simd_t pdeg = static_cast<simd_t>(0.0), edeg = static_cast<simd_t>(0.0),
      dpdeg_drho = static_cast<simd_t>(0.0);
 
@@ -272,6 +273,14 @@ CUDA_GLOBAL_METHOD inline simd_t cell_inner_flux_loop_simd(const double omega, c
                 (this_ap - this_am);
         }
     }
+
+    auto const facePotential = 0.5 * (local_q_flipped[pot_i] * rhoinv
+        + local_q[pot_i] * rightRhoInv);
+    simd_t massFlux = 0.0;
+    for (size_t f = spc_i; f < nf_; ++f) {
+        massFlux += this_flux[f];
+    }
+    this_flux[pot_i] = facePotential * massFlux;
 
     am = SIMD_NAMESPACE::min(am, this_am);
     ap = SIMD_NAMESPACE::max(ap, this_ap);

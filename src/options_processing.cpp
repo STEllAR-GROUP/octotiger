@@ -3,26 +3,28 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-#include "octotiger/defs.hpp"
-#include "octotiger/grid.hpp"
-#include "octotiger/options.hpp"
-#include "octotiger/physcon.hpp"
-#include "octotiger/real.hpp"
-#include "octotiger/common_kernel/interaction_constants.hpp"
-
-#include <boost/program_options.hpp>
-#if HPX_VERSION_FULL > 0x010600
-// Can't find hpx::find_all_localities() in newer HPX versions without this header
-#include <hpx/modules/runtime_distributed.hpp>
-#endif
-
 #include <cmath>
+#include <fstream>
 #include <iosfwd>
 #include <sstream>
 #include <string>
 #include <vector>
 
-#include <fstream>
+#include <boost/program_options.hpp>
+#include <hpx/config.hpp>
+#include <hpx/version.hpp>
+#if HPX_VERSION_FULL > 0x010600
+// Can't find hpx::find_all_localities() in newer HPX versions without this header
+#include <hpx/modules/runtime_distributed.hpp>
+#endif
+
+#include "octotiger/defs.hpp"
+#include "octotiger/grid.hpp"
+#include "octotiger/hydro_defs.hpp"
+#include "octotiger/options.hpp"
+#include "octotiger/physcon.hpp"
+#include "octotiger/real.hpp"
+#include "octotiger/common_kernel/interaction_constants.hpp"
 
 #define IN_OPTIONS_CPP
 
@@ -102,9 +104,10 @@ bool options::process_options(int argc, char *argv[]) {
 	("entropy_driving_time", po::value<real>(&(opts().entropy_driving_time))->default_value(0.0), "entropy driving rate time")                 //
 	("entropy_driving_rate", po::value<real>(&(opts().entropy_driving_rate))->default_value(0.0), "entropy loss driving rate")      //
 	("future_wait_time", po::value<integer>(&(opts().future_wait_time))->default_value(-1), "")      //
-	("silo_offset_x", po::value<integer>(&(opts().silo_offset_x))->default_value(0), "")      //
-	("silo_offset_y", po::value<integer>(&(opts().silo_offset_y))->default_value(0), "")      //
-	("silo_offset_z", po::value<integer>(&(opts().silo_offset_z))->default_value(0), "")      //
+	("silo_offset_x", po::value<integer>(&(opts().silo_offset_x))->default_value(0), "Deprecated: shift hydro output indices in x; use silo_ghost_zones for ghost inspection")      //
+	("silo_offset_y", po::value<integer>(&(opts().silo_offset_y))->default_value(0), "Deprecated: shift hydro output indices in y; use silo_ghost_zones for ghost inspection")      //
+	("silo_offset_z", po::value<integer>(&(opts().silo_offset_z))->default_value(0), "Deprecated: shift hydro output indices in z; use silo_ghost_zones for ghost inspection")      //
+	("silo_ghost_zones", po::value<bool>(&(opts().silo_ghost_zones))->default_value(false), "Write a diagnostic hydro mesh including stored ghost zones")      //
 	("amrbnd_order", po::value<integer>(&(opts().amrbnd_order))->default_value(1), "amr boundary interpolation order")        //
 	("scf_output_frequency", po::value<integer>(&(opts().scf_output_frequency))->default_value(25), "Frequency of SCF output")        //
 	("scf_rho_floor", po::value<real>(&(opts().scf_rho_floor))->default_value(1.0e-12), "scf density floor")     //
@@ -216,7 +219,6 @@ bool options::process_options(int argc, char *argv[]) {
         if (opts().problem == MOVING_STAR || opts().problem == ROTATING_STAR) {
                 opts().n_species = std::max(int(2), int(opts().n_species));
 	}
-	n_fields = n_species + 10;
 	if (!opts().restart_filename.empty()) {
 		FILE *fp = fopen(opts().restart_filename.c_str(), "rb");
 		if (fp == NULL) {
@@ -228,6 +230,7 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 		load_options_from_silo(opts().restart_filename);
 	}
+	n_fields = n_species + spc_i;
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;
 	}
@@ -240,6 +243,10 @@ bool options::process_options(int argc, char *argv[]) {
 		std::cerr << "WARNING: correct_am_hydro is obsolete and ignored; "
 			"the angular-momentum hydro correction has been removed." << std::endl;
 		opts().correct_am_hydro = false;
+	}
+	if (opts().silo_offset_x != 0 || opts().silo_offset_y != 0 || opts().silo_offset_z != 0) {
+		std::cerr << "WARNING: silo_offset_x, silo_offset_y, and silo_offset_z are deprecated; "
+			"use silo_ghost_zones=1 for ghost-zone inspection. Legacy offsets remain active." << std::endl;
 	}
   opts().detected_intel_compiler = false;
 
@@ -325,6 +332,7 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(rotating_star_amr);
 		SHOW(rotating_star_x);
 		SHOW(scf_output_frequency);
+		SHOW(silo_ghost_zones);
 		SHOW(silo_num_groups);
 		SHOW(stop_step);
 		SHOW(stop_time);

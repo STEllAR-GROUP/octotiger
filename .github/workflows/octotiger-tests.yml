@@ -1,0 +1,25 @@
+name: Octo-Tiger tests
+
+on:
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: CPU regression suite (PR)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Cache installed CPU build dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/octotiger-ci/cpu
+          key: octotiger-cpu-ubuntu26-x64-${{ hashFiles('.github/ci/test_octotiger.sh') }}
+      - name: Build and run CPU tests
+        run: bash .github/ci/test_octotiger.sh

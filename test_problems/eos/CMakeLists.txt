@@ -8,8 +8,15 @@ add_hpx_executable(wdeos_sound_speed_test
   SOURCES wdeos_sound_speed.cpp)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_libraries(wdeos_sound_speed_test PRIVATE
-    "-Wl,--push-state,--no-as-needed" hydrolib "-Wl,--pop-state")
+  get_filename_component(wdeos_cxx_driver "${CMAKE_CXX_COMPILER}" NAME)
+  if(wdeos_cxx_driver STREQUAL "nvcc_wrapper")
+    target_link_options(wdeos_sound_speed_test PRIVATE
+      "SHELL:-Xcompiler -Xlinker,--no-as-needed")
+    target_link_libraries(wdeos_sound_speed_test PRIVATE hydrolib)
+  else()
+    target_link_libraries(wdeos_sound_speed_test PRIVATE
+      "-Wl,--push-state,--no-as-needed" hydrolib "-Wl,--pop-state")
+  endif()
 endif()
 
 # Match the instruction set selected for the production SIMD kernels.

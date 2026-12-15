@@ -15,6 +15,11 @@ add_hpx_executable(stacktrace_hpx_fixture
   SOURCES hpx_fixture.cpp
   DEPENDENCIES octotiger_stacktrace)
 
+get_filename_component(stacktrace_cxx_driver "${CMAKE_CXX_COMPILER}" NAME)
+if(stacktrace_cxx_driver STREQUAL "nvcc_wrapper")
+  target_compile_options(stacktrace_hpx_fixture PRIVATE --host-only)
+endif()
+
 # Source locations must remain available even when the parent build is Release.
 foreach(target stacktrace_fixture stacktrace_hpx_fixture)
   set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON)
