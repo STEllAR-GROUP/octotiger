@@ -20,8 +20,9 @@
 
 #include <array>
 #include <bitset>
-#include <memory>
 #include <cstddef>
+#include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -52,6 +53,20 @@ private:
 	std::vector<std::vector<real>> X;
 	std::vector<real> mmw, X_spc, Z_spc;
 	hydro_computer<NDIM,INX,radiation_physics<NDIM>> hydro;
+
+	// Only allocate the shadow grid when the first coarse packet arrives.
+	void ensure_shadow_grid() {
+		if (Ushad) {
+			return;
+		}
+		Ushad.reset(new shadow_field[NRF]);
+#ifndef NDEBUG
+		for (int f = 0; f < NRF; ++f) {
+			Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
+		}
+#endif
+	}
+
 public:
 	static void static_init();
 	static std::vector<std::string> get_field_names();

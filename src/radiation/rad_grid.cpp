@@ -872,15 +872,7 @@ void rad_grid::clear_amr() {
 void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::direction &dir) {
 	PROFILE();
 
-	// Only blocks touching a coarser level need a shadow grid.
-	if (!Ushad) {
-		Ushad.reset(new shadow_field[NRF]);
-#ifndef NDEBUG
-		for (int f = 0; f < NRF; ++f) {
-			Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
-		}
-#endif
-	}
+	ensure_shadow_grid();
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
 	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
