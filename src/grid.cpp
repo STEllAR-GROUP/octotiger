@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <unordered_map>
 
@@ -819,37 +820,44 @@ space_vector grid::get_cell_center(integer i, integer j, integer k) {
 	return c;
 }
 
+// The child payload is ordered by coarse cell, then by field (excluding rho).
+// Store the mean and one signed increment per opposite pair of fine cells.
+// Reversing all three directions negates every term of the minmod stencil.
+static constexpr int prolong_stride = 1 + NCHILD / 2;
+
 std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub) {
 	PROFILE();
-	std::vector<real> data;
-
-	integer size = opts().n_fields;
+	const integer nf = opts().n_fields;
+	integer size = (nf - 1) * prolong_stride;
 	for (integer dim = 0; dim != NDIM; ++dim) {
-		size *= (ub[dim] - lb[dim]);
+		assert(lb[dim] % 2 == 0 && ub[dim] % 2 == 0);
+		size *= (ub[dim] - lb[dim]) / 2;
 	}
+	std::vector<real> data;
 	data.reserve(size);
-
-	for (integer f = 0; f < opts().n_fields; f++) {
-		const auto &u = U[f];
-		for (integer i = lb[XDIM]; i != ub[XDIM]; ++i) {
-			const real x = (i % 2) ? +1 : -1;
-			for (integer j = lb[YDIM]; j != ub[YDIM]; ++j) {
-				const real y = (j % 2) ? +1 : -1;
-				for (integer k = lb[ZDIM]; k != ub[ZDIM]; ++k) {
-					const integer iii = hindex(i / 2, j / 2, k / 2);
-					const real z = (k % 2) ? +1 : -1;
-					const auto u0 = u[iii];
-					real value = u0;
-					value += (9. / 64.) * minmod(u[iii + x * H_DNX] - u0, u0 - u[iii - x * H_DNX]);
-					value += (9. / 64.) * minmod(u[iii + y * H_DNY] - u0, u0 - u[iii - y * H_DNY]);
-					value += (9. / 64.) * minmod(u[iii + z * H_DNZ] - u0, u0 - u[iii - z * H_DNZ]);
-					value += (3. / 64.) * minmod(u[iii + x * H_DNX + y * H_DNY] - u0, u0 - u[iii - x * H_DNX - y * H_DNY]);
-					value += (3. / 64.) * minmod(u[iii + x * H_DNX + z * H_DNZ] - u0, u0 - u[iii - x * H_DNX - z * H_DNZ]);
-					value += (3. / 64.) * minmod(u[iii + y * H_DNY + z * H_DNZ] - u0, u0 - u[iii - y * H_DNY - z * H_DNZ]);
-					value += (1. / 64.)
-							* minmod(u[iii + x * H_DNX + y * H_DNY + z * H_DNZ] - u0,
-									u0 - u[iii - x * H_DNX - y * H_DNY - z * H_DNZ]);
-					data.push_back(value);
+	static_assert(rho_i == 0, "Density is reconstructed from the species");
+	for (integer i = lb[XDIM]; i < ub[XDIM]; i += 2) {
+		for (integer j = lb[YDIM]; j < ub[YDIM]; j += 2) {
+			for (integer k = lb[ZDIM]; k < ub[ZDIM]; k += 2) {
+				const integer c = hindex(i / 2, j / 2, k / 2);
+				for (integer f = 1; f < nf; ++f) {
+					const auto &u = U[f];
+					const real mean = u[c];
+					const auto slope = [&](int offset) {
+						return minmod(u[c + offset] - mean, mean - u[c - offset]);
+					};
+					data.push_back(mean);
+					const real x = slope(H_DNX);
+					const real y = slope(H_DNY);
+					const real z = slope(H_DNZ);
+					for (int dy : {-H_DNY, H_DNY}) {
+						const real xy = 9 * (x + (dy > 0 ? y : -y)) + 3 * slope(H_DNX + dy);
+						for (int dz : {-H_DNZ, H_DNZ}) {
+							const real delta = xy + 9 * (dz > 0 ? z : -z) +
+								3 * (slope(H_DNX + dz) + slope(dy + dz)) + slope(H_DNX + dy + dz);
+							data.push_back(delta / 64);
+						}
+					}
 				}
 			}
 		}
@@ -1156,23 +1164,64 @@ void grid::set_flux_restrict(const std::vector<real> &data, const std::array<int
 
 void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflows) {
 	PROFILE();
-	integer index = 0;
 	U_out = std::move(outflows);
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
-				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-					const integer iii = hindex(i, j, k);
-					auto &value = U[field][iii];
-					value = data[index];
-					++index;
-				}
-			}
-		}
-	}
+	const integer nf = opts().n_fields;
+	const integer cell_stride = (nf - 1) * prolong_stride;
+	assert(data.size() == std::size_t(G_N3 / NCHILD * cell_stride));
+	const bool wd = opts().eos == WD;
+	const auto thermal_energy = [&](int cell) {
+		const real rho = U[rho_i][cell];
+		const real sx = U[sx_i][cell], sy = U[sy_i][cell], sz = U[sz_i][cell];
+		const real kinetic = 0.5 * (sx * sx + sy * sy + sz * sz) / rho;
+		return U[egas_i][cell] - kinetic - (wd ? ztwd_energy(rho) : ZERO);
+	};
+
+	auto coarse = data.data();
 	for (int i = H_BW; i < H_NX - H_BW; i += 2) {
 		for (int j = H_BW; j < H_NX - H_BW; j += 2) {
-			for (int k = H_BW; k < H_NX - H_BW; k += 2) {
+			for (int k = H_BW; k < H_NX - H_BW; k += 2, coarse += cell_stride) {
+				for (int y = 0; y < 2; ++y) {
+					for (int z = 0; z < 2; ++z) {
+						const int plus = hindex(i + 1, j + y, k + z);
+						const int minus = hindex(i, j + 1 - y, k + 1 - z);
+						const int offset = 1 + 2 * y + z;
+						const auto set_pair = [&](real theta) {
+							for (integer f = 1; f < nf; ++f) {
+								const real *field = coarse + (f - 1) * prolong_stride;
+								const real delta = theta * field[offset];
+								U[f][plus] = field[0] + delta;
+								U[f][minus] = field[0] - delta;
+							}
+							real rp = ZERO, rm = ZERO;
+							for (integer f = spc_i; f < nf; ++f) {
+								rp += U[f][plus];
+								rm += U[f][minus];
+							}
+							U[rho_i][plus] = rp;
+							U[rho_i][minus] = rm;
+							if (rp <= ZERO || rm <= ZERO) {
+								return -std::numeric_limits<real>::infinity();
+							}
+							return std::min(thermal_energy(plus), thermal_energy(minus));
+						};
+
+						// Thermal energy is concave in the conserved state. Scale both
+						// increments together so the pair still averages to the parent.
+						// Keep the parent (including tau) if dual energy is needed there
+						// or cancellation consumes the margin on the limited state.
+						const real low = set_pair(ONE);
+						if (low <= ZERO) {
+							const real mean = set_pair(ZERO);
+							const real margin = 16 * std::numeric_limits<real>::epsilon() * U[egas_i][plus];
+							if (mean > margin && std::isfinite(low)) {
+								const real theta = (mean - margin) / (mean - low);
+								if (set_pair(theta) <= ZERO) {
+									set_pair(ZERO);
+								}
+							}
+						}
+					}
+				}
 				double zx = 0.0, zy = 0.0, zz = 0.0;
 				for (int i1 = 0; i1 < 2; i1++) {
 					for (int j1 = 0; j1 < 2; j1++) {
