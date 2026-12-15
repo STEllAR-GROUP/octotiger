@@ -41,6 +41,15 @@ set_tests_properties(fmm.legacy_dipole PROPERTIES PROCESSORS 1 TIMEOUT 120 LABEL
 
 add_hpx_executable(fmm_opening_test DEPENDENCIES octolib SOURCES opening.cpp)
 target_compile_options(fmm_opening_test PRIVATE ${fmm_arch_options})
+# The opening test instantiates Vc host types that NVCC cannot compile.
+get_filename_component(fmm_cxx_driver "${CMAKE_CXX_COMPILER}" NAME)
+if(OCTOTIGER_WITH_Vc AND fmm_cxx_driver STREQUAL "nvcc_wrapper")
+  target_compile_options(fmm_opening_test PRIVATE --host-only)
+  # Pass even implicit NVCC include paths through to the host compiler.
+  foreach(dir IN LISTS CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES)
+    target_compile_options(fmm_opening_test PRIVATE "SHELL:-isystem \"${dir}\"")
+  endforeach()
+endif()
 # Each process constructs its own boundary lists and cached stencil for this angle.
 foreach(theta 0.5 0.4472135954999579 0.408248290463863 0.4 0.35355339059327373 0.34)
   if(theta GREATER_EQUAL OCTOTIGER_THETA_MINIMUM)
