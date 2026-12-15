@@ -19,6 +19,13 @@ namespace fs = std::filesystem;
 using file = std::unique_ptr<DBfile, decltype(&DBClose)>;
 using variable = std::unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)>;
 
+constexpr int grid_width = OCTOTIGER_GRIDDIM;
+constexpr int largest_width = grid_width + 1;
+static_assert(grid_width > 1 &&
+        largest_width <= std::numeric_limits<int>::max() / largest_width / largest_width,
+    "SILO test zone counts must fit in an int");
+constexpr int zone_count = grid_width * grid_width * grid_width;
+
 void require(bool ok, std::string const& error) {
     if (!ok) throw std::runtime_error(error);
 }
@@ -34,14 +41,16 @@ struct snapshot {
     std::map<fs::path, file> files;
     std::map<std::string, DBfile*> blocks;
 
-    snapshot(fs::path const& name, int width)
+    explicit snapshot(fs::path const& name)
       : master(DBOpen(name.string().c_str(), DB_UNKNOWN, DB_READ), DBClose) {
         require(bool(master), "Cannot open " + name.string());
         std::unique_ptr<DBmultimesh, decltype(&DBFreeMultimesh)> mesh(
             DBGetMultimesh(master.get(), "quadmesh"), DBFreeMultimesh);
-        require(mesh && mesh->nblocks > 0 && mesh->zonecounts, "Missing block or zone counts");
+        require(mesh && mesh->nblocks > 0 && mesh->zonecounts && mesh->meshnames,
+            "Missing block names or zone counts");
         for (int i = 0; i < mesh->nblocks; ++i) {
-            require(mesh->zonecounts[i] == width * width * width, "Incorrect zone count");
+            require(mesh->zonecounts[i] == zone_count, "Incorrect zone count");
+            require(mesh->meshnames[i], "Missing mesh reference");
             std::string ref = mesh->meshnames[i];
             auto colon = ref.find(':');
             require(colon != std::string::npos, "Missing group filename");
@@ -66,18 +75,27 @@ struct snapshot {
         return x;
     }
 
-    variable read(std::string const& block, char const* field, int width) const {
+    void check_two_localities() const {
+        long long count;
+        const int type = DBGetVarType(master.get(), "locality_count");
+        require((type == DB_LONG_LONG || (type == DB_LONG && sizeof(long) == sizeof(count))) &&
+                DBGetVarLength(master.get(), "locality_count") == 1 &&
+                DBReadVar(master.get(), "locality_count", &count) == 0 && count == 2,
+            "Expected a checkpoint written by two HPX localities");
+    }
+
+    variable silo_zone_field(std::string const& block, char const* field) const {
         variable v(DBGetQuadvar(blocks.at(block), (block + field).c_str()), DBFreeQuadvar);
         require(v && v->datatype == DB_DOUBLE && v->nvals == 1 && v->vals && v->vals[0] &&
-                v->ndims == 3 &&
-                v->nels == width * width * width && v->dims[0] == width &&
-                v->dims[1] == width && v->dims[2] == width,
+                v->centering == DB_ZONECENT && v->ndims == 3 &&
+                v->nels == zone_count && v->dims[0] == grid_width &&
+                v->dims[1] == grid_width && v->dims[2] == grid_width,
             "Missing or invalid " + block + field);
         return v;
     }
 };
 
-void compare(snapshot const& a, snapshot const& b, int width, std::string const& mode) {
+void compare(snapshot const& a, snapshot const& b, std::string const& mode) {
     require(a.blocks.size() == b.blocks.size(), "Leaf count changed");
     for (auto key : {"cgs_time", "omega"}) {
         require(close_enough(a.scalar(key), b.scalar(key)), std::string("Changed ") + key);
@@ -108,14 +126,14 @@ void compare(snapshot const& a, snapshot const& b, int width, std::string const&
         double peak_flux = 0., flux_error = 0.;
         const bool evolved_flux = mode == "evolved" && field[0] == 'f';
         for (auto const& entry : a.blocks) {
-            auto x = a.read(entry.first, field, width);
-            auto y = b.read(entry.first, field, width);
+            auto x = a.silo_zone_field(entry.first, field);
+            auto y = b.silo_zone_field(entry.first, field);
             // The gravity solve adds and subtracts half the potential energy.
             // Comparing different unit systems incurs roundoff on that scale
             // even where the atmosphere's gas energy is a million times smaller.
             variable potential(nullptr, DBFreeQuadvar);
             if (mode == "physical" && std::string_view(field) == "egas") {
-                potential = a.read(entry.first, "pot", width);
+                potential = a.silo_zone_field(entry.first, "pot");
             }
             for (int i = 0; i < x->nels; ++i) {
                 double first = static_cast<double*>(x->vals[0])[i];
@@ -150,7 +168,8 @@ void compare(snapshot const& a, snapshot const& b, int width, std::string const&
     check_field("egas", true);
     if (mode == "physical") check_field("pot", true);
     for (auto name : {"sx", "sy", "sz", "tau"}) check_field(name);
-    if (mode == "radiation" || mode == "wd_radiation" || mode == "evolved") {
+    if (mode == "radiation" || mode == "wd_radiation" || mode == "evolved" ||
+            mode == "distributed") {
         for (auto name : {"er", "fx", "fy", "fz"}) check_field(name, true);
     }
 }
@@ -165,15 +184,15 @@ std::unique_ptr<double[]> test_field(int count) {
 
 // The cold equilibrium has zero radiation. Give one block a finite,
 // non-equilibrium state so rerunning the initializer cannot pass this test.
-void seed_radiation(char const* path, int width) {
+void seed_radiation(char const* path) {
     file group(DBOpen(path, DB_UNKNOWN, DB_APPEND), DBClose);
     require(group && DBSetDir(group.get(), "/10") == 0, "Cannot open WD block");
     DBSetAllowOverwrites(1);
-    int dims[] = {width, width, width};
-    auto data = test_field(width * width * width);
+    int dims[] = {grid_width, grid_width, grid_width};
+    auto data = test_field(zone_count);
     double value = 1.;
     for (auto field : {"er", "fx", "fy", "fz"}) {
-        std::fill_n(data.get(), width * width * width, value);
+        std::fill_n(data.get(), zone_count, value);
         require(DBPutQuadvar1(group.get(), field, "quadmesh", data.get(), dims, 3, nullptr,
                     0, DB_DOUBLE, DB_ZONECENT, nullptr) == 0, "Cannot seed radiation");
         value *= 0.25;
@@ -198,27 +217,30 @@ void wrong_width(char const* path, int width) {
 } // namespace
 
 int main(int argc, char** argv) try {
-    require(argc == 4 || argc == 5, "Expected mode, grid width and one or two paths");
-    std::string mode = argv[1];
-    int width = std::stoi(argv[2]);
+    require(argc == 3 || argc == 4, "Expected mode and one or two paths");
+    const std::string mode = argv[1];
     if (mode == "seed") {
-        seed_radiation(argv[3], width);
-    } else if (mode == "wrong_width") {
-        wrong_width(argv[3], width);
+        seed_radiation(argv[2]);
+    } else if (mode == "smaller" || mode == "larger") {
+        wrong_width(argv[2], mode == "smaller" ? grid_width - 1 : grid_width + 1);
     } else {
-        snapshot a(argv[3], width);
-        if (argc == 5) {
-            compare(a, snapshot(argv[4], width), width, mode);
+        snapshot a(argv[2]);
+        if (argc == 4) {
+            snapshot b(argv[3]);
+            if (mode == "distributed") b.check_two_localities();
+            compare(a, b, mode);
         } else {
-            require(a.blocks.size() == (mode == "root" ? 1u : 8u), "Unexpected block count");
+            if (mode == "idle") a.check_two_localities();
+            const bool single = mode == "root" || mode == "idle";
+            require(a.blocks.size() == (single ? 1u : 8u), "Unexpected block count");
             for (auto const& block : a.blocks) {
                 if (mode == "refined") {
-                    auto energy = a.read(block.first, "er", width);
+                    auto energy = a.silo_zone_field(block.first, "er");
                     auto data = static_cast<double*>(energy->vals[0]);
                     for (int i = 0; i < energy->nels; ++i)
                         require(data[i] > 0 && std::isfinite(data[i]), "Lost radiation on refinement");
                 } else {
-                    a.read(block.first, "egas", width);
+                    a.silo_zone_field(block.first, "egas");
                 }
             }
         }
