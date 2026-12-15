@@ -7,18 +7,22 @@
 # Marshak wave test
 ##############################################################################
 
-add_hpx_executable(marshak_boundary_test
-  DEPENDENCIES optionslib hydrolib octolib
-  SOURCES boundary.cpp)
 separate_arguments(marshak_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
-target_compile_options(marshak_boundary_test PRIVATE ${marshak_arch_options})
-add_test(NAME test_problems.cpu.marshak.boundary
-  COMMAND marshak_boundary_test --hpx:threads=1)
-set_tests_properties(test_problems.cpu.marshak.boundary PROPERTIES
-  TIMEOUT 30 LABELS "cpu;radiation")
+foreach(case boundary transport implicit units)
+  add_hpx_executable(marshak_${case}_test
+    DEPENDENCIES optionslib hydrolib octolib
+    SOURCES ${case}.cpp)
+  target_compile_options(marshak_${case}_test PRIVATE ${marshak_arch_options})
+  add_test(NAME test_problems.cpu.marshak.${case}
+    COMMAND marshak_${case}_test --hpx:threads=1)
+  set_tests_properties(test_problems.cpu.marshak.${case} PROPERTIES
+    TIMEOUT 30 LABELS "cpu;radiation")
+endforeach()
 
 add_executable(radiation_fields_check check_fields.cpp)
 target_link_libraries(radiation_fields_check PRIVATE Silo::silo)
+add_custom_target(radiation_tests DEPENDS octotiger radiation_fields_check
+  marshak_boundary_test marshak_transport_test marshak_units_test marshak_implicit_test)
 
 function(check_radiation_fields case level)
   set(directory "${CMAKE_CURRENT_BINARY_DIR}/${case}_${level}")
@@ -33,6 +37,23 @@ endfunction()
 check_radiation_fields(restart 0)
 check_radiation_fields(restart 1)
 check_radiation_fields(analytic 0)
+
+function(check_radiation_run name)
+  set(directory "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+  file(MAKE_DIRECTORY "${directory}")
+  add_test(NAME test_problems.cpu.radiation.${name}
+    COMMAND octotiger --hpx:threads=2 --hpx:bind=none
+      --stop_time=0.01 --min_level=0 --max_level=0 --disable_output=on
+      --disable_diagnostics=on ${ARGN})
+  set_tests_properties(test_problems.cpu.radiation.${name} PROPERTIES
+    WORKING_DIRECTORY "${directory}" PROCESSORS 2 TIMEOUT 120 LABELS "cpu;radiation"
+    PASS_REGULAR_EXPRESSION "TS [0-9]+:: t: 1[.]000000e-02,")
+endfunction()
+check_radiation_run(coupled --problem=radiation_test --radiation=on --gravity=off)
+foreach(factor 2 4)
+  check_radiation_run(retard_${factor} --config_file=${CMAKE_CURRENT_SOURCE_DIR}/marshak.ini
+    --clight_retard=${factor})
+endforeach()
 
 # Marshak - CPU
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)

@@ -3,6 +3,7 @@
 
 #include <hpx/hpx_init.hpp>
 
+#include "octotiger/grid.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
@@ -42,6 +43,30 @@ bool check_boundary(rad_grid& block, real time, real retard) {
     }
     return true;
 }
+
+bool check_initial_energy() {
+    grid::set_fgamma(5. / 3.);
+    const auto u = marshak_wave(0., 0., 0., 1.);
+    const auto e = std::pow(u[tau_i], grid::get_fgamma());
+    if (std::abs(e / u[egas_i] - 1.) > 1.e-13) {
+        std::cerr << "Marshak dual energy disagrees with initial thermal energy\n";
+        return false;
+    }
+    return true;
+}
+
+bool check_stage_times(rad_grid& block) {
+    // Two consecutive substeps in a time-dependent part of the inflow.
+    const real times[] = {0.05, 0.10, 0.075, 0.10, 0.15, 0.125};
+    for (int i = 0; i != 6; ++i) {
+        const real t = rad_grid::stage_time(0.05, 0.05, i / 3, i % 3);
+        if (std::abs(t - times[i]) > 1.e-15 || !check_boundary(block, t, 1.)) {
+            std::cerr << "Incorrect inflow at substage " << i << '\n';
+            return false;
+        }
+    }
+    return true;
+}
 }
 
 int hpx_main() {
@@ -50,7 +75,8 @@ int hpx_main() {
     opts().n_fields = spc_i + 1;
     physcon().c = 1.;
     rad_grid block(2. / INX);
-    const bool ok = check_boundary(block, 0.002, 1.) &&
+    const bool ok = check_initial_energy() && check_stage_times(block) &&
+        check_boundary(block, 0.002, 1.) &&
         check_boundary(block, 0.001, 1.) && check_boundary(block, 0.004, 2.) &&
         check_boundary(block, 0.2, 1.);
     hpx::finalize();
