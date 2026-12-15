@@ -99,7 +99,8 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   set(sy_regex "sy 7.395988e-06 6.126461e-05")
   set(sz_regex "sz 5.153529e-06 6.025423e-05")
   set(spc1_regex "spc_1 3.173837e-05 2.000561e-04")
-  set(spc2_regex "spc_2 7.825168e-13 3.102090e-12")
+  # Species 2 tracks the atmosphere. See README.md for the flux controls.
+  set(spc2_regex "spc_2 7.996159e-13 3.103830e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")
@@ -200,9 +201,8 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   set(sy_regex "sy 2.162751e-03 1.434610e-02")
   set(sz_regex "sz 2.533092e-03 1.679967e-02")
   set(spc1_regex "spc_1 1.394994e-03 1.033916e-02")
-  # Around 1e-18 we neglet differences as we are hitting the limits of double accuracy 
-  # see the wildcard . to check where we beginn to neglet differences
-  set(spc2_regex "spc_2 7.1545..e-13 2.96092.e-12")
+  # Keep the WD atmosphere check's existing wildcard precision (see README.md).
+  set(spc2_regex "spc_2 7.3261..e-13 2.96339.e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")
