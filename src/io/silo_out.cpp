@@ -215,13 +215,15 @@ void output_stage1(std::string fname, int cycle) {
   if (opts().idle_rates == 1) {
     grid::set_idle_rate();
   }
-	std::vector<node_location::node_id> ids;
 	futs_.clear();
-	const auto node_ptr_ = node_registry::begin()->second.get_ptr().get();
-	silo_output_time() = node_ptr_->get_time() * opts().code_to_s;
-	silo_output_rotation_time() = node_ptr_->get_rotation_count();
-	for (auto i = node_registry::begin(); i != node_registry::end(); ++i) {
+	// After coarsening some localities may own no nodes.
+	const auto first = node_registry::begin();
+	for (auto i = first; i != node_registry::end(); ++i) {
 		const auto node_ptr_ = GET(i->second.get_ptr());
+		if (i == first) {
+			silo_output_time() = node_ptr_->get_time() * opts().code_to_s;
+			silo_output_rotation_time() = node_ptr_->get_rotation_count();
+		}
 		if (!node_ptr_->refined()) {
 			futs_.push_back(hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [](node_location loc, node_registry::node_ptr ptr) {
 				const auto this_ptr = ptr.get_ptr().get();
@@ -244,10 +246,11 @@ void output_stage1(std::string fname, int cycle) {
 
 node_list_t output_stage2(std::string fname, int cycle) {
 	printf("Opening output stage 2 on locality %i\n", hpx::get_locality_id());
-	const int this_id = hpx::get_locality_id();
-	const int nfields = grid::get_field_names().size();
-	std::string this_fname = fname + std::string(".") + std::to_string(INX) + std::string(".silo");
 	all_mesh_vars.clear();
+	if (node_registry::size() == 0) {
+		return {};
+	}
+	const int nfields = grid::get_field_names().size();
 	all_mesh_vars.reserve(futs_.size());
 	for (auto &this_fut : futs_) {
 		all_mesh_vars.push_back(std::move(GET(this_fut)));
@@ -657,7 +660,7 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 
 	static hpx::future<void> barrier(hpx::make_ready_future<void>());
 	GET(barrier);
-	nsteps = GET(node_registry::begin()->second.get_ptr())->get_step_num();
+	nsteps = root_ptr->get_step_num();
 	timestamp = time(nullptr);
 	steps_elapsed = nsteps - start_step;
 	time_elapsed = time(nullptr) - start_time;

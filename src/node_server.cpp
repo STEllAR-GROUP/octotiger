@@ -171,6 +171,10 @@ void node_server::energy_hydro_bounds() {
 void node_server::exchange_interlevel_hydro_data() {
   hpx::annotated_function([&]() {
     if (is_refined) {
+      // Restriction overwrites the parent's interior. Local neighbors may
+      // still be copying it from the previous exchange.
+      if (all_neighbors_got_hydro.valid())
+        all_neighbors_got_hydro.get();
       std::vector<real> outflow(opts().n_fields, ZERO);
       for (auto const &ci : geo::octant::full_set()) {
         auto data = GET(child_hydro_channels[ci].get_future(hcycle));
@@ -197,37 +201,42 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
   const bool use_local_optimization = opts().optimize_local_communication;
   const bool use_local_amr_optimization = opts().optimize_local_communication;
 
+  const auto slot = hcycle % hydro_slots;
   if (use_local_optimization)
-    ready_for_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
-	std::vector<hpx::shared_future<void>> neighbors_ready; 
+    ready_for_hydro_exchange[slot].promise.set_value();
+  std::vector<hpx::shared_future<void>> neighbors_ready;
   bool local_amr_handling = false;
-	for (auto const &dir : geo::direction::full_set()) {
-		if (!neighbors[dir].empty() && neighbors[dir].is_local() && use_local_optimization) {
-      /* std::vector<hpx::promise<void>> *neighbor_promises = neighbors[dir].hydro_ready_vec; */
-      hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
-      auto direct_access = pf.get();
-      neighbors_ready.emplace_back((
-          direct_access->ready_for_hydro_exchange)[hcycle % number_hydro_exchange_promises]
-                                       .get_shared_future());
-      } else if (neighbors[dir].empty() && parent.is_local() && use_local_amr_optimization) {
-          local_amr_handling = true;
-      }
+  for (auto const &dir : geo::direction::full_set()) {
+    if (!neighbors[dir].empty() && neighbors[dir].is_local() && use_local_optimization) {
+      auto direct_access = hpx::get_ptr<node_server>(neighbors[dir].get_gid()).get();
+      neighbors_ready.emplace_back(direct_access->ready_for_hydro_exchange[slot].ready);
+    } else if (neighbors[dir].empty() && parent.is_local() && use_local_amr_optimization) {
+      local_amr_handling = true;
+    }
   }
   if (local_amr_handling && my_location.level() != 0) {
-    /* std::vector<hpx::promise<void>> *parent_promise = parent.amr_hydro_ready_vec; */
-    /* neighbors_ready.emplace_back((*parent_promise)[hcycle%number_hydro_exchange_promises].get_shared_future()); */
-    hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(parent.get_gid());
-    auto direct_access = pf.get();
-    neighbors_ready.emplace_back(
-        (direct_access->ready_for_amr_hydro_exchange)[hcycle % number_hydro_exchange_promises]
-            .get_shared_future());
+    auto direct_access = hpx::get_ptr<node_server>(parent.get_gid()).get();
+    neighbors_ready.emplace_back(direct_access->ready_for_amr_hydro_exchange[slot].ready);
   }
-  if (!(neighbors_ready.empty())) {
-    auto get_neighbors = hpx::when_all(neighbors_ready);
-    get_neighbors.get();
+  if (!neighbors_ready.empty())
+    hpx::wait_all(neighbors_ready);
+
+  if (use_local_optimization) {
+    // All local neighbors have entered this cycle, and the bottom-up pass
+    // has received every child's restriction. No reader can still request
+    // the previous slot. Recycle it before publishing the next cycle so
+    // arbitrarily many exchanges (including SCF) can run between regrids.
+    const auto previous = (slot + hydro_slots - 1) % hydro_slots;
+    ready_for_hydro_exchange[previous].recycle();
+    if (is_refined)
+      ready_for_amr_hydro_exchange[previous].recycle();
+    if (!opts().gravity)
+      ready_for_hydro_update[previous].recycle();
   }
 
-  std::vector<hpx::shared_future<void>> neighbors_finished_reading;
+  // Reuse the space for the same neighbors' read-completion signals.
+  neighbors_ready.clear();
+  auto& neighbors_finished_reading = neighbors_ready;
 	for (auto const &dir : geo::direction::full_set()) {
     const integer width = H_BW;
     if (neighbors[dir].is_local() && use_local_optimization && !neighbors[dir].empty()) {
@@ -265,15 +274,9 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
         }
       }
 
-      if (!opts().gravity && !is_refined) {
-        /* auto neighbor_promises_p = neighbors[dir].ready_for_hydro_update; */
-        hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(neighbors[dir].get_gid());
-        auto direct_access = pf.get();
-        neighbors_finished_reading.emplace_back(
-            (direct_access->ready_for_hydro_update)[hcycle % number_hydro_exchange_promises]
-                .get_shared_future());
+      if (!opts().gravity) {
+        neighbors_finished_reading.emplace_back(direct_access->ready_for_hydro_update[slot].ready);
       }
-      //neighbors_finished_reading
     } else if (use_local_amr_optimization && neighbors[dir].empty() && parent.is_local() && my_location.level() != 0) { 
       // Get neighbor data and the required boundaries for copying the ghostlayer
       hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(parent.get_gid());
@@ -344,9 +347,9 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
     }
 	}
   if (!opts().gravity && use_local_optimization) {
-    ready_for_hydro_update[hcycle%number_hydro_exchange_promises].set_value();
-    if (!is_refined)
-      all_neighbors_got_hydro[hcycle%number_hydro_exchange_promises] = hpx::when_all(neighbors_finished_reading);
+    ready_for_hydro_update[slot].promise.set_value();
+    if (!neighbors_finished_reading.empty())
+      all_neighbors_got_hydro = hpx::when_all(std::move(neighbors_finished_reading));
   }
 	std::array<future<void>, geo::direction::count()> results; 
 	integer index = 0;
@@ -429,7 +432,7 @@ void node_server::send_hydro_amr_boundaries(bool energy_only) {
       // set promise 
       const bool use_local_optimization = opts().optimize_local_communication;
       if (use_local_optimization)
-        ready_for_amr_hydro_exchange[hcycle%number_hydro_exchange_promises].set_value();
+        ready_for_amr_hydro_exchange[hcycle % hydro_slots].promise.set_value();
       // TODO only set if at least one of the children is local?
       constexpr auto full_set = geo::octant::full_set();
       for (auto &ci : full_set) {
@@ -517,11 +520,13 @@ void node_server::initialize(real t, real rt) {
 	for (auto &d : geo::dimension::full_set()) {
 		xmin[d] = grid::get_scaling_factor() * my_location.x_location(d);
 	}
-	if (current_time == ZERO && opts().restart_filename=="") {
-		const auto p = get_problem();
-		grid_ptr = std::make_shared<grid>(p, dx, xmin);
-	} else {
-		grid_ptr = std::make_shared<grid>(dx, xmin);
+	// Migration installs the transferred grid before binding any of its fields.
+	if (!grid_ptr) {
+		if (current_time == ZERO && opts().restart_filename.empty()) {
+			grid_ptr = std::make_shared<grid>(get_problem(), dx, xmin);
+		} else {
+			grid_ptr = std::make_shared<grid>(dx, xmin);
+		}
 	}
 	if (opts().radiation) {
 		rad_grid_ptr = grid_ptr->get_rad_grid();
@@ -533,24 +538,12 @@ void node_server::initialize(real t, real rt) {
 	aunts.resize(NFACE);
 
 
-  number_hydro_exchange_promises = 0;
-  if (opts().optimize_local_communication) {
-    number_hydro_exchange_promises = (refinement_freq() + 1) * (NRK + 1 + static_cast<int>(opts().radiation)) + 1;
-    ready_for_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_hydro_exchange.emplace_back();
-    ready_for_amr_hydro_exchange.clear();
-    for (int i = 0; i < number_hydro_exchange_promises; i++)
-      ready_for_amr_hydro_exchange.emplace_back();
-    if (!opts().gravity) {
-      ready_for_hydro_update.clear();
-      for (int i = 0; i < number_hydro_exchange_promises; i++)
-        ready_for_hydro_update.emplace_back();
-      all_neighbors_got_hydro.clear();
-      for (int i = 0; i < number_hydro_exchange_promises; i++)
-        all_neighbors_got_hydro.emplace_back(hpx::make_ready_future());
-    }
-  }
+	if (opts().optimize_local_communication) {
+		ready_for_hydro_exchange.resize(hydro_slots);
+		if (!opts().gravity) {
+			ready_for_hydro_update.resize(hydro_slots);
+		}
+	}
 }
 
 node_server::~node_server() {
@@ -568,8 +561,8 @@ node_server::node_server(const node_location &loc, const node_client &parent_id,
 
 node_server::node_server(const node_location &_my_location, integer _step_num, bool _is_refined, real _current_time, real _rotational_time,
 		const std::array<integer, NCHILD> &_child_d, grid _grid, const std::vector<hpx::id_type> &_c, std::size_t _hcycle, std::size_t _rcycle,
-		std::size_t _gcycle, integer position_) {
-	my_location = _my_location;
+		std::size_t _gcycle, integer position_) :
+		my_location(_my_location), grid_ptr(std::make_shared<grid>(std::move(_grid))) {
 	initialize(_current_time, _rotational_time);
 	position = position_;
 	hcycle = _hcycle;
@@ -577,10 +570,6 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 	rcycle = _rcycle;
 	is_refined = _is_refined;
 	step_num = _step_num;
-	current_time = _current_time;
-	rotational_time = _rotational_time;
-//     grid test;
-	grid_ptr = std::make_shared<grid>(std::move(_grid));
 	if (is_refined) {
 		std::copy(_c.begin(), _c.end(), children.begin());
 	}

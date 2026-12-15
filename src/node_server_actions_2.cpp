@@ -593,7 +593,9 @@ future<hpx::id_type> node_client::get_child_client(const node_location &parent_l
 
 hpx::id_type node_server::get_child_client(const geo::octant &ci) {
 	if (is_refined) {
-		return children[ci].get_gid();
+		// Parents own their children through the next gather. Neighbors must
+		// not keep discarded subtrees alive through mutual references.
+		return children[ci].get_unmanaged_gid();
 	} else {
 		return hpx::invalid_id;
 	}
