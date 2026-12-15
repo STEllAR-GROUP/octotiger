@@ -2067,7 +2067,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
-					const auto iii = hindex(i, j, k);
+					const auto iii = i * dni + j * dnj + k * dnk;
 					const auto u = amr_test(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (int f = 0; f < opts().n_fields; f++) {
 						U[f][iii] = u[f];
