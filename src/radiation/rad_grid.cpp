@@ -3,6 +3,7 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <string>
@@ -400,6 +401,41 @@ void rad_grid::advance(real dt, real beta) {
 }
 
 void rad_grid::set_physical_boundaries(geo::face face, real t) {
+	if (face == geo::FXM && opts().problem == MARSHAK) {
+		// The incident wave is uniform across the entire x-minus face.
+		real energy = 1.0e-10;
+		real flux = ZERO;
+		if (t > ZERO) {
+			const auto u = marshak_wave_analytic(-opts().xscale, 0, 0, t);
+			energy = std::max(u[opts().n_fields + er_i], energy);
+			flux = u[opts().n_fields + fx_i];
+
+			// At early times the diffusion solution can exceed the M1 flux
+			// limit. Preserve the Marshak incident current (c E + 2 Fx) / 4
+			// while imposing the free-streaming limit Fx = transport_speed E.
+			const real c = physcon().c;
+			const real transport_speed = c / opts().clight_retard;
+			if (flux > transport_speed * energy) {
+				energy = (c * energy + TWO * flux) / (c + TWO * transport_speed);
+				flux = transport_speed * energy;
+			}
+		}
+
+		// The x-minus ghost planes are contiguous. Extrapolate the remaining
+		// radiation fields from the first interior plane as on other faces.
+		constexpr integer count = RAD_BW * DX;
+		std::fill_n(U[er_i].begin(), count, energy);
+		std::fill_n(U[fx_i].begin(), count, flux);
+		std::fill_n(U[fy_i].begin(), count, ZERO);
+		std::fill_n(U[fz_i].begin(), count, ZERO);
+		for (integer f = wx_i; f < NRF; ++f) {
+			for (integer k = 0; k < RAD_BW; ++k) {
+				std::copy_n(U[f].begin() + count, DX, U[f].begin() + k * DX);
+			}
+		}
+		return;
+	}
+
 	for (integer i = 0; i != RAD_NX; ++i) {
 		for (integer j = 0; j != RAD_NX; ++j) {
 			for (integer k = 0; k != RAD_BW; ++k) {
@@ -435,18 +471,7 @@ void rad_grid::set_physical_boundaries(geo::face face, real t) {
 				}
 				switch (face) {
 				case 0:
-					if (opts().problem == MARSHAK) {
-						if (t > 0) {
-							auto u = marshak_wave_analytic(-opts().xscale, 0, 0, t);
-							U[fx_i][iii1] = u[opts().n_fields + fx_i];
-							U[er_i][iii1] = std::max(u[opts().n_fields + er_i], 1.0e-10);
-						} else {
-							U[fx_i][iii1] = 0.0;
-							U[er_i][iii1] = 1.0e-10;
-						}
-					} else {
-						U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
-					}
+					U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
 					break;
 				case 1:
 					U[fx_i][iii1] = std::max(U[fx_i][iii1], 0.0);

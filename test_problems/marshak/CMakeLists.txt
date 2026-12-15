@@ -7,8 +7,29 @@
 # Marshak wave test
 ##############################################################################
 
+add_hpx_executable(marshak_boundary_test
+  DEPENDENCIES optionslib hydrolib octolib
+  SOURCES boundary.cpp)
+separate_arguments(marshak_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
+target_compile_options(marshak_boundary_test PRIVATE ${marshak_arch_options})
+add_test(NAME test_problems.cpu.marshak.boundary
+  COMMAND marshak_boundary_test --hpx:threads=1)
+set_tests_properties(test_problems.cpu.marshak.boundary PROPERTIES
+  TIMEOUT 30 LABELS "cpu;radiation")
+
 # Marshak - CPU
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+  # A single block reproduces the failure at the first boundary time of 0.002.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/short")
+  add_test(NAME test_problems.cpu.marshak.short
+    COMMAND octotiger --hpx:threads=2 --hpx:bind=none
+      --config_file=${CMAKE_CURRENT_SOURCE_DIR}/marshak.ini
+      --stop_time=0.01 --min_level=0 --max_level=0 --disable_output=on)
+  set_tests_properties(test_problems.cpu.marshak.short PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/short"
+    PASS_REGULAR_EXPRESSION "TS [0-9]+:: t: 1[.]000000e-02,"
+    PROCESSORS 2 TIMEOUT 120 LABELS "cpu;radiation")
+
   add_test(NAME test_problems.cpu.marshak
     COMMAND octotiger
       --config_file=${PROJECT_SOURCE_DIR}/test_problems/marshak/marshak.ini)
