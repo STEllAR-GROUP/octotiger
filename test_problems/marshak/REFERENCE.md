@@ -35,12 +35,12 @@ Both revisions ran on MrCharlie with GCC 13.3, CPU Release, C++20,
 Both reached t = 1. The table shows values in `/100` at cell zero and the
 number of differing cells reported against the original file.
 
-| Field | Original and #534 | Corrected | Differences before | Differences after |
-|---|---:|---:|---:|---:|
-| egas | 2.59625214552218 | 2.59476330344737 | 0 | 14336 |
-| tau | 1.77258929040538 | 1.77197931692052 | 0 | 19456 |
-| er | 2.61586199488993 | 2.61427984423993 | 0 | 14336 |
-| fx | 0.192921936788166 | 0.191807100913848 | 0 | 13312 |
+| Field | Original | #534 | Corrected | Differences before | Differences after |
+|---|---:|---:|---:|---:|---:|
+| egas | 2.59625214552218 | 2.59625214552218 | 2.59476330344737 | 0 | 14336 |
+| tau | 1.77258929040538 | 1.77258929040538 | 1.77197931692052 | 0 | 19456 |
+| er | 2.61586199488993 | 2.61586199488993 | 2.61427984423993 | 0 | 14336 |
+| fx | 0.192921936788166 | 0.192921936788167 | 0.191807100913848 | 0 | 13312 |
 
 ## Reproduction
 
