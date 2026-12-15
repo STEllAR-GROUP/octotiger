@@ -27,8 +27,6 @@ template<int NDIM>
 template<int INX>
 void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std::vector<safe_real> &F, int dim,
 		safe_real &am, safe_real &ap, std::array<safe_real, NDIM> &x, std::array<safe_real, NDIM> &vg) {
-	static const cell_geometry<NDIM, INX> geo;
-	static constexpr auto levi_civita = geo.levi_civita();
 	const double c = clight;
 	const auto er = U[er_i];
 	const auto *fr = &U[fx_i];
@@ -58,14 +56,6 @@ void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std
 		F[fx_i + d] = velocity * fr[d];
 	}
 	F[fx_i + dim] += c * c * er * ((s - 1.0) / 3.0);
-	for (int n = 0; n < geo.NANGMOM; n++) {
-		double angular_flux = 0.0;
-		for (int m = 0; m < NDIM; m++) {
-			angular_flux += levi_civita[n][m][dim] * x[m] * F[fx_i + m];
-		}
-		F[wx_i + n] = angular_flux;
-	}
-
 }
 
 template<int NDIM>
@@ -89,10 +79,8 @@ template<int INX>
 hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const &X,
 		safe_real omega) {
 	static const cell_geometry<NDIM, INX> geo;
-	static const auto indices = geo.find_indices(0, geo.H_NX);
 	static thread_local hydro::state_type V;
 	V = U;
-	const auto dx = X[0][geo.H_DNX] - X[0][0];
 	for (int j = 0; j < geo.H_NX_X; j++) {
 		for (int k = 0; k < geo.H_NX_Y; k++) {
 			for (int l = 0; l < geo.H_NX_Z; l++) {
@@ -101,15 +89,6 @@ hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type co
 				const auto erinv = 1.0 / er;
 				for (int dim = 0; dim < NDIM; dim++) {
 					V[fx_i + dim][i] *= erinv;
-				}
-				static constexpr auto lc = geo.levi_civita();
-				for (int n = 0; n < geo.NANGMOM; n++) {
-					V[wx_i + n][i] *= erinv;
-					for (int m = 0; m < NDIM; m++) {
-						for (int l = 0; l < NDIM; l++) {
-							V[wx_i + n][i] -= lc[n][m][l] * X[m][i] * V[fx_i + l][i];
-						}
-					}
 				}
 			}
 		}
@@ -124,8 +103,6 @@ template<int INX>
 void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X,
 		safe_real omega) {
 	static const cell_geometry<NDIM, INX> geo;
-	const auto dx = X[0][geo.H_DNX] - X[0][0];
-	const auto xloc = geo.xloc();
 	for (int d = 0; d < geo.NDIR; d++) {
 		if (d != geo.NDIR / 2) {
 			for (int j = 0; j < geo.H_NX_XM4; j++) {
@@ -140,15 +117,6 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 							limit_flux(clight, Q[fx_i][d][i], Q[fy_i][d][i]);
 						} else {
 							limit_flux(clight, Q[fx_i][d][i]);
-						}
-						static constexpr auto lc = geo.levi_civita();
-						for (int n = 0; n < geo.NANGMOM; n++) {
-							for (int m = 0; m < NDIM; m++) {
-								for (int l = 0; l < NDIM; l++) {
-									Q[wx_i + n][d][i] += lc[n][m][l] * (X[m][i] + 0.5 * xloc[d][m] * dx) * Q[fx_i + l][d][i];
-								}
-							}
-							Q[wx_i + n][d][i] *= er;
 						}
 						for (int dim = 0; dim < NDIM; dim++) {
 							Q[fx_i + dim][d][i] *= er;

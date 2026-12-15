@@ -227,12 +227,14 @@ real rad_grid::hydro_signal_speed(const std::vector<real> &egas, const std::vect
 }
 
 void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
+	// Only interior cells enter the material solve. SCF leaves may not
+	// have populated hydro ghosts until their next boundary exchange.
 	mmw.resize(RAD_N3);
 	X_spc.resize(RAD_N3);
 	Z_spc.resize(RAD_N3);
-	for (integer i = 0; i != RAD_NX; ++i) {
-		for (integer j = 0; j != RAD_NX; ++j) {
-			for (integer k = 0; k != RAD_NX; ++k) {
+	for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i) {
+		for (integer j = RAD_BW; j != RAD_NX - RAD_BW; ++j) {
+			for (integer k = RAD_BW; k != RAD_NX - RAD_BW; ++k) {
 				const integer d = H_BW - RAD_BW;
 				const integer iiir = rindex(i, j, k);
 				const integer iiih = hindex(i + d, j + d, k + d);
@@ -426,18 +428,12 @@ void rad_grid::set_physical_boundaries(geo::face face, real t) {
 			}
 		}
 
-		// The x-minus ghost planes are contiguous. Extrapolate the remaining
-		// radiation fields from the first interior plane as on other faces.
+		// The x-minus ghost planes are contiguous.
 		constexpr integer count = RAD_BW * DX;
 		std::fill_n(U[er_i].begin(), count, energy);
 		std::fill_n(U[fx_i].begin(), count, flux);
 		std::fill_n(U[fy_i].begin(), count, ZERO);
 		std::fill_n(U[fz_i].begin(), count, ZERO);
-		for (integer f = wx_i; f < NRF; ++f) {
-			for (integer k = 0; k < RAD_BW; ++k) {
-				std::copy_n(U[f].begin() + count, DX, U[f].begin() + k * DX);
-			}
-		}
 		return;
 	}
 
@@ -687,11 +683,11 @@ void node_server::collect_radiation_bounds(real time) {
 
 }
 
-void rad_grid::initialize_erad(const std::vector<safe_real> rho, const std::vector<safe_real> tau) {
+void rad_grid::initialize_erad(const std::vector<safe_real>& rho, const std::vector<safe_real>& tau) {
 	const real fgamma = grid::get_fgamma();
-	for (integer xi = 0; xi != RAD_NX; ++xi) {
-		for (integer yi = 0; yi != RAD_NX; ++yi) {
-			for (integer zi = 0; zi != RAD_NX; ++zi) {
+	for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
+		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
+			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
 				const auto D = H_BW - RAD_BW;
 				const integer iiir = rindex(xi, yi, zi);
 				const integer iiih = hindex(xi + D, yi + D, zi + D);
@@ -895,7 +891,9 @@ void node_server::erad_init() {
 	}
 	grid_ptr->rad_init();
 	if (is_refined) {
-		hpx::wait_all(futs);
+		for (auto& child : futs) {
+			child.get();
+		}
 	}
 }
 
