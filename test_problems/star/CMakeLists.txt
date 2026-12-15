@@ -50,10 +50,12 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   FIXTURES_REQUIRED ${test_name}
   PASS_REGULAR_EXPRESSION "vl: 6.075094e-02")
 
+  # The two nested refinement regions each have six faces with 4 x 4
+  # fine blocks per face. The physical domain boundary is excluded.
   add_test(NAME ${test_name}.TS11_boundaries_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_boundaries_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "amr_boundaries: 312")
+  PASS_REGULAR_EXPRESSION "TS 11:: [^\r\n]*amr_boundaries: 192([^0-9]|$)")
 
   # Analyze test log file: silodiff 
   add_test(NAME ${test_name}.diff

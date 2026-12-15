@@ -309,8 +309,6 @@ T minmod(T a, T b) {
 
 void rad_grid::allocate() {
 	U.resize(NRF);
-	// Only cells covered by incoming stencils are ever read.
-	Ushad.reset(new std::array<real, HS_N3>[NRF]);
 	flux.resize(NDIM);
 	for (int d = 0; d < NDIM; d++) {
 		flux[d].resize(NRF);
@@ -318,9 +316,6 @@ void rad_grid::allocate() {
 	for (integer f = 0; f != NRF; ++f) {
 		U0[f].resize(RAD_N3);
 		U[f].resize(RAD_N3);
-#ifndef NDEBUG
-		Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
-#endif
 		for (integer d = 0; d != NDIM; ++d) {
 			flux[d][f].resize(RAD_N3);
 		}
@@ -869,12 +864,19 @@ void node_server::erad_init() {
 	}
 }
 
-void rad_grid::clear_amr() {
-	is_coarse.reset();
-}
-
 void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::direction &dir) {
 	PROFILE();
+
+	// Only grids receiving a coarse stencil need shadow storage. Reuse it
+	// across exchanges and overwrite each stencil before interpolation.
+	if (!Ushad) {
+		Ushad.reset(new std::array<real, HS_N3>[NRF]);
+#ifndef NDEBUG
+		for (int f = 0; f < NRF; ++f) {
+			Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
+		}
+#endif
+	}
 
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
@@ -907,6 +909,9 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 
 void rad_grid::complete_rad_amr_boundary() {
 	PROFILE();
+	if (is_coarse.none()) {
+		return;
+	}
 	const auto c = physcon().c / opts().clight_retard;
 	for (int i0 = 1; i0 < HS_NX - 1; ++i0) {
 		for (int j0 = 1; j0 < HS_NX - 1; ++j0) {
