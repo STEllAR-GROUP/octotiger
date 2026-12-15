@@ -71,13 +71,24 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   add_test(NAME test_problems.cpu.marshak
     COMMAND octotiger
       --config_file=${PROJECT_SOURCE_DIR}/test_problems/marshak/marshak.ini)
+  # The external SILO predates the corrected M1 speeds, stage times and
+  # initialization. Check the four evolved profiles separately at the same tolerance.
+  add_executable(marshak_profile_test profile.cpp)
+  target_link_libraries(marshak_profile_test PRIVATE Silo::silo)
+  add_dependencies(radiation_tests marshak_profile_test)
+  add_test(NAME test_problems.cpu.marshak.diff.profile
+    COMMAND marshak_profile_test ${CMAKE_CURRENT_SOURCE_DIR}/profile.dat
+      ${CMAKE_CURRENT_BINARY_DIR}/final.silo.data/0.silo)
+  set_tests_properties(test_problems.cpu.marshak.diff.profile PROPERTIES
+    FIXTURES_REQUIRED test_problems.cpu.marshak
+    FIXTURES_SETUP test_problems.cpu.marshak.profile)
   add_test(NAME test_problems.cpu.marshak.diff
-    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo,lx,ly,lz,wx,wy,wz,er,fx,egas,tau"
        "${OCTOTIGER_TESTDATA_DIR}/marshak.silo" ${PROJECT_BINARY_DIR}/test_problems/marshak/final.silo.data/0.silo)
 
   set_tests_properties(test_problems.cpu.marshak PROPERTIES
     FIXTURES_SETUP test_problems.cpu.marshak)
   set_tests_properties(test_problems.cpu.marshak.diff PROPERTIES
-    FIXTURES_REQUIRED test_problems.cpu.marshak
+    FIXTURES_REQUIRED "test_problems.cpu.marshak;test_problems.cpu.marshak.profile"
     FAIL_REGULAR_EXPRESSION ${OCTOTIGER_SILODIFF_FAIL_PATTERN})
 endif()
