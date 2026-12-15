@@ -1,6 +1,7 @@
 # SILO checkpoint regression tests
 
-Configure Octo-Tiger with tests enabled and Python 3.8 or later available.
+Configure Octo-Tiger with tests enabled. The distributed case also needs
+HPX TCP and its `hpxrun.py` launcher on a non-Windows host.
 Build the application and the native SILO checker, then run the suite.
 
 ```sh
@@ -18,7 +19,7 @@ references and matches blocks by name so that locality and file order can change
 | paths | Read a master from a different directory while identically named files with different values exist locally. |
 | phase | Compare four steps under entropy driving with two steps followed by a two-step restart. Check the accumulated phase in radians. |
 | root | Read and rewrite one unrefined block. |
-| distributed | Write with an idle worker, then redistribute a radiation checkpoint from one locality to two and back. Requires HPX TCP on loopback. |
+| distributed | Write with an idle worker, then redistribute a radiation checkpoint from one locality to two and back. Verify the saved locality count in both two-process cases. |
 | dimensions | Reject both smaller and larger SILO blocks before copying field data. |
 | groups | Reject zero and invalid negative group counts before writing a master. |
 | output | Resolve a directory without a trailing slash, check zone counts on three successive writes and propagate a failed group write. |
