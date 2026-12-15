@@ -29,7 +29,7 @@ void grid::set_hydro_amr_boundary(const std::vector<real> &data, const geo::dire
 
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
-	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
+	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW, energy_only ? 1 : H_BW);
 	for (int i = lb[0]; i < ub[0]; i++) {
 		for (int j = lb[1]; j < ub[1]; j++) {
 			for (int k = lb[2]; k < ub[2]; k++) {

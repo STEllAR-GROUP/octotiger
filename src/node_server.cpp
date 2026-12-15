@@ -227,9 +227,10 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
     get_neighbors.get();
   }
 
+  const grid::hydro_boundary received_fields(energy_only, is_refined);
+  const auto refined_mask = energy_only ? refined_neighbors.load(std::memory_order_relaxed) : 0;
   std::vector<hpx::shared_future<void>> neighbors_finished_reading;
 	for (auto const &dir : geo::direction::full_set()) {
-    const integer width = H_BW;
     if (neighbors[dir].is_local() && use_local_optimization && !neighbors[dir].empty()) {
       /* auto fut = sibling_hydro_channels[dir].get_future(hcycle); */
       /* fut.get(); */
@@ -239,10 +240,10 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
 
       std::array<integer, NDIM> lb_orig, ub_orig;
       std::array<integer, NDIM> lb_target, ub_target;
-      const auto& bw = energy_only ? grid_ptr->energy_bw : grid_ptr->field_bw;
-      for (integer field = 0; field != opts().n_fields; ++field) {
-        get_boundary_size(lb_orig, ub_orig, dir.flip(), INNER, INX, H_BW, bw[field]);
-        get_boundary_size(lb_target, ub_target, dir, OUTER, INX, H_BW, bw[field]);
+      for (int field = received_fields.first; field != received_fields.end; ++field) {
+        const int width = received_fields.width(field);
+        get_boundary_size(lb_orig, ub_orig, dir.flip(), INNER, INX, H_BW, width);
+        get_boundary_size(lb_target, ub_target, dir, OUTER, INX, H_BW, width);
         for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
           const int i_orig = i + lb_orig[XDIM];
           const int i_target = i + lb_target[XDIM];
@@ -279,9 +280,8 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
       hpx::future<std::shared_ptr<node_server>> pf = hpx::get_ptr<node_server>(parent.get_gid());
       auto direct_access = pf.get();
       const auto &uneighbor = direct_access->grid_ptr->U;
-      std::array<integer, NDIM> lb_orig, ub_orig;
-      std::array<integer, NDIM> lb_target, ub_target;
-      get_boundary_size(lb_target, ub_target, dir, OUTER, INX / 2, H_BW);
+      std::array<integer, NDIM> lb_orig, lb_target, ub_target;
+      get_boundary_size(lb_target, ub_target, dir, OUTER, INX / 2, H_BW, energy_only ? 1 : H_BW);
       // Set is_coarse 
       for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
         const int i_target = i + lb_target[XDIM];
@@ -301,45 +301,29 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
         lb_target[dim] = std::max(lb_target[dim] - 1, integer(0));
         ub_target[dim] = std::min(ub_target[dim] + 1, integer(HS_NX));
       }
-      // Get orig region
-      get_boundary_size(lb_orig, ub_orig, dir, OUTER, INX / 2, H_BW);
+      // The expanded shadow region is translated into the parent's octant.
       for (integer dim = 0; dim != NDIM; ++dim) {
-        lb_orig[dim] = std::max(lb_orig[dim] - 1, integer(0));
-        ub_orig[dim] = std::min(ub_orig[dim] + 1, integer(HS_NX));
-        // TODO ci correct?
-        /* lb_orig[dim] = lb_orig[dim] + ci.get_side(dim) * (INX / 2); */
-        /* ub_orig[dim] = ub_orig[dim] + ci.get_side(dim) * (INX / 2); */
-        lb_orig[dim] = lb_orig[dim] + my_location.get_child_side(dim) * (INX / 2);
-        ub_orig[dim] = ub_orig[dim] + my_location.get_child_side(dim) * (INX / 2);
+        const auto offset = my_location.get_child_side(dim) * (INX / 2);
+        lb_orig[dim] = lb_target[dim] + offset;
       }
-      // Set has_coarse 
-      for (integer field = 0; field != opts().n_fields; ++field) {
-        if (!energy_only || field == egas_i) {
-          for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
-            const int i_orig = i + lb_orig[XDIM];
-            const int i_target = i + lb_target[XDIM];
-            for (integer j = 0; j < ub_target[YDIM] - lb_target[YDIM]; ++j) {
-              const int j_orig = j + lb_orig[YDIM];
-              const int j_target = j + lb_target[YDIM];
-              const int k_orig = lb_orig[ZDIM];
-              const int k_target = lb_target[ZDIM];
-              std::copy(uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig),
-                  uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig) + ub_target[ZDIM] - lb_target[ZDIM],
-                  (grid_ptr->Ushad)[field].begin() + hSindex(i_target, j_target, k_target));
-
-              /* for (integer k = 0; k < ub_target[ZDIM] - lb_target[ZDIM]; ++k) { */
-              /*   const int k_orig = k + lb_orig[ZDIM]; */
-              /*   const int k_target = k + lb_target[ZDIM]; */
-              /*   grid_ptr->has_coarse[hSindex(i_target, j_target, k_target)]++; */
-              /*   /1* (grid_ptr->Ushad)[field][hSindex(i_target, j_target, k_target)] = *1/ */
-              /*   /1*   (uneighbor)[field][hindex(i_orig, j_orig, k_orig)]; *1/ */
-              /* } */
-            }
+      for (int field = received_fields.first; field != received_fields.end; ++field) {
+        for (integer i = 0; i < ub_target[XDIM] - lb_target[XDIM]; ++i) {
+          const int i_orig = i + lb_orig[XDIM];
+          const int i_target = i + lb_target[XDIM];
+          for (integer j = 0; j < ub_target[YDIM] - lb_target[YDIM]; ++j) {
+            const int j_orig = j + lb_orig[YDIM];
+            const int j_target = j + lb_target[YDIM];
+            const int k_orig = lb_orig[ZDIM];
+            const int k_target = lb_target[ZDIM];
+            std::copy(uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig),
+                uneighbor[field].begin() + hindex(i_orig, j_orig, k_orig) + ub_target[ZDIM] - lb_target[ZDIM],
+                (grid_ptr->Ushad)[field].begin() + hSindex(i_target, j_target, k_target));
           }
         }
       }
     } else if (!neighbors[dir].empty()) {
-        auto bdata = grid_ptr->get_hydro_boundary(dir, energy_only);
+        const bool refined_receiver = refined_mask & (std::uint32_t(1) << dir.flat_index());
+        auto bdata = grid_ptr->get_hydro_boundary(dir, {energy_only, refined_receiver});
         neighbors[dir].send_hydro_boundary(std::move(bdata), dir.flip(), hcycle);
     }
 	}
@@ -357,10 +341,10 @@ void node_server::collect_hydro_boundaries(bool energy_only) {
     if (!is_local || (neighbors[dir].empty() && !use_local_amr_optimization) ||
         (!neighbors[dir].empty() && !use_local_optimization)) {
       results[index++] = sibling_hydro_channels[dir].get_future(hcycle).then( // 3s?
-      hpx::annotated_function([this, energy_only, dir](future<sibling_hydro_type> &&f) -> void {
+      hpx::annotated_function([this, energy_only, dir, received_fields](future<sibling_hydro_type> &&f) -> void {
         auto &&tmp = GET(f);
         if (!neighbors[dir].empty()) {
-          grid_ptr->set_hydro_boundary(tmp.data, tmp.direction, energy_only); // 1.5s
+          grid_ptr->set_hydro_boundary(tmp.data, tmp.direction, received_fields); // 1.5s
         } else {
           grid_ptr->set_hydro_amr_boundary(tmp.data, tmp.direction, energy_only); // 1.5s
 
@@ -439,7 +423,7 @@ void node_server::send_hydro_amr_boundaries(bool energy_only) {
           if (flags[dir] && (!children[ci].is_local() || !use_local_optimization)) { 
             std::array<integer, NDIM> lb, ub;
             std::vector<real> data;
-            get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
+            get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW, energy_only ? 1 : H_BW);
             for (integer dim = 0; dim != NDIM; ++dim) {
               lb[dim] = std::max(lb[dim] - 1, integer(0));
               ub[dim] = std::min(ub[dim] + 1, integer(HS_NX));
@@ -470,6 +454,7 @@ inline bool file_exists(const std::string &name) {
 }
 
 void node_server::clear_family() {
+	refined_neighbors.store(0, std::memory_order_relaxed);
 	parent = me = hpx::invalid_id;
 	std::fill(aunts.begin(), aunts.end(), hpx::invalid_id);
 	std::fill(nieces.begin(), nieces.end(), 0);

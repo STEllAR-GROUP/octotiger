@@ -28,6 +28,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -69,6 +70,8 @@ private:
 	std::shared_ptr<grid> grid_ptr; //
 	std::shared_ptr<rad_grid> rad_grid_ptr; //
 	std::atomic<bool> is_refined;
+	// One bit per direction, populated by refined neighbors during tree formation.
+	std::atomic<std::uint32_t> refined_neighbors{0};
 	std::array<integer, NVERTEX> child_descendant_count;
 	std::array<real, NDIM> xmin;
 	real dx;
@@ -249,7 +252,7 @@ public:
 	hpx::future<hpx::id_type> copy_to_locality(const hpx::id_type&);/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, copy_to_locality, copy_to_locality_action);
 
-	hpx::id_type get_child_client(const geo::octant&);/**/
+	hpx::id_type get_child_client(std::uint8_t child, std::uint8_t requester);/**/
 	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, get_child_client, get_child_client_action);
 
 	int form_tree(hpx::id_type, hpx::id_type=hpx::invalid_id, std::vector<hpx::id_type> = std::vector<hpx::id_type>(geo::direction::count()));/**/
