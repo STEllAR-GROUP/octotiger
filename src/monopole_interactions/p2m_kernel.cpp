@@ -501,15 +501,15 @@ namespace fmm {
             cur_pot[0] -= m_partner[3] * D_lower[3];
 
             cur_pot[1] -= m_partner[1] * D_lower[4];
-            cur_pot[1] -= m_partner[1] * D_lower[5];
-            cur_pot[1] -= m_partner[1] * D_lower[6];
+            cur_pot[1] -= m_partner[2] * D_lower[5];
+            cur_pot[1] -= m_partner[3] * D_lower[6];
 
-            cur_pot[2] -= m_partner[2] * D_lower[5];
+            cur_pot[2] -= m_partner[1] * D_lower[5];
             cur_pot[2] -= m_partner[2] * D_lower[7];
-            cur_pot[2] -= m_partner[2] * D_lower[8];
+            cur_pot[2] -= m_partner[3] * D_lower[8];
 
-            cur_pot[3] -= m_partner[3] * D_lower[6];
-            cur_pot[3] -= m_partner[3] * D_lower[8];
+            cur_pot[3] -= m_partner[1] * D_lower[6];
+            cur_pot[3] -= m_partner[2] * D_lower[8];
             cur_pot[3] -= m_partner[3] * D_lower[9];
 
             m_partner[4] = local_expansions_SoA.value<4>(interaction_partner_flat_index);
