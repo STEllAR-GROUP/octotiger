@@ -19,7 +19,9 @@
 //#include "octotiger/sphere_points.hpp"
 
 #include <array>
+#include <bitset>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,9 +42,8 @@ private:
 	static std::unordered_map<std::string, int> str_to_index;
 	static std::unordered_map<int, std::string> index_to_str;
 	real dx;
-	std::vector<std::atomic<int>> is_coarse;
-	std::vector<std::atomic<int>> has_coarse;
-	std::vector<std::vector<real>> Ushad;
+	std::bitset<HS_N3> is_coarse;
+	std::unique_ptr<std::array<real, HS_N3>[]> Ushad;
 	std::vector<std::vector<real>> U;
 	std::array<std::vector<real>, NRF> U0;
 	std::vector<std::vector<std::vector<real>>> flux;
@@ -74,6 +75,11 @@ public:
 	//void compute_fEdd();
 	void compute_fluxes();
 	void advance(real dt, real beta);
+	// SSPRK(3,3) evaluates its right-hand side at the start, end and midpoint.
+	static constexpr real stage_time(real start, real sub_dt, integer step, int rk) {
+		constexpr real offset[] = {0.0, 1.0, 0.5};
+		return start + (step + offset[rk]) * sub_dt;
+	}
 	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
 			const std::vector<real>& rho, real dt);
 	std::vector<real> get_restrict() const;
@@ -97,7 +103,11 @@ public:
 	real hydro_signal_speed(const std::vector<real>& egas, const std::vector<real>& tau, const std::vector<real>& sx, const std::vector<real>& sy, const std::vector<real>& sz,
 			const std::vector<real>& rho);
 
-	void clear_amr();
+	void clear_amr() {
+		if (Ushad) {
+			is_coarse.reset();
+		}
+	}
 	void set_rad_amr_boundary(const std::vector<real>&, const geo::direction&);
 	void complete_rad_amr_boundary();
 	std::vector<real> get_subset(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);

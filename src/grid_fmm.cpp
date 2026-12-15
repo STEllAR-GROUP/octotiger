@@ -10,6 +10,7 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/grid_flattened_indices.hpp"
 #include "octotiger/grid_fmm.hpp"
+#include "octotiger/multipole_interactions/kernel/compute_kernel_templates.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/profiler.hpp"
@@ -28,6 +29,8 @@
 extern taylor<4, real> factor;
 extern taylor<4, m2m_vector> factor_half_v;
 extern taylor<4, m2m_vector> factor_sixth_v;
+
+using octotiger::fmm::multipole_interactions::correction_mass;
 
 template <>
 inline void taylor<5, simd_vector>::set_basis(const std::array<simd_vector, NDIM>& X) {
@@ -195,6 +198,10 @@ void find_eigenvectors(real q[3][3], real e[3][3], real lambda[3]) {
 				}
 			}
 			A = sqrt(sqr(b1[0]) + sqr(b1[1]) + sqr(b1[2]));
+			// A starting direction in the null space is already an eigenvector.
+			if (A == ZERO) {
+				break;
+			}
 			bdif = 0.0;
 			for (int i = 0; i < 3; i++) {
 				b1[i] = b1[i] / A;
@@ -237,22 +244,26 @@ std::pair<space_vector, space_vector> grid::find_axis() const {
 		for (integer j = 0; j != G_NX; ++j) {
 			for (integer k = 0; k != G_NX; ++k) {
 				const integer iii1 = gindex(i, j, k);
-				const integer iii0 = gindex(i + H_BW, j + H_BW, k + H_BW);
 				space_vector const &com0iii1 = com0[iii1];
-				multipole const &Miii1 = M[iii1];
-				real const mass = is_leaf ? mon[iii1] : Miii1();
+				real const mass = is_leaf ? mon[iii1] : M[iii1]();
 				mtot += mass;
 				for (integer n = 0; n != NDIM; ++n) {
 					this_com[n] += mass * com0iii1[n];
 					for (integer m = 0; m != NDIM; ++m) {
 						if (!is_leaf) {
-							quad_moment[n][m] += Miii1(n, m);
+							quad_moment[n][m] += M[iii1](n, m);
 						}
 						quad_moment[n][m] += mass * com0iii1[n] * com0iii1[m];
 					}
 				}
 			}
 		}
+	}
+	if (mtot == ZERO) {
+		// A vacuum has no preferred axis or center of mass.
+		space_vector axis(ZERO);
+		axis[XDIM] = ONE;
+		return {axis, (com0.front() + com0.back()) * 0.5};
 	}
 	for (integer j = 0; j != NDIM; ++j) {
 		this_com[j] /= mtot;
@@ -422,8 +433,8 @@ void grid::compute_interactions(gsolve_type type) {
 				if (type == RHO) {
 					// this branch computes the angular momentum correction, (20) in the paper
 					// divide by mass of other cell
-					real const tmp1 = Miii1() / Miii0();
-					real const tmp2 = Miii0() / Miii1();
+					real const tmp1 = Miii1() / correction_mass(Miii0());
+					real const tmp2 = Miii0() / correction_mass(Miii1());
 					// calculating the coefficients for formula (M are the octopole moments)
 					// the coefficients are calculated in (17) and (18)
 					// TODO: Dominic
@@ -690,7 +701,7 @@ void grid::compute_boundary_interactions_multipole_multipole(gsolve_type type, c
 			}
 			if (type == RHO) {
 				multipole const &Miii0 = M[iii0];
-				real const tmp = m0()[i] / Miii0();
+				real const tmp = m0()[i] / correction_mass(Miii0());
 				for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 					n0[j][i] = m0[j][i] - Miii0[j] * tmp;
 				}
@@ -993,7 +1004,7 @@ void grid::compute_boundary_interactions_monopole_multipole(gsolve_type type, co
 		}
 		if (type == RHO) {
 			multipole const &Miii0 = M[iii0];
-			real const tmp = m0[i] / Miii0();
+			real const tmp = m0[i] / correction_mass(Miii0());
 #pragma GCC ivdep
 		for (integer j = taylor_sizes[2]; j != taylor_sizes[3]; ++j) {
 			n0[j][i] = -Miii0[j] * tmp;
@@ -1077,15 +1088,12 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 		const gravity_boundary_type &mpoles) {
 	PROFILE();
 
-	auto &M = *M_ptr;
-	auto &mon = *mon_ptr;
-
 	// Coefficients for potential evaluation? (David)
 	alignas(64) double di0[8] = { 1. / dx, 1. / sqr(dx), 1. / sqr(dx), 1. / sqr(dx) };
 	const v4sd d0(di0, Vc::Aligned);
 
-	hpx::experimental::for_loop(for_loop_policy, 0, ilist_n_bnd.size(), [&mpoles, &ilist_n_bnd, &d0, this](std::size_t si) {
-
+	// Different boundary sources scatter into overlapping sets of target cells.
+	for (std::size_t si = 0; si < ilist_n_bnd.size(); ++si) {
 		boundary_interaction_type const &bnd = ilist_n_bnd[si];
 		const integer dsize = bnd.first.size();
 		integer index = (mpoles.local_semaphore != nullptr) ? bnd.second : si;
@@ -1105,8 +1113,7 @@ void grid::compute_boundary_interactions_monopole_monopole(gsolve_type type, con
 				Liii0[i] += tmp1[i];
 			}
 		}
-	});
-
+	}
 }
 
 void compute_ilist() {
@@ -1132,16 +1139,7 @@ void compute_ilist() {
 	std::vector<interaction_type> ilist_d0;
 	std::array<std::vector<interaction_type>, geo::direction::count()> ilist_n0_bnd;
 	std::array<std::vector<interaction_type>, geo::direction::count()> ilist_d0_bnd;
-	const real theta0 = opts().theta;
-	const auto theta = [](integer i0, integer j0, integer k0, integer i1, integer j1, integer k1) {
-		real tmp = (sqr(i0 - i1) + sqr(j0 - j1) + sqr(k0 - k1));
-		// protect against sqrt(0)
-		if (tmp > 0.0) {
-			return 1.0 / (std::sqrt(tmp));
-		} else {
-			return 1.0e+10;
-		}
-	};
+	const int cutoff_squared = octotiger::fmm::opening_cutoff_squared(opts().theta);
 	const auto interior = [](integer i, integer j, integer k) {
 		bool rc = true;
 		if (i < 0 || i >= G_NX) {
@@ -1220,12 +1218,13 @@ void compute_ilist() {
 							const integer i1_c = (i1 + INX) / 2 - INX / 2;
 							const integer j1_c = (j1 + INX) / 2 - INX / 2;
 							const integer k1_c = (k1 + INX) / 2 - INX / 2;
-							const real theta_f = theta(i0, j0, k0, i1, j1, k1);
-							const real theta_c = theta(i0_c, j0_c, k0_c, i1_c, j1_c, k1_c);
+							const bool fine_far = tmp >= cutoff_squared;
+							const bool parent_near = sqr(i0_c - i1_c) + sqr(j0_c - j1_c)
+								+ sqr(k0_c - k1_c) < cutoff_squared;
 							const integer iii0 = gindex(i0, j0, k0);
 							const integer iii1n = gindex((i1 + INX) % INX, (j1 + INX) % INX, (k1 + INX) % INX);
 							const integer iii1 = gindex(i1, j1, k1);
-							if (theta_c > theta0 && theta_f <= theta0) {
+							if (parent_near && fine_far) {
 								np.first = iii0;
 								np.second = iii1n;
 								np.four = four;
@@ -1240,7 +1239,7 @@ void compute_ilist() {
 									ilist_n0_bnd[neighbor_dir(i1, j1, k1)].push_back(np);
 								}
 							}
-							if (theta_c > theta0) {
+							if (parent_near) {
 								++this_d;
 								dp.first = iii0;
 								dp.second = iii1n;
@@ -1256,7 +1255,7 @@ void compute_ilist() {
 									ilist_d0_bnd[neighbor_dir(i1, j1, k1)].push_back(dp);
 								}
 							}
-							if (theta_f <= theta0) {
+							if (fine_far) {
 								np.first = iii0;
 								np.second = iii1n;
 								np.x[XDIM] = i1;
@@ -1736,12 +1735,20 @@ multipole_pass_type grid::compute_multipoles(gsolve_type type, const multipole_p
 #else
                             real mtot = Vc::reduce(mc);
 #endif
-							for (integer d = 0; d < NDIM; ++d) {
+							auto &center = (*com_ptr[1])[iiip];
+							if (mtot == ZERO) {
+								// Empty children have geometric centers at opposite corners.
+								for (integer d = 0; d < NDIM; ++d) {
+									center[d] = 0.5 * (X[d][0] + X[d][NCHILD - 1]);
+								}
+							} else {
+								for (integer d = 0; d < NDIM; ++d) {
 #if !defined(HPX_HAVE_DATAPAR_VC) || (defined(Vc_IS_VERSION_1) && Vc_IS_VERSION_1)
-								(*(com_ptr[1]))[iiip][d] = (X[d] * mc).sum() / mtot;
+									center[d] = (X[d] * mc).sum() / mtot;
 #else
-                                (*(com_ptr[1]))[iiip][d] = Vc::reduce(X[d] * mc) / mtot;
+									center[d] = Vc::reduce(X[d] * mc) / mtot;
 #endif
+								}
 							}
 						}
 						taylor<4, simd_vector> mc, mp;

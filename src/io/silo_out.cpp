@@ -3,6 +3,9 @@
 #include <cerrno>
 #include <cstddef>
 #include <ctime>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -13,23 +16,64 @@
 
 #include "octotiger/io/silo.hpp"
 #include "octotiger/node_registry.hpp"
+#include "octotiger/physcon.hpp"
 
 static const auto &localities = options::all_localities;
+
+static void check_silo(int status) {
+	if (status < 0) {
+		const auto *function = DBErrFuncname();
+		const auto *error = DBErrString();
+		throw std::runtime_error(std::string("SILO output failed in ") + (function ? function : "unknown function")
+			+ ": " + (error ? error : "unknown error"));
+	}
+}
+
+static std::string output_path(const std::string &fname) {
+	return (std::filesystem::path(opts().data_dir) / fname).string() + ".silo";
+}
+
+static auto open_output_file(const std::string &path, bool append = false) {
+	DBfile *db = append ? DBOpenReal(path.c_str(), SILO_DRIVER, DB_APPEND)
+	                    : DBCreateReal(path.c_str(), DB_CLOBBER, DB_LOCAL, "Octo-tiger", SILO_DRIVER);
+	if (!db) {
+		throw std::runtime_error("Unable to open SILO output file " + path);
+	}
+	return std::unique_ptr<DBfile, decltype(&DBClose)>(db, DBClose);
+}
+
+class silo_options {
+	std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> list;
+
+public:
+	explicit silo_options(int capacity) : list(DBMakeOptlist(capacity), DBFreeOptlist) {
+		if (!list) {
+			throw std::runtime_error("Cannot create SILO option list");
+		}
+	}
+
+	void add(int option, void *value) {
+		check_silo(DBAddOption(list.get(), option, value));
+	}
+
+	operator DBoptlist *() const {
+		return list.get();
+	}
+};
 
 template<class T>
 struct write_silo_var {
 	void operator()(DBfile *db, const char *name, T var) const {
 		int one = 1;
-		DBWrite(db, name, &var, &one, 1, db_type<T>::d);
+		check_silo(DBWrite(db, name, &var, &one, 1, db_type<T>::d));
 	}
 };
 
 struct node_list_t;
 
-void output_stage1(std::string fname, int cycle);
-node_list_t output_stage2(std::string fname, int cycle);
-void output_stage3(std::string fname, int cycle, int gn, int gb, int ge);
-void output_stage4(std::string fname, int cycle);
+void output_stage1();
+node_list_t output_stage2();
+void output_stage3(std::string fname, int cycle, int gn, int gb, int ge, double dtime);
 
 HPX_PLAIN_ACTION(output_stage1, output_stage1_action);
 HPX_PLAIN_ACTION(output_stage2, output_stage2_action);
@@ -41,21 +85,18 @@ struct node_list_t {
 	std::vector<node_location::node_id> all;
 	std::vector<integer> positions;
 	std::vector<std::vector<double>> extents;
-	std::vector<int> zone_count;
 	template<class Arc>
 	void serialize(Arc &arc, unsigned) {
 		arc & silo_leaves;
 		arc & all;
 		arc & positions;
 		arc & extents;
-		arc & zone_count;
 	}
 };
 
 struct mesh_vars_t {
 	std::vector<silo_var_t> vars;
 	std::vector<silo_var_t> ghost_vars;
-	std::vector<std::string> var_names;
 	std::vector<std::pair<std::string, real>> outflow;
 	std::string mesh_name;
 	std::vector<std::vector<real>> X;
@@ -91,8 +132,8 @@ struct mesh_vars_t {
 // This is a snapshot of stored halos, including physical-boundary and AMR
 // halos. It deliberately does not exchange or reconstruct boundary values.
 static void write_hydro_ghosts(DBfile *db, mesh_vars_t const &snapshot, int cycle, double time) {
-	DBMkDir(db, "hydro_ghosts");
-	DBSetDir(db, "hydro_ghosts");
+	check_silo(DBMkDir(db, "hydro_ghosts"));
+	check_silo(DBSetDir(db, "hydro_ghosts"));
 	real const *coordinate_data[NDIM];
 	int node_dims[NDIM];
 	int zone_dims[NDIM];
@@ -104,24 +145,23 @@ static void write_hydro_ghosts(DBfile *db, mesh_vars_t const &snapshot, int cycl
 		coordinate_data[d] = snapshot.ghost_X[d].data();
 	}
 	int hidden = 1;
-	auto *mesh_options = DBMakeOptlist(5);
-	DBAddOption(mesh_options, DBOPT_CYCLE, &cycle);
-	DBAddOption(mesh_options, DBOPT_DTIME, &time);
-	DBAddOption(mesh_options, DBOPT_LO_OFFSET, offsets);
-	DBAddOption(mesh_options, DBOPT_HI_OFFSET, offsets);
-	DBAddOption(mesh_options, DBOPT_HIDE_FROM_GUI, &hidden);
+	silo_options mesh_options(5);
+	mesh_options.add(DBOPT_CYCLE, &cycle);
+	mesh_options.add(DBOPT_DTIME, &time);
+	mesh_options.add(DBOPT_LO_OFFSET, offsets);
+	mesh_options.add(DBOPT_HI_OFFSET, offsets);
+	mesh_options.add(DBOPT_HIDE_FROM_GUI, &hidden);
 	char const *coordinate_names[NDIM] = {"x", "y", "z"};
-	DBPutQuadmesh(db, "mesh", coordinate_names, coordinate_data, node_dims,
-		NDIM, DB_DOUBLE, DB_COLLINEAR, mesh_options);
-	DBFreeOptlist(mesh_options);
+	check_silo(DBPutQuadmesh(db, "mesh", coordinate_names, coordinate_data, node_dims,
+		NDIM, DB_DOUBLE, DB_COLLINEAR, mesh_options));
 
-	auto *variable_options = DBMakeOptlist(3);
-	DBAddOption(variable_options, DBOPT_CYCLE, &cycle);
-	DBAddOption(variable_options, DBOPT_DTIME, &time);
-	DBAddOption(variable_options, DBOPT_HIDE_FROM_GUI, &hidden);
+	silo_options variable_options(3);
+	variable_options.add(DBOPT_CYCLE, &cycle);
+	variable_options.add(DBOPT_DTIME, &time);
+	variable_options.add(DBOPT_HIDE_FROM_GUI, &hidden);
 	for (auto const &field : snapshot.ghost_vars) {
-		DBPutQuadvar1(db, field.name(), "mesh", field.data(), zone_dims,
-			NDIM, nullptr, 0, DB_DOUBLE, DB_ZONECENT, variable_options);
+		check_silo(DBPutQuadvar1(db, field.name(), "mesh", field.data(), zone_dims,
+			NDIM, nullptr, 0, DB_DOUBLE, DB_ZONECENT, variable_options));
 	}
 	std::vector<int> regions(H_N3);
 	std::vector<int> ghosts(H_N3);
@@ -140,20 +180,19 @@ static void write_hydro_ghosts(DBfile *db, mesh_vars_t const &snapshot, int cycl
 			}
 		}
 	}
-	DBPutQuadvar1(db, "is_ghost", "mesh", ghosts.data(), zone_dims,
-		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
-	DBPutQuadvar1(db, "ghost_region", "mesh", regions.data(), zone_dims,
-		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
-	DBPutQuadvar1(db, "level", "mesh", levels.data(), zone_dims,
-		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options);
-	DBFreeOptlist(variable_options);
-	DBSetDir(db, "..");
+	check_silo(DBPutQuadvar1(db, "is_ghost", "mesh", ghosts.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options));
+	check_silo(DBPutQuadvar1(db, "ghost_region", "mesh", regions.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options));
+	check_silo(DBPutQuadvar1(db, "level", "mesh", levels.data(), zone_dims,
+		NDIM, nullptr, 0, DB_INT, DB_ZONECENT, variable_options));
+	check_silo(DBSetDir(db, ".."));
 }
 
 static void write_hydro_ghost_multimesh(DBfile *db, std::string const &filename,
 		std::vector<std::pair<int, node_location>> const &blocks, int cycle, double time) {
-	DBMkDir(db, "hydro_ghosts");
-	DBSetDir(db, "hydro_ghosts");
+	check_silo(DBMkDir(db, "hydro_ghosts"));
+	check_silo(DBSetDir(db, "hydro_ghosts"));
 	std::vector<std::string> prefixes;
 	for (auto const &block : blocks) {
 		prefixes.push_back(filename + ".silo.data/" + std::to_string(block.first)
@@ -166,41 +205,38 @@ static void write_hydro_ghost_multimesh(DBfile *db, std::string const &filename,
 		references[i] = prefixes[i] + "mesh";
 		names[i] = references[i].c_str();
 	}
-	auto *mesh_options = DBMakeOptlist(2);
-	DBAddOption(mesh_options, DBOPT_CYCLE, &cycle);
-	DBAddOption(mesh_options, DBOPT_DTIME, &time);
+	silo_options mesh_options(2);
+	mesh_options.add(DBOPT_CYCLE, &cycle);
+	mesh_options.add(DBOPT_DTIME, &time);
 	// The expanded blocks overlap. Do not reuse the ordinary mesh's abutting
 	// designation, interior-only bounds, zone counts, or variable extrema.
-	DBPutMultimesh(db, "mesh", blocks.size(), names.data(), types.data(), mesh_options);
-	DBFreeOptlist(mesh_options);
+	check_silo(DBPutMultimesh(db, "mesh", blocks.size(), names.data(), types.data(), mesh_options));
 	auto field_names = grid::get_hydro_field_names();
 	field_names.insert(field_names.end(), {"is_ghost", "ghost_region", "level"});
 	std::fill(types.begin(), types.end(), DB_QUADVAR);
 	char mesh_name[] = "/hydro_ghosts/mesh";
-	auto *variable_options = DBMakeOptlist(3);
-	DBAddOption(variable_options, DBOPT_CYCLE, &cycle);
-	DBAddOption(variable_options, DBOPT_DTIME, &time);
-	DBAddOption(variable_options, DBOPT_MMESH_NAME, mesh_name);
+	silo_options variable_options(3);
+	variable_options.add(DBOPT_CYCLE, &cycle);
+	variable_options.add(DBOPT_DTIME, &time);
+	variable_options.add(DBOPT_MMESH_NAME, mesh_name);
 	for (auto const &field : field_names) {
 		for (size_t i = 0; i < blocks.size(); i++) {
 			references[i] = prefixes[i] + field;
 			names[i] = references[i].c_str();
 		}
-		DBPutMultivar(db, field.c_str(), blocks.size(), names.data(), types.data(), variable_options);
+		check_silo(DBPutMultivar(db, field.c_str(), blocks.size(), names.data(), types.data(), variable_options));
 	}
-	DBFreeOptlist(variable_options);
 	char const policy[] = "stored_at_output_request_no_halo_refresh";
 	int policy_size = sizeof(policy);
-	DBWrite(db, "snapshot_policy", policy, &policy_size, 1, DB_CHAR);
+	check_silo(DBWrite(db, "snapshot_policy", policy, &policy_size, 1, DB_CHAR));
 	write_silo_var<integer>()(db, "allocated_ghost_width", H_BW);
-	DBSetDir(db, "/");
+	check_silo(DBSetDir(db, "/"));
 }
 
 struct mesh_vars_t;
 
 static std::vector<mesh_vars_t> all_mesh_vars;
 static std::vector<hpx::future<mesh_vars_t>> futs_;
-static node_list_t node_list_;
 static int nsteps;
 static int time_elapsed;
 
@@ -210,44 +246,35 @@ static int timestamp;
 static int steps_elapsed;
 static const int HOST_NAME_LEN = 100;
 
-void output_stage1(std::string fname, int cycle) {
+void output_stage1() {
 	printf("Opening output stage 1 on locality %i\n", hpx::get_locality_id());
   if (opts().idle_rates == 1) {
     grid::set_idle_rate();
   }
-	std::vector<node_location::node_id> ids;
 	futs_.clear();
-	const auto node_ptr_ = node_registry::begin()->second.get_ptr().get();
-	silo_output_time() = node_ptr_->get_time() * opts().code_to_s;
-	silo_output_rotation_time() = node_ptr_->get_rotation_count();
 	for (auto i = node_registry::begin(); i != node_registry::end(); ++i) {
 		const auto node_ptr_ = GET(i->second.get_ptr());
 		if (!node_ptr_->refined()) {
 			futs_.push_back(hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [](node_location loc, node_registry::node_ptr ptr) {
 				const auto this_ptr = ptr.get_ptr().get();
 				assert(this_ptr);
-				const real dx = TWO / real(1 << loc.level()) / real(INX);
 				mesh_vars_t rc(loc);
-				const std::string suffix = oct_to_str(loc.to_id());
 				const grid &gridref = this_ptr->get_hydro_grid();
 				rc.vars = gridref.var_data();
 				if (opts().silo_ghost_zones) {
 					rc.ghost_vars = gridref.hydro_ghost_data();
 				}
 				rc.outflow = gridref.get_outflows();
-				return std::move(rc);
+				return rc;
 			}, i->first, i->second));
 		}
 	}
 	printf("Closing output stage 1 on locality %i\n", hpx::get_locality_id());
 }
 
-node_list_t output_stage2(std::string fname, int cycle) {
+node_list_t output_stage2() {
 	printf("Opening output stage 2 on locality %i\n", hpx::get_locality_id());
-	const int this_id = hpx::get_locality_id();
 	const int nfields = grid::get_field_names().size();
-	std::string this_fname = fname + std::string(".") + std::to_string(INX) + std::string(".silo");
-	all_mesh_vars.clear();
 	all_mesh_vars.reserve(futs_.size());
 	for (auto &this_fut : futs_) {
 		all_mesh_vars.push_back(std::move(GET(this_fut)));
@@ -261,7 +288,6 @@ node_list_t output_stage2(std::string fname, int cycle) {
 	}
 	for (const auto &mv : all_mesh_vars) {
 		ids.push_back(mv.location.to_id());
-		nl.zone_count.push_back(mv.var_dims[0] * mv.var_dims[1] * mv.var_dims[2]);
 		for (int f = 0; f < nfields; f++) {
 			//		printf( "%s %e %e\n", mv.vars[f].name(), mv.vars[f].min(), mv.vars[f].max());
 			nl.extents[f].push_back(mv.vars[f].min());
@@ -281,25 +307,16 @@ node_list_t output_stage2(std::string fname, int cycle) {
 	nl.all = std::move(all);
 	nl.positions = std::move(positions);
 	printf("Closing output stage 2 on locality %i\n", hpx::get_locality_id());
-	return std::move(nl);
+	return nl;
 }
 
-void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
+void output_stage3(std::string fname, int cycle, int gn, int gb, int ge, double dtime) {
 	printf("Opening output stage 3 on locality %i\n", hpx::get_locality_id());
 	const int this_id = hpx::get_locality_id();
-	const int nfields = grid::get_field_names().size();
-	const auto dir = opts().data_dir;
-	std::string this_fname = dir  + fname + ".silo.data/" + std::to_string(gn) + std::string(".silo");
-	double dtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
-	hpx::threads::run_as_os_thread([&this_fname, this_id, &dtime, gb, gn, ge](integer cycle) {
-		DBfile *db;
-		if (this_id == gb) {
-//			printf( "Create %s %i %i %i %i\n", this_fname.c_str(), this_id, gn, gb, ge);
-			db = DBCreateReal(this_fname.c_str(), DB_CLOBBER, DB_LOCAL, "Octo-tiger", SILO_DRIVER);
-		} else {
-//			printf( "Open %s %i %i %i %i\n", this_fname.c_str(), this_id, gn, gb, ge);
-			db = DBOpenReal(this_fname.c_str(), SILO_DRIVER, DB_APPEND);
-		}
+	const std::string this_fname = output_path(fname) + ".data/" + std::to_string(gn) + ".silo";
+	hpx::threads::run_as_os_thread([&]() {
+		auto file = open_output_file(this_fname, this_id != gb);
+		auto *db = file.get();
 		float ftime = dtime;
 		int one = 1;
 		int opt1 = DB_CARTESIAN;
@@ -308,23 +325,22 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 		char ystr[2] = { 'y', '\0' };
 		char zstr[2] = { 'z', '\0' };
 
-		auto optlist_mesh = DBMakeOptlist(100);
-		DBAddOption(optlist_mesh, DBOPT_COORDSYS, &opt1);
-		DBAddOption(optlist_mesh, DBOPT_CYCLE, &cycle);
-		DBAddOption(optlist_mesh, DBOPT_XLABEL, xstr);
-		DBAddOption(optlist_mesh, DBOPT_YLABEL, ystr);
-		DBAddOption(optlist_mesh, DBOPT_ZLABEL, zstr);
-		DBAddOption(optlist_mesh, DBOPT_PLANAR, &planar);
-		DBAddOption(optlist_mesh, DBOPT_TIME, &ftime);
-		DBAddOption(optlist_mesh, DBOPT_DTIME, &dtime);
+		silo_options optlist_mesh(9);
+		optlist_mesh.add(DBOPT_COORDSYS, &opt1);
+		optlist_mesh.add(DBOPT_CYCLE, &cycle);
+		optlist_mesh.add(DBOPT_XLABEL, xstr);
+		optlist_mesh.add(DBOPT_YLABEL, ystr);
+		optlist_mesh.add(DBOPT_ZLABEL, zstr);
+		optlist_mesh.add(DBOPT_PLANAR, &planar);
+		optlist_mesh.add(DBOPT_TIME, &ftime);
+		optlist_mesh.add(DBOPT_DTIME, &dtime);
 		// TODO: XUNITS. YUNITS, ZUNITS
-		DBAddOption(optlist_mesh, DBOPT_HIDE_FROM_GUI, &one);
+		optlist_mesh.add(DBOPT_HIDE_FROM_GUI, &one);
 
 		const char *coord_names[] = { "x", "y", "z" };
 		constexpr int data_type = DB_DOUBLE;
 		constexpr int ndim = NDIM;
 		constexpr int coord_type = DB_COLLINEAR;
-		int count = 0;
 		for (const auto &mesh_vars : all_mesh_vars) {
 			const auto &X = mesh_vars.X;
 			const real *coords[NDIM];
@@ -332,18 +348,18 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 				coords[d] = X[d].data();
 			}
 			const auto &dir_name = mesh_vars.mesh_name.c_str();
-			DBMkDir(db, dir_name);
-			DBSetDir(db, dir_name);
-			DBPutQuadmesh(db, "quadmesh", coord_names, coords, mesh_vars.X_dims.data(), ndim, data_type, coord_type, optlist_mesh);
+			check_silo(DBMkDir(db, dir_name));
+			check_silo(DBSetDir(db, dir_name));
+			check_silo(DBPutQuadmesh(db, "quadmesh", coord_names, coords, mesh_vars.X_dims.data(), ndim, data_type, coord_type, optlist_mesh));
 
 			for (integer m = 0; m != mesh_vars.vars.size(); m++) {
-				auto optlist_var = DBMakeOptlist(100);
-				DBAddOption(optlist_var, DBOPT_COORDSYS, &opt1);
-				DBAddOption(optlist_var, DBOPT_CYCLE, &cycle);
-				DBAddOption(optlist_var, DBOPT_TIME, &ftime);
-				DBAddOption(optlist_var, DBOPT_DTIME, &dtime);
+				silo_options optlist_var(7);
+				optlist_var.add(DBOPT_COORDSYS, &opt1);
+				optlist_var.add(DBOPT_CYCLE, &cycle);
+				optlist_var.add(DBOPT_TIME, &ftime);
+				optlist_var.add(DBOPT_DTIME, &dtime);
 				// TODO: UNITS
-				DBAddOption(optlist_var, DBOPT_HIDE_FROM_GUI, &one);
+				optlist_var.add(DBOPT_HIDE_FROM_GUI, &one);
 
 				const auto &o = mesh_vars.vars[m];
 				const bool is_hydro = grid::is_hydro_field(o.name());
@@ -351,86 +367,103 @@ void output_stage3(std::string fname, int cycle, int gn, int gb, int ge) {
 					real outflow = mesh_vars.outflow[m].second;
 					write_silo_var<real> f;
 					f(db, outflow_name(o.name()).c_str(), outflow);
-					DBAddOption(optlist_var, DBOPT_CONSERVED, &one);
-					DBAddOption(optlist_var, DBOPT_EXTENSIVE, &one);
+					optlist_var.add(DBOPT_CONSERVED, &one);
+					optlist_var.add(DBOPT_EXTENSIVE, &one);
 				}
 				//			if( std::strcmp(o.name(),"fx")==0 ) {
 //							for( int i = 0; i < INX*INX*INX; i++) {
 //								printf( "%e\n", o(i));
 //							}
 				//				}
-				DBPutQuadvar1(db, o.name(), "quadmesh", o.data(), mesh_vars.var_dims.data(), ndim, nullptr, 0, DB_DOUBLE, DB_ZONECENT, optlist_var);
-				count++;
-				DBFreeOptlist(optlist_var);
+				check_silo(DBPutQuadvar1(db, o.name(), "quadmesh", o.data(), mesh_vars.var_dims.data(), ndim, nullptr, 0, DB_DOUBLE, DB_ZONECENT, optlist_var));
 			}
 			if (!mesh_vars.ghost_vars.empty()) {
 				write_hydro_ghosts(db, mesh_vars, cycle, dtime);
 			}
-			DBSetDir(db, "/");
+			check_silo(DBSetDir(db, "/"));
 		}
-		DBFreeOptlist(optlist_mesh);
-		DBClose(db);
-	}, cycle).get();
+		check_silo(DBClose(file.release()));
+	}).get();
+	all_mesh_vars.clear();
 	if (this_id < ge - 1) {
-		auto f = hpx::async<output_stage3_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[this_id + 1], fname, cycle, gn, gb, ge);
+		auto f = hpx::async<output_stage3_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[this_id + 1], fname, cycle, gn, gb, ge, dtime);
 
 		GET(f);
 	}
 	printf("Closing output stage 3 on locality %i\n", hpx::get_locality_id());
 }
 
-void output_stage4(std::string fname, int cycle) {
+// Unit conversions, rotation and refinement can change while the group files
+// are being written. Take a single snapshot from the root for all localities.
+struct output_metadata {
+	node_list_t nodes;
+	real eos_a = physcon().A;
+	real eos_b = physcon().B;
+	real gravity_constant = physcon().G;
+	real code_to_g = opts().code_to_g;
+	real code_to_cm = opts().code_to_cm;
+	real code_to_s = opts().code_to_s;
+	real omega = grid::get_omega();
+	real xscale = opts().xscale;
+	real refinement_floor = opts().refinement_floor;
+	real cgs_time;
+	real rotational_time;
+	real rotation_phase;
+	std::vector<std::pair<std::string, std::string>> scalar_expressions = grid::get_scalar_expressions();
+
+	explicit output_metadata(const node_server &root)
+		: cgs_time(root.get_time() * code_to_s)
+		, rotational_time(opts().problem == DWD ? root.get_rotation_count() : cgs_time)
+		, rotation_phase(root.get_rotation_phase()) {}
+};
+
+void output_stage4(const std::string &fname, int cycle, output_metadata &snapshot) {
+	auto &nodes = snapshot.nodes;
+	if (nodes.silo_leaves.empty() || nodes.group_num.size() != nodes.silo_leaves.size()) {
+		throw std::runtime_error("Expected one SILO block entry per current leaf");
+	}
 	printf("Opening output stage 4 on locality %i\n", hpx::get_locality_id());
 	const int nfields = grid::get_field_names().size();
-	std::string this_fname = opts().data_dir + "/" + fname + std::string(".silo");
-	double dtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
-	double rtime = opts().problem == DWD ? silo_output_rotation_time() : silo_output_time();
-	hpx::threads::run_as_os_thread([&this_fname, fname, nfields, &rtime](int cycle) {
-		auto *db = DBCreateReal(this_fname.c_str(), DB_CLOBBER, DB_LOCAL, "Octo-tiger", SILO_DRIVER);
-		double dtime = silo_output_time();
+	const std::string this_fname = output_path(fname);
+	hpx::threads::run_as_os_thread([&]() {
+		auto file = open_output_file(this_fname);
+		auto *db = file.get();
+		double dtime = snapshot.cgs_time;
 		float ftime = dtime;
 		std::vector<std::pair<int, node_location>> node_locs;
-		std::vector<char*> mesh_names;
-		std::vector<std::vector<char*>> field_names(nfields);
-		node_locs.reserve(node_list_.silo_leaves.size());
+		node_locs.reserve(nodes.silo_leaves.size());
 		int j = 0;
-		for (auto &i : node_list_.silo_leaves) {
+		for (auto &i : nodes.silo_leaves) {
 			node_location nloc;
 			nloc.from_id(i);
-			node_locs.push_back(std::make_pair(node_list_.group_num[j], nloc));
+			node_locs.push_back(std::make_pair(nodes.group_num[j], nloc));
 			j++;
 		}
 		const auto top_field_names = grid::get_field_names();
-		mesh_names.reserve(node_locs.size());
-		for (int f = 0; f < nfields; f++)
-			field_names[f].reserve(node_locs.size());
-		for (int i = 0; i < node_locs.size(); i++) {
-			const auto prefix = fname + ".silo.data/" + std::to_string(node_locs[i].first) + ".silo:/" + oct_to_str(node_locs[i].second.to_id()) + "/";
-			const auto str = prefix + "quadmesh";
-			char *ptr = new char[str.size() + 1];
-			std::strcpy(ptr, str.c_str());
-			mesh_names.push_back(ptr);
-			for (int f = 0; f < nfields; f++) {
-				const auto str = prefix + top_field_names[f];
-				char *ptr = new char[str.size() + 1];
-				strcpy(ptr, str.c_str());
-				field_names[f].push_back(ptr);
-			}
+		const auto basename = std::filesystem::path(fname).filename().string();
+		// Reuse each path buffer for the mesh and all of its variables.
+		const int n_total_domains = node_locs.size();
+		std::vector<std::string> paths;
+		paths.reserve(n_total_domains);
+		for (const auto &block : node_locs) {
+			paths.push_back(basename + ".silo.data/" + std::to_string(block.first)
+				+ ".silo:/" + oct_to_str(block.second.to_id()) + "/quadmesh");
+		}
+		std::vector<const char *> references;
+		references.reserve(n_total_domains);
+		for (const auto &path : paths) {
+			references.push_back(path.c_str());
 		}
 
-		const int n_total_domains = mesh_names.size();
-
-		int opt1 = DB_CARTESIAN;
 		int mesh_type = DB_QUADMESH;
 		int one = 1;
 		int dj = DB_ABUTTING;
 		int six = 2 * NDIM;
-		assert(n_total_domains > 0);
 		std::vector<double> extents;
 		extents.reserve(node_locs.size() * 6);
 		for (const auto &n0 : node_locs) {
 			const auto &n = n0.second;
-			const real scale = opts().xscale * opts().code_to_cm;
+			const real scale = snapshot.xscale * snapshot.code_to_cm;
 			const double xmin = n.x_location(0) * scale;
 			const double ymin = n.x_location(1) * scale;
 			const double zmin = n.x_location(2) * scale;
@@ -447,71 +480,84 @@ void output_stage4(std::string fname, int cycle) {
 		}
 		int three = 3;
 		int two = 2;
-		auto optlist = DBMakeOptlist(100);
-		DBAddOption(optlist, DBOPT_CYCLE, &cycle);
-		DBAddOption(optlist, DBOPT_TIME, &ftime);
-		DBAddOption(optlist, DBOPT_DTIME, &dtime);
-		DBAddOption(optlist, DBOPT_EXTENTS_SIZE, &six);
-		DBAddOption(optlist, DBOPT_EXTENTS, extents.data());
-		DBAddOption(optlist, DBOPT_ZONECOUNTS, node_list_.zone_count.data());
-//			DBAddOption(optlist, DBOPT_TV_CONNECTIVITY, &one);
-		DBAddOption(optlist, DBOPT_DISJOINT_MODE, &dj);
-		DBAddOption(optlist, DBOPT_TOPO_DIM, &three);
-		DBAddOption(optlist, DBOPT_MB_BLOCK_TYPE, &mesh_type);
+		silo_options optlist(9);
+		optlist.add(DBOPT_CYCLE, &cycle);
+		optlist.add(DBOPT_TIME, &ftime);
+		optlist.add(DBOPT_DTIME, &dtime);
+		optlist.add(DBOPT_EXTENTS_SIZE, &six);
+		optlist.add(DBOPT_EXTENTS, extents.data());
+		// The group numbers are now in the paths. Use this snapshot's
+		// one integer per leaf for zone counts, then for variable types.
+		auto &block_data = nodes.group_num;
+		std::fill(block_data.begin(), block_data.end(), INX * INX * INX);
+		optlist.add(DBOPT_ZONECOUNTS, block_data.data());
+		optlist.add(DBOPT_DISJOINT_MODE, &dj);
+		optlist.add(DBOPT_TOPO_DIM, &three);
+		optlist.add(DBOPT_MB_BLOCK_TYPE, &mesh_type);
 		printf("Writing %i total sub-grids\n", n_total_domains);
-		DBPutMultimesh(db, "quadmesh", n_total_domains, mesh_names.data(), nullptr, optlist);
-		DBFreeOptlist(optlist);
+		check_silo(DBPutMultimesh(db, "quadmesh", n_total_domains, references.data(), nullptr, optlist));
 		if (opts().silo_ghost_zones) {
-			write_hydro_ghost_multimesh(db, fname, node_locs, cycle, dtime);
+			write_hydro_ghost_multimesh(db, basename, node_locs, cycle, dtime);
 		}
+		std::fill(block_data.begin(), block_data.end(), DB_QUADVAR);
 		char mmesh[] = "quadmesh";
 		for (int f = 0; f < nfields; f++) {
-			optlist = DBMakeOptlist(100);
-			DBAddOption(optlist, DBOPT_CYCLE, &cycle);
-			DBAddOption(optlist, DBOPT_TIME, &ftime);
-			DBAddOption(optlist, DBOPT_DTIME, &dtime);
+			silo_options field_options(8);
+			field_options.add(DBOPT_CYCLE, &cycle);
+			field_options.add(DBOPT_TIME, &ftime);
+			field_options.add(DBOPT_DTIME, &dtime);
 			const bool is_hydro = grid::is_hydro_field(top_field_names[f]);
 			if (is_hydro) {
-				DBAddOption(optlist, DBOPT_CONSERVED, &one);
-				DBAddOption(optlist, DBOPT_EXTENSIVE, &one);
+				field_options.add(DBOPT_CONSERVED, &one);
+				field_options.add(DBOPT_EXTENSIVE, &one);
 			}
-			DBAddOption(optlist, DBOPT_EXTENTS_SIZE, &two);
-			DBAddOption(optlist, DBOPT_EXTENTS, node_list_.extents[f].data());
-			DBAddOption(optlist, DBOPT_MMESH_NAME, mmesh);
-			DBPutMultivar(db, top_field_names[f].c_str(), n_total_domains, field_names[f].data(), std::vector<int>(n_total_domains, DB_QUADVAR).data(), optlist);
-			DBFreeOptlist(optlist);
+			field_options.add(DBOPT_EXTENTS_SIZE, &two);
+			field_options.add(DBOPT_EXTENTS, nodes.extents[f].data());
+			field_options.add(DBOPT_MMESH_NAME, mmesh);
+			for (int i = 0; i < n_total_domains; i++) {
+				auto &path = paths[i];
+				path.replace(path.rfind('/') + 1, std::string::npos, top_field_names[f]);
+				references[i] = path.c_str();
+			}
+			check_silo(DBPutMultivar(db, top_field_names[f].c_str(), n_total_domains, references.data(), block_data.data(), field_options));
 		}
 		write_silo_var<integer> fi;
 		write_silo_var<real> fr;
 		fi(db, "version", SILO_VERSION);
-		fr(db, "code_to_g", opts().code_to_g);
-		fr(db, "code_to_s", opts().code_to_s);
-		fr(db, "code_to_cm", opts().code_to_cm);
+		fr(db, "code_to_g", snapshot.code_to_g);
+		fr(db, "code_to_s", snapshot.code_to_s);
+		fr(db, "code_to_cm", snapshot.code_to_cm);
 		fi(db, "n_species", integer(opts().n_species));
 		fi(db, "eos", integer(opts().eos));
+		if (opts().eos == WD) {
+			fr(db, "wd_eos_a", snapshot.eos_a);
+			fr(db, "wd_eos_b", snapshot.eos_b);
+			fr(db, "gravity_constant", snapshot.gravity_constant);
+		}
 		fi(db, "gravity", integer(opts().gravity));
 		fi(db, "hydro", integer(opts().hydro));
-		fr(db, "omega", grid::get_omega() / opts().code_to_s);
+		fr(db, "omega", snapshot.omega / snapshot.code_to_s);
 		fr(db, "output_frequency", opts().output_dt);
 		fi(db, "problem", integer(opts().problem));
 		fi(db, "radiation", integer(opts().radiation));
-		fr(db, "refinement_floor", opts().refinement_floor);
+		fr(db, "refinement_floor", snapshot.refinement_floor);
 		fr(db, "cgs_time", dtime);
-		fr(db, "rotational_time", rtime);
-		fr(db, "xscale", opts().xscale);
-		char hostname[HOST_NAME_LEN];
+		fr(db, "rotational_time", snapshot.rotational_time);
+		fr(db, "rotation_phase", snapshot.rotation_phase);
+		fr(db, "xscale", snapshot.xscale);
+		char hostname[HOST_NAME_LEN]{};
 		gethostname(hostname, HOST_NAME_LEN);
-		DBWrite(db, "hostname", hostname, &HOST_NAME_LEN, 1, DB_CHAR);
-		int nnodes = node_list_.all.size();
-		DBWrite(db, "node_list", node_list_.all.data(), &nnodes, 1, DB_LONG_LONG);
-		DBWrite(db, "node_positions", node_list_.positions.data(), &nnodes, 1, db_type<integer>::d);
+		check_silo(DBWrite(db, "hostname", hostname, &HOST_NAME_LEN, 1, DB_CHAR));
+		int nnodes = nodes.all.size();
+		check_silo(DBWrite(db, "node_list", nodes.all.data(), &nnodes, 1, DB_LONG_LONG));
+		check_silo(DBWrite(db, "node_positions", nodes.positions.data(), &nnodes, 1, db_type<integer>::d));
 		int nspc = opts().n_species;
-		DBWrite(db, "X", opts().X.data(), &nspc, 1, db_type<real>::d);
-		DBWrite(db, "Z", opts().Z.data(), &nspc, 1, db_type<real>::d);
-		DBWrite(db, "atomic_mass", opts().atomic_mass.data(), &nspc, 1, db_type<real>::d);
-		DBWrite(db, "atomic_number", opts().atomic_number.data(), &nspc, 1, db_type<real>::d);
+		check_silo(DBWrite(db, "X", opts().X.data(), &nspc, 1, db_type<real>::d));
+		check_silo(DBWrite(db, "Z", opts().Z.data(), &nspc, 1, db_type<real>::d));
+		check_silo(DBWrite(db, "atomic_mass", opts().atomic_mass.data(), &nspc, 1, db_type<real>::d));
+		check_silo(DBWrite(db, "atomic_number", opts().atomic_number.data(), &nspc, 1, db_type<real>::d));
 		fi(db, "node_count", integer(nnodes));
-		fi(db, "leaf_count", integer(node_list_.silo_leaves.size()));
+		fi(db, "leaf_count", integer(nodes.silo_leaves.size()));
 		write_silo_var<integer>()(db, "timestamp", timestamp);
 		write_silo_var<integer>()(db, "epoch", silo_epoch());
 		write_silo_var<integer>()(db, "locality_count", localities.size());
@@ -589,11 +635,11 @@ void output_stage4(std::string fname, int cycle) {
 
 		// Expressions
 
-		DBSetDir(db, "/");
+		check_silo(DBSetDir(db, "/"));
 		std::vector<char*> names;
 		std::vector<char*> defs;
 		std::vector<int> types;
-		auto exps1 = grid::get_scalar_expressions();
+		const auto &exps1 = snapshot.scalar_expressions;
 		auto exps2 = grid::get_vector_expressions();
 //				decltype(exps1) exps;
 		types.reserve(exps1.size() + exps2.size());
@@ -621,17 +667,9 @@ void output_stage4(std::string fname, int cycle) {
 		}
 //				fprintf( fp, "%e %e\n", physcon().mh, opts().code_to_g);
 //				fclose(fp);
-		DBPutDefvars(db, "expressions", types.size(), names.data(), types.data(), defs.data(), nullptr);
-		DBClose(db);
-		for (auto ptr : mesh_names) {
-			delete[] ptr;
-		}
-		for (int f = 0; f < nfields; f++) {
-			for (auto &s : field_names[f]) {
-				delete[] s;
-			}
-		}
-	}, cycle).get();
+		check_silo(DBPutDefvars(db, "expressions", types.size(), names.data(), types.data(), defs.data(), nullptr));
+		check_silo(DBClose(file.release()));
+	}).get();
 	printf("Closing output stage 4 on locality %i\n", hpx::get_locality_id());
 }
 
@@ -646,18 +684,18 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 		return;
 	}
 
-	std::string dir = opts().data_dir + "/" + fname + ".silo.data";
+	std::string dir = output_path(fname) + ".data";
 	hpx::threads::run_as_os_thread([&]() {
 		auto rc = mkdir(dir.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
 		if (rc != 0 && errno != EEXIST) {
-			printf("Could not create directory for SILO file. mkdir failed with error. code: %i name: %s", errno, std::strerror(errno));
-			abort();
+			throw std::runtime_error("Could not create SILO directory " + dir + ": " + std::strerror(errno));
 		}
 	}).get();
 
 	static hpx::future<void> barrier(hpx::make_ready_future<void>());
 	GET(barrier);
-	nsteps = GET(node_registry::begin()->second.get_ptr())->get_step_num();
+	output_metadata snapshot(*root_ptr);
+	nsteps = root_ptr->get_step_num();
 	timestamp = time(nullptr);
 	steps_elapsed = nsteps - start_step;
 	time_elapsed = time(nullptr) - start_time;
@@ -665,36 +703,30 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	start_step = nsteps;
 	std::vector<hpx::future<void>> futs1;
 	for (auto &id : localities) {
-		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle));
+		futs1.push_back(hpx::async<output_stage1_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id));
 	}
-	GET(hpx::when_all(futs1));
+	for (auto &f : futs1) {
+		GET(f);
+	}
 
 	std::vector<hpx::future<node_list_t>> id_futs;
 	for (auto &id : localities) {
-		id_futs.push_back(hpx::async<output_stage2_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id, fname, cycle));
+		id_futs.push_back(hpx::async<output_stage2_action>(hpx::launch::async_policy(hpx::threads::thread_priority::boost), id));
 	}
-	node_list_.silo_leaves.clear();
-	node_list_.group_num.clear();
-	node_list_.all.clear();
-	node_list_.positions.clear();
-	node_list_.extents.clear();
+	auto &nodes = snapshot.nodes;
 	int id = 0;
 	for (auto &f : id_futs) {
 //		printf( "---%i\n", id) ;
 		const int gn = ((id + 1) * opts().silo_num_groups - 1) / localities.size();
 		node_list_t this_list = GET(f);
 		const int leaf_cnt = this_list.silo_leaves.size();
-		for (auto i = 0; i < leaf_cnt; i++) {
-			node_list_.group_num.push_back(gn);
-		}
-		node_list_.silo_leaves.insert(node_list_.silo_leaves.end(), this_list.silo_leaves.begin(), this_list.silo_leaves.end());
-		node_list_.all.insert(node_list_.all.end(), this_list.all.begin(), this_list.all.end());
-		node_list_.positions.insert(node_list_.positions.end(), this_list.positions.begin(), this_list.positions.end());
-		node_list_.zone_count.insert(node_list_.zone_count.end(), this_list.zone_count.begin(), this_list.zone_count.end());
-		const int nfields = grid::get_field_names().size();
-		node_list_.extents.resize(nfields);
+		nodes.group_num.insert(nodes.group_num.end(), leaf_cnt, gn);
+		nodes.silo_leaves.insert(nodes.silo_leaves.end(), this_list.silo_leaves.begin(), this_list.silo_leaves.end());
+		nodes.all.insert(nodes.all.end(), this_list.all.begin(), this_list.all.end());
+		nodes.positions.insert(nodes.positions.end(), this_list.positions.begin(), this_list.positions.end());
+		nodes.extents.resize(this_list.extents.size());
 		for (int f = 0; f < this_list.extents.size(); f++) {
-			node_list_.extents[f].insert(node_list_.extents[f].end(), this_list.extents[f].begin(), this_list.extents[f].end());
+			nodes.extents[f].insert(nodes.extents[f].end(), this_list.extents[f].begin(), this_list.extents[f].end());
 		}
 		id++;
 	}
@@ -704,14 +736,14 @@ void output_all(node_server *root_ptr, std::string fname, int cycle, bool block)
 	for (int i = 0; i < ng; i++) {
 		int gb = (i * localities.size()) / ng;
 		int ge = ((i + 1) * localities.size()) / ng;
-		futs.push_back(hpx::async < output_stage3_action > (hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[gb], fname, cycle, i, gb, ge));
+		futs.push_back(hpx::async < output_stage3_action > (hpx::launch::async_policy(hpx::threads::thread_priority::boost), localities[gb], fname, cycle, i, gb, ge, snapshot.cgs_time));
 	}
 
-	barrier = hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [tstart, fname, cycle](std::vector<hpx::future<void>> &&futs) {
+	barrier = hpx::async(hpx::launch::async_policy(hpx::threads::thread_priority::boost), [tstart, fname, cycle, snapshot = std::move(snapshot)](std::vector<hpx::future<void>> &&futs) mutable {
 		for (auto &f : futs) {
 			GET(f);
 		}
-		output_stage4(fname, cycle);
+		output_stage4(fname, cycle, snapshot);
 		const auto tstop = time(NULL);
 		printf("Write took %li seconds\n", tstop - tstart);
 	}, std::move(futs));

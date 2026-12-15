@@ -24,9 +24,13 @@
 #include <hpx/include/components.hpp>
 #include <hpx/include/serialization.hpp>
 #include <hpx/mutex.hpp>
+#include <hpx/synchronization/sliding_semaphore.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
+#include <cstdint>
 #include <cstddef>
 #include <iostream>
 #include <map>
@@ -55,7 +59,7 @@ class OCTOTIGER_EXPORT node_server: public hpx::components::managed_component_ba
 private:
 	struct sibling_hydro_type {
 		std::vector<real> data;
-		geo::direction direction;
+		bool sender_leaf = false;
 	};
 	integer position;
 	std::atomic<integer> refinement_flag;
@@ -73,13 +77,13 @@ private:
 	std::array<real, NDIM> xmin;
 	real dx;
 
-  size_t number_hydro_exchange_promises;
-  std::vector<hpx::promise<void>> ready_for_hydro_exchange;
-  std::vector<hpx::promise<void>> ready_for_amr_hydro_exchange;
-  std::vector<hpx::promise<void>> boundaries_exchanged;
-
-  std::vector<hpx::promise<void>> ready_for_hydro_update;
-  std::vector<hpx::future<void>> all_neighbors_got_hydro;
+	// Local reads use the interior first and the completed AMR stencil second.
+	// Start at phase one so a newly constructed node cannot release a reader.
+	hpx::sliding_semaphore hydro_ready{0};
+	semaphore hydro_reads_done;
+	unsigned local_hydro_readers = 0;
+	std::size_t hydro_interior_phase() const { return 2 * hcycle + 1; }
+	std::size_t hydro_amr_phase() const { return 2 * hcycle + 2; }
 
 	/* this node*/
 	node_client me;
@@ -88,12 +92,20 @@ private:
 	/* neighbors refers to the up to 26 adjacent neighbors to this node (on the same refinement level). These are in the directions
 	 *  of the 6 faces, 12 edges, and 8 vertices of the subgrid cube. If there is an AMR boundary to a coarser level, that neighbor is empty. */
 	std::vector<node_client> neighbors;
+	// Packed exchanges advertise leaf receivers. Until the first exchange
+	// after a regrid, send enough energy layers for either kind of neighbor.
+	std::bitset<geo::direction::count()> leaf_neighbors;
 	/* Child refers to the up to 8 refined children of this node. Either all or none exist.*/
 	std::array<node_client, NCHILD> children;
 	/* nieces are the children of neighbors that are adjacent to this node. They are one level finer than this node
 	 * . Only nieces in the face directions are needed, and in each
 	 * face direction there are 4 adjacent neighbors (or zero). This is used for AMR boundary handling - interpolation onto finer boundaries and flux matchinig.*/
 	std::vector<integer> nieces;
+	int count_amr_faces() const {
+		// Each refined neighbor of a coarse leaf contributes one fine face per quadrant.
+		return geo::quadrant::count() * std::count(nieces.begin(), nieces.end(), 1);
+	}
+
 	/* An aunt is this node's parent's neighbor, so it is one level coarser.
 	 *  Only aunts in the 6 face directions are required. Used for AMR boundary handling. */
 	std::vector<node_client> aunts;
@@ -126,6 +138,9 @@ public:
 		return *grid_ptr;
 	}
 	real get_rotation_count() const;
+	real get_rotation_phase() const {
+		return rotational_time;
+	}
 	node_server& operator=(node_server&&) = delete;
 	static std::uint64_t cumulative_nodes_count(bool);
 	static std::uint64_t cumulative_leafs_count(bool);
@@ -137,6 +152,9 @@ private:
 	static bool static_initialized;
 	static std::atomic<integer> static_initializing;
 	void initialize(real, real);
+	friend struct hydro_sync_test;
+	void begin_hydro_bounds(bool energy_only=false);
+	void wait_for_hydro_readers();
 	void send_hydro_amr_boundaries(bool energy_only=false);
 	void collect_hydro_boundaries(bool energy_only=false);
 	static void static_initialize();
@@ -173,7 +191,6 @@ public:
 	}
 	~node_server();
 	node_server(const node_location&);
-	node_server(const node_location&, silo_load_t load_vars);
 	node_server(const node_location&, const node_client& parent_id, real, real, std::size_t, std::size_t, std::size_t,
 			std::size_t);
 
@@ -199,7 +216,7 @@ public:
 	void recv_flux_check(std::vector<real>&&, const geo::direction&, std::size_t cycle);
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_flux_check, send_flux_check_action);
 
-	void recv_hydro_boundary(std::vector<real>&&, const geo::direction&, std::size_t cycle);
+	void recv_hydro_boundary(std::vector<real>&&, std::uint8_t dir, std::size_t cycle, bool sender_leaf);
 	/**/HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, recv_hydro_boundary, send_hydro_boundary_action);
 
 	void recv_hydro_amr_boundary(std::vector<real>&&, const geo::direction&, std::size_t cycle);
@@ -305,21 +322,16 @@ public:
 	void run_scf(std::string const& data_dir);
 
 private:
-	struct sibling_rad_type {
-		std::vector<real> data;
-		geo::direction direction;
-	};
-
-	std::array<unordered_channel<sibling_rad_type>, geo::direction::count()> sibling_rad_channels;
+	std::array<unordered_channel<std::vector<real>>, geo::direction::count()> sibling_rad_channels;
 	std::array<unordered_channel<std::vector<real>>, NCHILD> child_rad_channels;
 	unordered_channel<expansion_pass_type> parent_rad_channel;
 public:
 	hpx::future<void> exchange_rad_flux_corrections();
 	void compute_radiation(real dt, real omega);
 	hpx::future<void> exchange_interlevel_rad_data();
-	void all_rad_bounds();
+	void all_rad_bounds(real time);
 
-	void collect_radiation_bounds();
+	void collect_radiation_bounds(real time);
 	void send_rad_amr_bounds();
 
 	void recv_rad_flux_correct(std::vector<real>&&, const geo::face& face, const geo::octant& ci);/**/

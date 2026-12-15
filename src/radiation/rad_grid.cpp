@@ -3,8 +3,11 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -134,10 +137,7 @@ void node_client::send_rad_boundary(std::vector<real> &&data, const geo::directi
 }
 
 void node_server::recv_rad_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
-	sibling_rad_type tmp;
-	tmp.data = std::move(bdata);
-	tmp.direction = dir;
-	sibling_rad_channels[dir].set_value(std::move(tmp), cycle);
+	sibling_rad_channels[dir].set_value(std::move(bdata), cycle);
 }
 
 using send_rad_children_action_type = node_server::send_rad_children_action;
@@ -155,8 +155,8 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 		std::vector<real> &sz, std::vector<real> const &rho, real dt) {
 	PROFILE();
 	integer const d = H_BW - RAD_BW;
-	real const clight = physcon().c / opts().clight_retard;
-	real const clightinv = INVERSE(clight);
+	// Retardation affects transport only. The implicit solve exchanges F/c^2.
+	real const clightinv = INVERSE(physcon().c);
 	real const fgamma = grid::get_fgamma();
 	octotiger::radiation::radiation_kernel<er_i, fx_i, fy_i, fz_i>(
 		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv);
@@ -283,7 +283,7 @@ void node_server::compute_radiation(real dt, real omega) {
 		rgrid->store();
 		double const beta[3] = { 1.0, 0.25, 2.0 / 3.0 };
 		for (int rk = 0; rk < 3; rk++) {
-			all_rad_bounds();
+			all_rad_bounds(rad_grid::stage_time(current_time - dt, this_dt, i, rk));
 			rgrid->compute_flux(omega);
 //			if( my_location.level() == 0 ) printf( "\nbounds 10\n");
 			GET(exchange_rad_flux_corrections());
@@ -295,7 +295,7 @@ void node_server::compute_radiation(real dt, real omega) {
 		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
 //	rgrid->sanity_check();
-	all_rad_bounds();
+	all_rad_bounds(current_time);
 	if (my_location.level() == 0) {
 		printf("\n");
 //		printf("Rad done\n");
@@ -308,9 +308,7 @@ T minmod(T a, T b) {
 }
 
 void rad_grid::allocate() {
-	rad_grid::dx = dx;
 	U.resize(NRF);
-	Ushad.resize(NRF);
 	flux.resize(NDIM);
 	for (int d = 0; d < NDIM; d++) {
 		flux[d].resize(NRF);
@@ -318,7 +316,6 @@ void rad_grid::allocate() {
 	for (integer f = 0; f != NRF; ++f) {
 		U0[f].resize(RAD_N3);
 		U[f].resize(RAD_N3);
-		Ushad[f].resize(RAD_N3);
 		for (integer d = 0; d != NDIM; ++d) {
 			flux[d][f].resize(RAD_N3);
 		}
@@ -400,6 +397,41 @@ void rad_grid::advance(real dt, real beta) {
 }
 
 void rad_grid::set_physical_boundaries(geo::face face, real t) {
+	if (face == geo::FXM && opts().problem == MARSHAK) {
+		// The incident wave is uniform across the entire x-minus face.
+		real energy = 1.0e-10;
+		real flux = ZERO;
+		if (t > ZERO) {
+			const auto u = marshak_wave_analytic(-opts().xscale, 0, 0, t);
+			energy = std::max(u[opts().n_fields + er_i], energy);
+			flux = u[opts().n_fields + fx_i];
+
+			// At early times the diffusion solution can exceed the M1 flux
+			// limit. Preserve the Marshak incident current (c E + 2 Fx) / 4
+			// while imposing the free-streaming limit Fx = transport_speed E.
+			const real c = physcon().c;
+			const real transport_speed = c / opts().clight_retard;
+			if (flux > transport_speed * energy) {
+				energy = (c * energy + TWO * flux) / (c + TWO * transport_speed);
+				flux = transport_speed * energy;
+			}
+		}
+
+		// The x-minus ghost planes are contiguous. Extrapolate the remaining
+		// radiation fields from the first interior plane as on other faces.
+		constexpr integer count = RAD_BW * DX;
+		std::fill_n(U[er_i].begin(), count, energy);
+		std::fill_n(U[fx_i].begin(), count, flux);
+		std::fill_n(U[fy_i].begin(), count, ZERO);
+		std::fill_n(U[fz_i].begin(), count, ZERO);
+		for (integer f = wx_i; f < NRF; ++f) {
+			for (integer k = 0; k < RAD_BW; ++k) {
+				std::copy_n(U[f].begin() + count, DX, U[f].begin() + k * DX);
+			}
+		}
+		return;
+	}
+
 	for (integer i = 0; i != RAD_NX; ++i) {
 		for (integer j = 0; j != RAD_NX; ++j) {
 			for (integer k = 0; k != RAD_BW; ++k) {
@@ -435,18 +467,7 @@ void rad_grid::set_physical_boundaries(geo::face face, real t) {
 				}
 				switch (face) {
 				case 0:
-					if (opts().problem == MARSHAK) {
-						if (t > 0) {
-							auto u = marshak_wave_analytic(-opts().xscale, 0, 0, t);
-							U[fx_i][iii1] = u[opts().n_fields + fx_i];
-							U[er_i][iii1] = std::max(u[opts().n_fields + er_i], 1.0e-10);
-						} else {
-							U[fx_i][iii1] = 0.0;
-							U[er_i][iii1] = 1.0e-10;
-						}
-					} else {
-						U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
-					}
+					U[fx_i][iii1] = std::min(U[fx_i][iii1], 0.0);
 					break;
 				case 1:
 					U[fx_i][iii1] = std::max(U[fx_i][iii1], 0.0);
@@ -597,11 +618,11 @@ std::vector<real> rad_grid::get_flux_restrict(const std::array<integer, NDIM> &l
 	return data;
 }
 
-void node_server::all_rad_bounds() {
+void node_server::all_rad_bounds(real time) {
 //	if( my_location.level() == 0 ) printf( "\nbounds 1\n");
 	GET(exchange_interlevel_rad_data());
 //	if( my_location.level() == 0 ) printf( "\nbounds 2\n");
-	collect_radiation_bounds();
+	collect_radiation_bounds(time);
 //	if( my_location.level() == 0 ) printf( "\nbounds 3\n");
 	send_rad_amr_bounds();
 //	if( my_location.level() == 0 ) printf( "\nbounds 4\n");
@@ -626,44 +647,32 @@ hpx::future<void> node_server::exchange_interlevel_rad_data() {
 	return hpx::make_ready_future();
 }
 
-void node_server::collect_radiation_bounds() {
+void node_server::collect_radiation_bounds(real time) {
 
 	rad_grid_ptr->clear_amr();
 	for (auto const &dir : geo::direction::full_set()) {
 		if (!neighbors[dir].empty()) {
-			const integer width = H_BW;
 			auto bdata = rad_grid_ptr->get_boundary(dir);
 			neighbors[dir].send_rad_boundary(std::move(bdata), dir.flip(), rcycle);
 		}
 	}
 
-	std::array<future<void>, geo::direction::count()> results;
-	integer index = 0;
-	for (auto const &dir : geo::direction::full_set()) {
-		if (!(neighbors[dir].empty() && my_location.level() == 0)) {
-			results[index++] = sibling_rad_channels[dir].get_future(rcycle).then(
-			hpx::annotated_function([this, dir](future<sibling_rad_type> &&f) -> void {
-				auto &&tmp = GET(f);
-				if (!neighbors[dir].empty()) {
-					rad_grid_ptr->set_boundary(tmp.data, tmp.direction);
-				} else {
-					rad_grid_ptr->set_rad_amr_boundary(tmp.data, tmp.direction);
-
-				}
-			}, "node_server::collect_rad_boundaries::set_rad_boundary"));
+	// All sends are posted. Unpack on this node's thread because the
+	// interpolation stencils of adjacent AMR packets share shadow cells.
+	if (my_location.level() != 0) {
+		for (auto const &dir : geo::direction::full_set()) {
+			auto packet = GET(sibling_rad_channels[dir].get_future(rcycle));
+			if (neighbors[dir].empty()) {
+				rad_grid_ptr->set_rad_amr_boundary(packet, dir);
+			} else {
+				rad_grid_ptr->set_boundary(packet, dir);
+			}
 		}
-	}
-	while (index < geo::direction::count()) {
-		results[index++] = hpx::make_ready_future();
-	}
-//	wait_all_and_propagate_exceptions(std::move(results));
-	for (auto &f : results) {
-		GET(f);
 	}
 	rad_grid_ptr->complete_rad_amr_boundary();
 	for (auto &face : geo::face::full_set()) {
 		if (my_location.is_physical_boundary(face)) {
-			rad_grid_ptr->set_physical_boundaries(face, current_time);
+			rad_grid_ptr->set_physical_boundaries(face, time);
 		}
 	}
 
@@ -686,12 +695,11 @@ void rad_grid::initialize_erad(const std::vector<safe_real> rho, const std::vect
 }
 
 rad_grid::rad_grid(real _dx) :
-		dx(_dx), is_coarse(RAD_N3), has_coarse(RAD_N3) {
+		dx(_dx) {
 	allocate();
 }
 
-rad_grid::rad_grid() :
-		is_coarse(RAD_N3), has_coarse(RAD_N3) {
+rad_grid::rad_grid() {
 	allocate();
 }
 
@@ -880,13 +888,19 @@ void node_server::erad_init() {
 	}
 }
 
-void rad_grid::clear_amr() {
-	std::fill(is_coarse.begin(), is_coarse.end(), 0);
-	std::fill(has_coarse.begin(), has_coarse.end(), 0);
-}
-
 void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::direction &dir) {
 	PROFILE();
+
+	// Only grids receiving a coarse stencil need shadow storage. Reuse it
+	// across exchanges and overwrite each stencil before interpolation.
+	if (!Ushad) {
+		Ushad.reset(new std::array<real, HS_N3>[NRF]);
+#ifndef NDEBUG
+		for (int f = 0; f < NRF; ++f) {
+			Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
+		}
+#endif
+	}
 
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
@@ -894,7 +908,7 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 	for (int i = lb[0]; i < ub[0]; i++) {
 		for (int j = lb[1]; j < ub[1]; j++) {
 			for (int k = lb[2]; k < ub[2]; k++) {
-				is_coarse[hSindex(i, j, k)]++;
+				is_coarse[hSindex(i, j, k)] = true;
 				assert(i < H_BW || i >= HS_NX - H_BW || j < H_BW || j >= HS_NX - H_BW || k < H_BW || k >= HS_NX - H_BW);
 			}
 		}
@@ -909,7 +923,6 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 		for (int i = lb[0]; i < ub[0]; i++) {
 			for (int j = lb[1]; j < ub[1]; j++) {
 				for (int k = lb[2]; k < ub[2]; k++) {
-					has_coarse[hSindex(i, j, k)]++;
 					Ushad[f][hSindex(i, j, k)] = data[l++];
 				}
 			}
@@ -920,91 +933,100 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 
 void rad_grid::complete_rad_amr_boundary() {
 	PROFILE();
-
-	using oct_array = std::array<std::array<std::array<double, 2>, 2>, 2>;
-	static thread_local std::vector<std::vector<oct_array>> Uf(NRF, std::vector<oct_array> (HS_N3));
-
-	std::array<double, NDIM> xmin;
-	for (int dim = 0; dim < NDIM; dim++) {
-		xmin[dim] = X[dim][0];
+	if (is_coarse.none()) {
+		return;
 	}
+	const auto c = physcon().c / opts().clight_retard;
+	for (int i0 = 1; i0 < HS_NX - 1; ++i0) {
+		for (int j0 = 1; j0 < HS_NX - 1; ++j0) {
+			for (int k0 = 1; k0 < HS_NX - 1; ++k0) {
+				const int center = hSindex(i0, j0, k0);
+				if (!is_coarse[center]) {
+					continue;
+				}
 
-	const auto limiter = [](double a, double b) {
-		return minmod_theta(a, b, 64. / 37.);
-	};
+				// Opposite children have opposite slopes. Reuse the 13 independent
+				// stencil directions and keep only this octet until it is limited.
+				std::array<std::array<real, NCHILD>, NRF> child;
+				for (int f = 0; f < NRF; ++f) {
+#ifndef NDEBUG
+					child[f].fill(std::numeric_limits<real>::signaling_NaN());
+#endif
+					auto const &u = Ushad[f];
+					const auto u0 = u[center];
+					const auto slope = [&](int offset) {
+						return minmod_theta(u[center + offset] - u0, u0 - u[center - offset], 64. / 37.);
+					};
+					const auto sx = slope(HS_DNX);
+					const auto sy = slope(HS_DNY);
+					const auto sz = slope(HS_DNZ);
+					const auto yz_plus = slope(HS_DNY + HS_DNZ);
+					const auto yz_minus = slope(HS_DNY - HS_DNZ);
+					const auto xz_plus = slope(HS_DNX + HS_DNZ);
+					const auto xz_minus = slope(HS_DNX - HS_DNZ);
+					for (int y : {-1, 1}) {
+						const auto xy = slope(HS_DNX + y * HS_DNY);
+						for (int z : {-1, 1}) {
+							const auto yz = y * (y == z ? yz_plus : yz_minus);
+							const auto xz = z > 0 ? xz_plus : xz_minus;
+							const auto xyz = slope(HS_DNX + y * HS_DNY + z * HS_DNZ);
+							const auto a = (9. / 64.) * (sx + y * sy + z * sz);
+							const auto b = (3. / 64.) * (xy + yz + xz);
+							const auto h = (1. / 64.) * xyz;
+							const int q = 4 + 2 * (y > 0) + (z > 0);
+							child[f][q] = ((u0 + a) + b) + h;
+							child[f][7 - q] = ((u0 - a) - b) - h;
+						}
+					}
+				}
 
-	for (int f = 0; f < NRF; f++) {
+				// cE - |F| is concave. A common slope factor based on the worst
+				// deficit preserves the coarse mean and keeps all eight states
+				// realizable. Leave admissible octets unchanged.
+				const auto ce0 = c * Ushad[er_i][center];
+				const auto guard = 16 * std::numeric_limits<real>::epsilon() * ce0;
+				const auto norm2 = [](real x, real y, real z) { return x * x + y * y + z * z; };
+				real deficit = 0.;
+				for (int q = 0; q < NCHILD; ++q) {
+					const auto ce = c * child[er_i][q];
+					const auto f2 = norm2(child[fx_i][q], child[fy_i][q], child[fz_i][q]);
+					if (ce <= 0. || f2 > ce * ce) {
+						deficit = std::max(deficit, std::sqrt(f2) - ce + guard);
+					}
+				}
+				if (deficit > 0.) {
+					const auto f0 = std::sqrt(norm2(Ushad[fx_i][center], Ushad[fy_i][center], Ushad[fz_i][center]));
+					const auto margin = std::max(ce0 - f0 - guard, 0.);
+					const auto theta = margin / (margin + deficit);
+					for (int f = 0; f < NRF; ++f) {
+						const auto u0 = Ushad[f][center];
+						for (auto &v : child[f]) {
+							v = u0 + theta * (v - u0);
+						}
+					}
+				}
 
-		for (int i0 = 1; i0 < HS_NX - 1; i0++) {
-			for (int j0 = 1; j0 < HS_NX - 1; j0++) {
-				for (int k0 = 1; k0 < HS_NX - 1; k0++) {
-					const int iii0 = hSindex(i0, j0, k0);
-					if (is_coarse[iii0]) {
-						for (int ir = 0; ir < 2; ir++) {
-							for (int jr = 0; jr < 2; jr++) {
-								for (int kr = 0; kr < 2; kr++) {
-									const auto is = ir % 2 ? +1 : -1;
-									const auto js = jr % 2 ? +1 : -1;
-									const auto ks = kr % 2 ? +1 : -1;
-									const auto &u0 = Ushad[f][iii0];
-									const auto &uc = Ushad[f];
-									const auto s_x = limiter(uc[iii0 + is * HS_DNX] - u0, u0 - uc[iii0 - is * HS_DNX]);
-									const auto s_y = limiter(uc[iii0 + js * HS_DNY] - u0, u0 - uc[iii0 - js * HS_DNY]);
-									const auto s_z = limiter(uc[iii0 + ks * HS_DNZ] - u0, u0 - uc[iii0 - ks * HS_DNZ]);
-									const auto s_xy = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY] - u0,
-											u0 - uc[iii0 - is * HS_DNX - js * HS_DNY]);
-									const auto s_xz = limiter(uc[iii0 + is * HS_DNX + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - is * HS_DNX - ks * HS_DNZ]);
-									const auto s_yz = limiter(uc[iii0 + js * HS_DNY + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - js * HS_DNY - ks * HS_DNZ]);
-									const auto s_xyz = limiter(uc[iii0 + is * HS_DNX + js * HS_DNY + ks * HS_DNZ] - u0,
-											u0 - uc[iii0 - is * HS_DNX - js * HS_DNY - ks * HS_DNZ]);
-									auto &uf = Uf[f][iii0][ir][jr][kr];
-									uf = u0;
-									uf += (9.0 / 64.0) * (s_x + s_y + s_z);
-									uf += (3.0 / 64.0) * (s_xy + s_yz + s_xz);
-									uf += (1.0 / 64.0) * s_xyz;
-								}
-							}
+				// An odd boundary width clips the outermost layer of octets.
+				for (int q = 0; q < NCHILD; ++q) {
+					const int i = 2 * i0 - RAD_BW + (q >> 2);
+					const int j = 2 * j0 - RAD_BW + ((q >> 1) & 1);
+					const int k = 2 * k0 - RAD_BW + (q & 1);
+					if (i >= 0 && i < RAD_NX && j >= 0 && j < RAD_NX && k >= 0 && k < RAD_NX) {
+						const int index = rindex(i, j, k);
+						for (int f = 0; f < NRF; ++f) {
+							U[f][index] = child[f][q];
 						}
 					}
 				}
 			}
 		}
 	}
-
-	for (int f = 0; f < NRF; f++) {
-		for (int i = 0; i < H_NX; i++) {
-			for (int j = 0; j < H_NX; j++) {
-				for (int k = 0; k < H_NX; k++) {
-					const int i0 = (i + H_BW) / 2;
-					const int j0 = (j + H_BW) / 2;
-					const int k0 = (k + H_BW) / 2;
-					const int iii0 = hSindex(i0, j0, k0);
-					const int iiir = hindex(i, j, k);
-					if (is_coarse[iii0]) {
-						int ir, jr, kr;
-						if constexpr (H_BW % 2 == 0) {
-							ir = i % 2;
-							jr = j % 2;
-							kr = k % 2;
-						} else {
-							ir = 1 - (i % 2);
-							jr = 1 - (j % 2);
-							kr = 1 - (k % 2);
-						}
-						U[f][iiir] = Uf[f][iii0][ir][jr][kr];
-					}
-				}
-			}
-		}
-	}
-
 }
 
 std::vector<real> rad_grid::get_subset(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub) {
 	PROFILE();
-	std::vector < real > data;
+	std::vector<real> data;
+	data.reserve(NRF * (ub[0] - lb[0]) * (ub[1] - lb[1]) * (ub[2] - lb[2]));
 	for (int f = 0; f < NRF; f++) {
 		for (int i = lb[0]; i < ub[0]; i++) {
 			for (int j = lb[1]; j < ub[1]; j++) {
@@ -1014,18 +1036,14 @@ std::vector<real> rad_grid::get_subset(const std::array<integer, NDIM> &lb, cons
 			}
 		}
 	}
-	return std::move(data);
-
+	return data;
 }
 
 using send_rad_amr_boundary_action_type = node_server:: send_rad_amr_boundary_action;
 HPX_REGISTER_ACTION(send_rad_amr_boundary_action_type);
 
 void node_server::recv_rad_amr_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
-	sibling_rad_type tmp;
-	tmp.data = std::move(bdata);
-	tmp.direction = dir;
-	sibling_rad_channels[dir].set_value(std::move(tmp), cycle);
+	sibling_rad_channels[dir].set_value(std::move(bdata), cycle);
 }
 
 void node_client::send_rad_amr_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {

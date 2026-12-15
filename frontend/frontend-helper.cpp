@@ -185,7 +185,11 @@ void start_octotiger(int argc, char* argv[]) {
                 ngrids = root->regrid(root_client.get_unmanaged_gid(), ZERO, -1, true, false);
                 std::cerr << "Done!" << std::endl;
 
-                set_AB(physcon().A, physcon().B);
+                // The WD reader restored the saved scales and EOS on every locality.
+                // Re-normalizing them here would perturb the checkpoint units.
+                if (opts().eos != WD) {
+                    set_AB(physcon().A, physcon().B);
+                }
 
             } else {
                 std::cerr << "Starting refinement" << std::endl;

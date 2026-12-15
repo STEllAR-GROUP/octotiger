@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <unordered_map>
 
@@ -38,7 +39,6 @@
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
 std::vector<int> grid::field_bw;
-std::vector<int> grid::energy_bw;
 std::unordered_map<std::string, int> grid::str_to_index_hydro;
 std::unordered_map<std::string, int> grid::str_to_index_gravity;
 std::unordered_map<int, std::string> grid::index_to_str_hydro;
@@ -74,8 +74,6 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 
 void grid::static_init() {
 	field_bw.resize(opts().n_fields, 3);
-	energy_bw.resize(opts().n_fields, 0);
-	energy_bw[egas_i] = 1;
 	for (int dim = 0; dim < NDIM; dim++) {
 		field_bw[lx_i + dim] = 2;
 	}
@@ -140,10 +138,9 @@ std::vector<std::string> grid::get_hydro_field_names() {
 void grid::set(const std::string name, real *data, int version) {
 	PROFILE();
 	auto iter = str_to_index_hydro.find(name);
-	real unit = convert_hydro_units(iter->second);
-
 	if (iter != str_to_index_hydro.end()) {
 		int f = iter->second;
+		real unit = convert_hydro_units(f);
 		int jjj = 0;
 
 		/* Correct for bugfix across versions */
@@ -819,37 +816,44 @@ space_vector grid::get_cell_center(integer i, integer j, integer k) {
 	return c;
 }
 
+// The child payload is ordered by coarse cell, then by field (excluding rho).
+// Store the mean and one signed increment per opposite pair of fine cells.
+// Reversing all three directions negates every term of the minmod stencil.
+static constexpr int prolong_stride = 1 + NCHILD / 2;
+
 std::vector<real> grid::get_prolong(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub) {
 	PROFILE();
-	std::vector<real> data;
-
-	integer size = opts().n_fields;
+	const integer nf = opts().n_fields;
+	integer size = (nf - 1) * prolong_stride;
 	for (integer dim = 0; dim != NDIM; ++dim) {
-		size *= (ub[dim] - lb[dim]);
+		assert(lb[dim] % 2 == 0 && ub[dim] % 2 == 0);
+		size *= (ub[dim] - lb[dim]) / 2;
 	}
+	std::vector<real> data;
 	data.reserve(size);
-
-	for (integer f = 0; f < opts().n_fields; f++) {
-		const auto &u = U[f];
-		for (integer i = lb[XDIM]; i != ub[XDIM]; ++i) {
-			const real x = (i % 2) ? +1 : -1;
-			for (integer j = lb[YDIM]; j != ub[YDIM]; ++j) {
-				const real y = (j % 2) ? +1 : -1;
-				for (integer k = lb[ZDIM]; k != ub[ZDIM]; ++k) {
-					const integer iii = hindex(i / 2, j / 2, k / 2);
-					const real z = (k % 2) ? +1 : -1;
-					const auto u0 = u[iii];
-					real value = u0;
-					value += (9. / 64.) * minmod(u[iii + x * H_DNX] - u0, u0 - u[iii - x * H_DNX]);
-					value += (9. / 64.) * minmod(u[iii + y * H_DNY] - u0, u0 - u[iii - y * H_DNY]);
-					value += (9. / 64.) * minmod(u[iii + z * H_DNZ] - u0, u0 - u[iii - z * H_DNZ]);
-					value += (3. / 64.) * minmod(u[iii + x * H_DNX + y * H_DNY] - u0, u0 - u[iii - x * H_DNX - y * H_DNY]);
-					value += (3. / 64.) * minmod(u[iii + x * H_DNX + z * H_DNZ] - u0, u0 - u[iii - x * H_DNX - z * H_DNZ]);
-					value += (3. / 64.) * minmod(u[iii + y * H_DNY + z * H_DNZ] - u0, u0 - u[iii - y * H_DNY - z * H_DNZ]);
-					value += (1. / 64.)
-							* minmod(u[iii + x * H_DNX + y * H_DNY + z * H_DNZ] - u0,
-									u0 - u[iii - x * H_DNX - y * H_DNY - z * H_DNZ]);
-					data.push_back(value);
+	static_assert(rho_i == 0, "Density is reconstructed from the species");
+	for (integer i = lb[XDIM]; i < ub[XDIM]; i += 2) {
+		for (integer j = lb[YDIM]; j < ub[YDIM]; j += 2) {
+			for (integer k = lb[ZDIM]; k < ub[ZDIM]; k += 2) {
+				const integer c = hindex(i / 2, j / 2, k / 2);
+				for (integer f = 1; f < nf; ++f) {
+					const auto &u = U[f];
+					const real mean = u[c];
+					const auto slope = [&](int offset) {
+						return minmod(u[c + offset] - mean, mean - u[c - offset]);
+					};
+					data.push_back(mean);
+					const real x = slope(H_DNX);
+					const real y = slope(H_DNY);
+					const real z = slope(H_DNZ);
+					for (int dy : {-H_DNY, H_DNY}) {
+						const real xy = 9 * (x + (dy > 0 ? y : -y)) + 3 * slope(H_DNX + dy);
+						for (int dz : {-H_DNZ, H_DNZ}) {
+							const real delta = xy + 9 * (dz > 0 ? z : -z) +
+								3 * (slope(H_DNX + dz) + slope(dy + dz)) + slope(H_DNX + dy + dz);
+							data.push_back(delta / 64);
+						}
+					}
 				}
 			}
 		}
@@ -912,49 +916,44 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
-	const auto &bw = energy_only ? energy_bw : field_bw;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+	// On the first exchange after regridding the sender may not yet know
+	// this is a leaf. The packet size distinguishes one layer from two.
+	const bool thin = energy_only && data.size() == get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, energy_width(true));
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	for (int field = energy_only ? egas_i : 0; field < end; ++field) {
+		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, energy_only ? energy_width(thin) : field_bw[field]);
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					Ufield[hindex(i, j, k)] = data[iter];
-					++iter;
-				}
+				std::copy_n(data.begin() + iter, ub[ZDIM] - lb[ZDIM], U[field].begin() + hindex(i, j, lb[ZDIM]));
+				iter += ub[ZDIM] - lb[ZDIM];
 			}
 		}
 	}
+	assert(iter == data.size());
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only, bool receiver_leaf) {
 	PROFILE();
-
-	const auto &bw = energy_only ? energy_bw : field_bw;
+	const int first = energy_only ? egas_i : 0;
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	const auto width = [&](int field) { return energy_only ? energy_width(receiver_leaf) : field_bw[field]; };
 	std::array<integer, NDIM> lb, ub;
-	std::vector<real> data;
 	integer size = 0;
-
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
+	for (int field = first; field < end; ++field) {
+		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, width(field));
 	}
-	data.resize(size);
-	integer iter = 0;
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
-		auto &Ufield = U[field];
+	std::vector<real> data;
+	data.reserve(size);
+	for (int field = first; field < end; ++field) {
+		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, width(field));
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
-				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					data[iter] = Ufield[hindex(i, j, k)];
-					++iter;
-				}
+				const auto row = U[field].begin() + hindex(i, j, lb[ZDIM]);
+				data.insert(data.end(), row, row + (ub[ZDIM] - lb[ZDIM]));
 			}
 		}
 	}
 	return data;
-
 }
 
 line_of_centers_t grid::line_of_centers(std::pair<space_vector, space_vector> const &line) {
@@ -1156,23 +1155,64 @@ void grid::set_flux_restrict(const std::vector<real> &data, const std::array<int
 
 void grid::set_prolong(const std::vector<real> &data, std::vector<real> &&outflows) {
 	PROFILE();
-	integer index = 0;
 	U_out = std::move(outflows);
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		for (integer i = H_BW; i != H_NX - H_BW; ++i) {
-			for (integer j = H_BW; j != H_NX - H_BW; ++j) {
-				for (integer k = H_BW; k != H_NX - H_BW; ++k) {
-					const integer iii = hindex(i, j, k);
-					auto &value = U[field][iii];
-					value = data[index];
-					++index;
-				}
-			}
-		}
-	}
+	const integer nf = opts().n_fields;
+	const integer cell_stride = (nf - 1) * prolong_stride;
+	assert(data.size() == std::size_t(G_N3 / NCHILD * cell_stride));
+	const bool wd = opts().eos == WD;
+	const auto thermal_energy = [&](int cell) {
+		const real rho = U[rho_i][cell];
+		const real sx = U[sx_i][cell], sy = U[sy_i][cell], sz = U[sz_i][cell];
+		const real kinetic = 0.5 * (sx * sx + sy * sy + sz * sz) / rho;
+		return U[egas_i][cell] - kinetic - (wd ? ztwd_energy(rho) : ZERO);
+	};
+
+	auto coarse = data.data();
 	for (int i = H_BW; i < H_NX - H_BW; i += 2) {
 		for (int j = H_BW; j < H_NX - H_BW; j += 2) {
-			for (int k = H_BW; k < H_NX - H_BW; k += 2) {
+			for (int k = H_BW; k < H_NX - H_BW; k += 2, coarse += cell_stride) {
+				for (int y = 0; y < 2; ++y) {
+					for (int z = 0; z < 2; ++z) {
+						const int plus = hindex(i + 1, j + y, k + z);
+						const int minus = hindex(i, j + 1 - y, k + 1 - z);
+						const int offset = 1 + 2 * y + z;
+						const auto set_pair = [&](real theta) {
+							for (integer f = 1; f < nf; ++f) {
+								const real *field = coarse + (f - 1) * prolong_stride;
+								const real delta = theta * field[offset];
+								U[f][plus] = field[0] + delta;
+								U[f][minus] = field[0] - delta;
+							}
+							real rp = ZERO, rm = ZERO;
+							for (integer f = spc_i; f < nf; ++f) {
+								rp += U[f][plus];
+								rm += U[f][minus];
+							}
+							U[rho_i][plus] = rp;
+							U[rho_i][minus] = rm;
+							if (rp <= ZERO || rm <= ZERO) {
+								return -std::numeric_limits<real>::infinity();
+							}
+							return std::min(thermal_energy(plus), thermal_energy(minus));
+						};
+
+						// Thermal energy is concave in the conserved state. Scale both
+						// increments together so the pair still averages to the parent.
+						// Keep the parent (including tau) if dual energy is needed there
+						// or cancellation consumes the margin on the limited state.
+						const real low = set_pair(ONE);
+						if (low <= ZERO) {
+							const real mean = set_pair(ZERO);
+							const real margin = 16 * std::numeric_limits<real>::epsilon() * U[egas_i][plus];
+							if (mean > margin && std::isfinite(low)) {
+								const real theta = (mean - margin) / (mean - low);
+								if (set_pair(theta) <= ZERO) {
+									set_pair(ZERO);
+								}
+							}
+						}
+					}
+				}
 				double zx = 0.0, zy = 0.0, zz = 0.0;
 				for (int i1 = 0; i1 < 2; i1++) {
 					for (int j1 = 0; j1 < 2; j1++) {
@@ -1282,11 +1322,12 @@ void grid::change_units(real m, real l, real t, real k) {
 	}
 	for (integer i = 0; i != INX * INX * INX; ++i) {
 		G[i][phi_i] *= l2 * t2inv;
-		G[i][gx_i] *= l2 * tinv;
-		G[i][gy_i] *= l2 * tinv;
-		G[i][gz_i] *= l2 * tinv;
+		G[i][gx_i] *= l * t2inv;
+		G[i][gy_i] *= l * t2inv;
+		G[i][gz_i] *= l * t2inv;
 	}
 	if (opts().radiation) {
+		rad_grid_ptr->set_dx(dx);
 		rad_grid_ptr->change_units(m, l, t, k);
 	}
 }
@@ -1520,11 +1561,13 @@ std::vector<real> grid::l_sums() const {
 bool grid::refine_me(integer lev, integer last_ngrids) const {
 	PROFILE();
 
-	auto test = get_refine_test();
+	if (lev >= max_level) {
+		return false;
+	}
 	if (lev < min_level) {
-
 		return true;
 	}
+	auto test = get_refine_test();
 	bool rc = false;
 	std::vector<real> state(opts().n_fields);
 	std::array<std::vector<real>, NDIM> dud;
@@ -1659,7 +1702,7 @@ space_vector grid::center_of_mass() const {
 }
 
 grid::grid(real _dx, std::array<real, NDIM> _xmin) :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true) {
 	dx = _dx;
 	xmin = _xmin;
@@ -1820,7 +1863,8 @@ analytic_t grid::compute_analytic(real t) {
 					a.linf[field] = std::max(dif, a.linf[field]);
 					U[field][iii] = A[field];
 				}
-				if (opts().radiation) {
+				// Hydro-only analytic solutions leave the evolved radiation state intact.
+				if (opts().radiation && A.size() >= opts().n_fields + NRF) {
 					for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
 						auto tmp = rad_grid_ptr->get_field(field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
 								k - H_BW + R_BW);
@@ -1881,14 +1925,14 @@ void grid::allocate() {
 }
 
 grid::grid() :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), dphi_dt(H_N3), is_root(false), is_leaf(true), U_out(
 				opts().n_fields, ZERO), U_out0(opts().n_fields, ZERO) {
 //	allocate();
 }
 
 grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xmin) :
-		is_coarse(H_N3), has_coarse(H_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
+		is_coarse(HS_N3), Ushad(opts().n_fields), U(opts().n_fields), U0(opts().n_fields), dUdt(
 				opts().n_fields), F(NDIM), X(NDIM), G(NGF), is_root(false), is_leaf(true), U_out(opts().n_fields, ZERO), U_out0(
 				opts().n_fields, ZERO), dphi_dt(H_N3) {
 
@@ -1956,6 +2000,36 @@ void grid::rad_init() {
 	rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
 }
 
+// Clipping the ghost velocity still leaves an inward-moving interior state
+// in the Riemann solve. Apply the outflow condition to the resulting face
+// flux, before the update and the outflow accounting use it.
+static void enforce_outflow(hydro_state_t<std::vector<safe_real>> &flux, int dim, bool upper,
+		const std::array<real, NDIM> &xmin, real dx, real omega) {
+	const int a = dim == XDIM ? YDIM : XDIM;
+	const int b = dim == ZDIM ? YDIM : ZDIM;
+	const int face = upper ? INX * F_DN[dim] : 0;
+	const real rotation = dim == XDIM ? -omega : (dim == YDIM ? omega : ZERO);
+	for (int i = 0; i < INX; ++i) {
+		const real speed = rotation * (xmin[a] + (i + HALF) * dx);
+		for (int j = 0; j < INX; ++j) {
+			const int f = face + i * F_DN[a] + j * F_DN[b];
+			const real mass = flux[rho_i][f];
+			if (upper ? mass < ZERO : mass > ZERO) {
+				// Keep the compressive normal stress in the grid frame and
+				// its work on a moving face. No material crosses this face.
+				const real stress = std::max(ZERO, flux[sx_i + dim][f] - speed * mass);
+				flux[rho_i][f] = flux[tau_i][f] = flux[pot_i][f] = ZERO;
+				for (std::size_t s = spc_i; s < flux.size(); ++s) {
+					flux[s][f] = ZERO;
+				}
+				flux[sx_i + a][f] = flux[sx_i + b][f] = ZERO;
+				flux[sx_i + dim][f] = stress;
+				flux[egas_i][f] = speed * stress;
+			}
+		}
+	}
+}
+
 timestep_t grid::compute_fluxes() {
 	PROFILE();
 	static hpx::once_flag flag;
@@ -1982,11 +2056,20 @@ timestep_t grid::compute_fluxes() {
 	}
 	hydro.use_smooth_recon(pot_i);
     
-  const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
-  const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
-  const size_t device_queue_length = opts().max_gpu_executor_queue_length;
-  return launch_hydro_kernels(hydro, U, X, omega, F, host_type, device_type, device_queue_length);
-
+	auto step = launch_hydro_kernels(hydro, U, X, omega, F, opts().hydro_host_kernel_type,
+			opts().hydro_device_kernel_type, opts().max_gpu_executor_queue_length);
+	if (!opts().inflow_bc && !opts().reflect_bc && opts().problem != AMR_TEST) {
+		// Only physical faces have a first ghost cell outside the domain.
+		for (int dim = 0; dim < NDIM; ++dim) {
+			if (xmin[dim] - HALF * dx < -scaling_factor) {
+				enforce_outflow(F[dim], dim, false, xmin, dx, omega);
+			}
+			if (xmin[dim] + (INX + HALF) * dx > scaling_factor) {
+				enforce_outflow(F[dim], dim, true, xmin, dx, omega);
+			}
+		}
+	}
+	return step;
 }
 
 real grid::compute_positivity_speed_limit() const {
@@ -2067,7 +2150,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
-					const auto iii = hindex(i, j, k);
+					const auto iii = i * dni + j * dnj + k * dnk;
 					const auto u = amr_test(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (int f = 0; f < opts().n_fields; f++) {
 						U[f][iii] = u[f];
@@ -2440,22 +2523,28 @@ void grid::next_u(integer rk, real t, real dt) {
 		const real out0 = U_out0[field];
 		U_out[field] = (ONE - rk_beta[rk]) * out0 + rk_beta[rk] * out1;
 	}
+	const auto eos = opts().eos;
+	const real rho_floor = opts().rho_floor;
+	const real tau_floor = opts().tau_floor;
+	const real thermal_floor = rho_floor > ZERO && tau_floor > ZERO && eos != IPR ?
+		std::pow(tau_floor, fgamma) : ZERO;
+	const real wd_energy_floor = rho_floor > ZERO && eos == WD ?
+		ztwd_energy(rho_floor) + thermal_floor : ZERO;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
 			for (integer k = H_BW; k != H_NX - H_BW; ++k) {
 				const integer iii = hindex(i, j, k);
-				if ((opts().tau_floor > 0.0) && (opts().eos != IPR)) {
-					U[tau_i][iii] = std::max(U[tau_i][iii], opts().tau_floor);
+				if ((tau_floor > 0.0) && (eos != IPR)) {
+					U[tau_i][iii] = std::max(U[tau_i][iii], tau_floor);
 				} else if (U[tau_i][iii] < ZERO) {
 					printf("Tau is negative- %e %i %i %i  %e %e %e\n", real(U[tau_i][iii]), int(i), int(j), int(k),
 							(double) X[XDIM][iii], (double) X[YDIM][iii], (double) X[ZDIM][iii]);
 					printf("Use tau_floor option\n");
 					abort();
 				}
-				if (opts().rho_floor > 0.0) {
-					double x;
-					x = 0.0;
+				if (rho_floor > 0.0) {
+					double x = 0.0;
 					for (int s = 0; s < opts().n_species; s++) {
 						U[spc_i + s][iii] = std::max(U[spc_i + s][iii], 0.0);
 						x += U[spc_i + s][iii];
@@ -2467,20 +2556,26 @@ void grid::next_u(integer rk, real t, real dt) {
 					} else {
 						U[spc_i + opts().n_species - 1][iii] = 1.0;
 					}
-					if (U[rho_i][iii] < opts().rho_floor) {
-						x = 1.0 - std::max(U[rho_i][iii], 0.0) / opts().rho_floor;
-						U[rho_i][iii] = opts().rho_floor;
-						if (opts().eos == IPR) {
+					if (U[rho_i][iii] < rho_floor) {
+						x = 1.0 - std::max(U[rho_i][iii], 0.0) / rho_floor;
+						U[rho_i][iii] = rho_floor;
+						if (eos == IPR) {
                                                         U[egas_i][iii] += x * ((opts().ipr_eint_floor) - U[egas_i][iii]);
                                                         U[tau_i][iii] -= x * U[tau_i][iii];
 						} else {
-							U[tau_i][iii] += x * (opts().tau_floor - U[tau_i][iii]);
-							U[egas_i][iii] += x * (std::pow(opts().tau_floor, fgamma) - U[egas_i][iii]);
+							U[tau_i][iii] += x * (tau_floor - U[tau_i][iii]);
+							U[egas_i][iii] += x * (thermal_floor - U[egas_i][iii]);
 						}
 						U[sx_i][iii] -= x * U[sx_i][iii];
 						U[sy_i][iii] -= x * U[sy_i][iii];
 						U[sz_i][iii] -= x * U[sz_i][iii];
-
+						if (eos == WD) {
+							// The density blend changes the cold EOS energy and damps
+							// momentum. Bound the result using the final cell state.
+							const real kinetic = HALF * (sqr(U[sx_i][iii]) + sqr(U[sy_i][iii]) +
+								sqr(U[sz_i][iii])) / rho_floor;
+							U[egas_i][iii] = std::max(U[egas_i][iii], kinetic + wd_energy_floor);
+						}
 					}
 					for (int s = 0; s < opts().n_species; s++) {
 						U[spc_i + s][iii] *= U[rho_i][iii];

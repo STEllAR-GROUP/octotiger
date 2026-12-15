@@ -19,15 +19,15 @@ namespace fmm {
     namespace multipole_interactions {
         //extern __constant__ bool device_stencil_indicator_const[FULL_STENCIL_SIZE];
         //extern __constant__ bool device_constant_stencil_masks[FULL_STENCIL_SIZE];
-        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<bool[]> multipole_stencil_masks,
-            std::unique_ptr<bool[]> multipole_indicators);
+        __host__ void init_stencil(size_t gpu_id, const bool* multipole_stencil_masks,
+            const bool* multipole_indicators);
         /*__global__ void cuda_multipole_interactions_kernel_rho(
             const double (&local_monopoles)[NUMBER_LOCAL_MONOPOLE_VALUES],
             const double (&center_of_masses)[NUMBER_MASS_VALUES],
             const double (&multipoles)[NUMBER_LOCAL_EXPANSION_VALUES],
             double (&potential_expansions)[NUMBER_POT_EXPANSIONS],
             double (&angular_corrections)[NUMBER_ANG_CORRECTIONS],
-            const double theta, const bool computing_second_half);
+            const int cutoff_squared, const bool computing_second_half);
         __global__ void cuda_multipole_interactions_kernel_root_rho(
             const double (&center_of_masses)[NUMBER_MASS_VALUES],
             const double (&multipoles)[NUMBER_LOCAL_EXPANSION_VALUES],
@@ -38,7 +38,7 @@ namespace fmm {
             const double (&center_of_masses)[NUMBER_MASS_VALUES],
             const double (&multipoles)[NUMBER_LOCAL_EXPANSION_VALUES],
             double (&potential_expansions)[NUMBER_POT_EXPANSIONS],
-            const double theta, const bool computing_second_half);
+            const int cutoff_squared, const bool computing_second_half);
         __global__ void cuda_multipole_interactions_kernel_root_non_rho(
             const double (&center_of_masses)[NUMBER_MASS_VALUES],
             const double (&multipoles)[NUMBER_LOCAL_EXPANSION_VALUES],
@@ -74,7 +74,7 @@ namespace fmm {
             const double *center_of_masses,
             const double *multipoles,
             double *potential_expansions,
-            double *angular_corrections, const double theta,
+            double *angular_corrections, const int cutoff_squared,
             const bool computing_second_half);
         void hip_multipole_interactions_kernel_root_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -89,7 +89,7 @@ namespace fmm {
             const double *monopoles,
             const double *center_of_masses,
             const double *multipoles,
-            double *potential_expansions, const double theta,
+            double *potential_expansions, const int cutoff_squared,
             const bool computing_second_half);
         void hip_multipole_interactions_kernel_root_non_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,

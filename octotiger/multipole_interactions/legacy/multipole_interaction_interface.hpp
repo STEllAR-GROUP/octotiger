@@ -54,9 +54,7 @@ namespace fmm {
 
         protected:
             /// Calls FMM kernels with SoA data (assumed to be stored in the static members)
-            void compute_interactions(std::array<bool, geo::direction::count()>& is_direction_empty,
-                std::vector<neighbor_gravity_type>& all_neighbor_interaction_data,
-                const cpu_monopole_buffer_t& local_monopoles,
+            void compute_interactions(const cpu_monopole_buffer_t& local_monopoles,
                 const cpu_expansion_buffer_t& local_expansions_SoA,
                 const cpu_space_vector_buffer_t& center_of_masses_SoA, const bool use_root_stencil);
 

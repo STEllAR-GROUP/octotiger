@@ -28,7 +28,11 @@ physcon_t& physcon() {
 	return physcon_;
 }
 
-//physcon_t physcon() = { 6.00228e+22, 6.67259e-8, 2 * 9.81011e+5, 1.380658e-16, 1.0, 1.0, 1.0, 1.0, { 4.0, 4.0, 4.0, 4.0, 4.0 }, { 2.0, 2.0, 2.0, 2.0, 2.0 } };
+namespace {
+constexpr double Acgs = 6.00228e+22;
+constexpr double Bcgs = 2 * 9.81011e+5;
+constexpr double Gcgs = 6.67259e-8;
+}
 
 real find_T_rad_gas(real p, real rho, real mu) {
 	const real cg = physcon().kb / (mu * physcon().mh);
@@ -57,14 +61,17 @@ real find_ei_rad_gas(real p, real rho, real mu, real gamma, real &T) {
 }
 
 void these_units(real &m, real &l, real &t, real &k) {
-	const real Acgs = 6.00228e+22;
-	const real Bcgs = 2 * 9.81011e+5;
-	const real Gcgs = 6.67259e-8;
 	const real kbcgs = 1.380658e-16;
 	real m1, l1, t1, k1;
 	real kb = kbcgs;
 	real A, B, G;
-	if ((opts().radiation || opts().eos == WD) && opts().gravity) {
+	if (opts().radiation && opts().eos == WD && !opts().restart_filename.empty()) {
+		// The checkpoint already records the units of its stored state.
+		m = opts().code_to_g;
+		l = opts().code_to_cm;
+		t = opts().code_to_s;
+		k = 1.0;
+	} else if ((opts().radiation || opts().eos == WD) && opts().gravity) {
 		A = physcon().A;
 		B = physcon().B;
 		G = physcon().G;
@@ -144,14 +151,8 @@ void normalize_constants() {
 }
 
 void set_units(real m, real l, real t, real k) {
-//	m = 1.0 / m;
-//	l = 1.0 / l;
-//	t = 1.0 / t;
-//	k = 1.0 / k;
-	const real Acgs = 6.00228e+22;
-	physcon().A = 6.00233345657677e+22 * m / l / (t * t);
-	physcon().B = 2 * 9.81011e+05 * m
-			/ (l * l * l);
+	physcon().A = Acgs * m / l / (t * t);
+	physcon().B = Bcgs * m / (l * l * l);
 	physcon().kb = 1.380658e-16 * (m * l * l) / (t * t) / k;
 	physcon().c = 2.99792458e+10 * (l / t);
 	physcon().mh = 1.6733e-24 * m;
@@ -165,62 +166,19 @@ void set_units(real m, real l, real t, real k) {
 //	}
 }
 
-struct call_normalize_constants {
-	call_normalize_constants() {
-		normalize_constants();
-	}
-};
-
-//call_normalize_constants init;
-
-hpx::future<void> set_physcon(const physcon_t &p);
-
-HPX_PLAIN_ACTION(set_physcon, set_physcon_action);
-
-HPX_REGISTER_BROADCAST_ACTION_DECLARATION (set_physcon_action);
-HPX_REGISTER_BROADCAST_ACTION (set_physcon_action);
-
-hpx::future<void> set_physcon(const physcon_t &p) {
-	hpx::future<void> f;
-	if (hpx::get_locality_id() == 0 && options::all_localities.size() > 1) {
-		std::vector<hpx::id_type> remotes;
-		remotes.reserve(options::all_localities.size() - 1);
-		for (hpx::id_type const &id : options::all_localities) {
-			if (id != hpx::find_here())
-				remotes.push_back(id);
-		}
-		f = hpx::lcos::broadcast < set_physcon_action > (remotes, p);
-	} else {
-		f = hpx::make_ready_future();
-	}
-	physcon() = p;
-	return f;
+void use_cgs_units() {
+	physcon().G = Gcgs;
+	set_units(1.0, 1.0, 1.0, 1.0);
+	opts().code_to_g = opts().code_to_cm = opts().code_to_s = 1.0;
 }
 
 void node_server::set_cgs(bool change) {
-
-	real m, l, t, k;
+	real m = 1.0, l = 1.0, t = 1.0, k = 1.0;
 	if (change) {
 		these_units(m, l, t, k);
-	}
-	physcon().A = 6.00228e+22;
-	physcon().B = 2 * 9.81011e+5;
-	physcon().G = 6.67259e-8;
-	physcon().kb = 1.380658e-16;
-	physcon().c = 2.99792458e+10;
-	physcon().mh = 1.6733e-24;
-	physcon().sigma = 5.67051e-5;
-	physcon().h = 6.6260755e-27;
-	physcon_t tmp = physcon();
-	auto f1 = set_physcon(tmp);
-	if (change) {
-//		printf("%e %e %e %e\n", m, l, t, k);
 		change_units(m, l, t, k);
-		auto f3 = grid::static_change_units(m, l, t, k);
-		f3.get();
 	}
-	f1.get();
-
+	grid::static_change_units(m, l, t, k).get();
 }
 
 HPX_PLAIN_ACTION(set_AB, set_AB_action);
@@ -263,8 +221,13 @@ hpx::future<void> grid::static_change_units(real m, real l, real t, real k) {
 	} else {
 		f = hpx::make_ready_future();
 	}
+	// Switch the live grid and the SILO conversion metadata together on
+	// every locality, including those that currently own no leaves.
 	grid::omega /= t;
 	scaling_factor *= l;
+	opts().omega = grid::omega;
+	opts().xscale = scaling_factor;
+	use_cgs_units();
 	return f;
 }
 
@@ -294,6 +257,13 @@ hpx::future<void> node_client::change_units(real a, real b, real c, real d) cons
 
 void node_server::change_units(real a, real b, real c, real d) {
 	dx *= b;
+	for (auto &x : xmin) {
+		x *= b;
+	}
+	current_time *= c;
+	if (grid::get_omega() == 0.0) {
+		rotational_time *= c;
+	}
 	hpx::future<void> f;
 	std::array<hpx::future<void>, NCHILD> futs;
 	if (is_refined) {

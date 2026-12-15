@@ -19,21 +19,13 @@ namespace fmm {
 
         __device__ __constant__ bool device_stencil_indicator_const[FULL_STENCIL_SIZE];
         __device__ __constant__ bool device_constant_stencil_masks[FULL_STENCIL_SIZE];
-        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<bool[]> multipole_stencil_masks,
-            std::unique_ptr<bool[]> multipole_indicators) {
-            cudaSetDevice(gpu_id);
-            cudaMemcpyToSymbol(device_constant_stencil_masks, multipole_stencil_masks.get(),
-                full_stencil_size / sizeof(double) * sizeof(bool));
-            cudaMemcpyToSymbol(device_stencil_indicator_const, multipole_indicators.get(),
-                full_stencil_size / sizeof(double) * sizeof(bool));
-        }
-        void copy_stencil_to_m2m_constant_memory(
-            const float* stencil_masks, const size_t full_stencil_size) {
-            cudaMemcpyToSymbol(device_constant_stencil_masks, stencil_masks, full_stencil_size);
-        }
-        void copy_indicator_to_m2m_constant_memory(
-            const float* indicator, const size_t indicator_size) {
-            cudaMemcpyToSymbol(device_stencil_indicator_const, indicator, indicator_size);
+        __host__ void init_stencil(size_t gpu_id, const bool* multipole_stencil_masks,
+            const bool* multipole_indicators) {
+            check_cuda_error(cudaSetDevice(gpu_id));
+            check_cuda_error(cudaMemcpyToSymbol(device_constant_stencil_masks,
+                multipole_stencil_masks, sizeof(device_constant_stencil_masks)));
+            check_cuda_error(cudaMemcpyToSymbol(device_stencil_indicator_const,
+                multipole_indicators, sizeof(device_stencil_indicator_const)));
         }
 
         __device__ const size_t component_length = ENTRIES + SOA_PADDING;
@@ -45,7 +37,7 @@ namespace fmm {
         __global__ void __launch_bounds__(INX* INX, 2) cuda_multipole_interactions_kernel_rho(
 #endif
             const double* local_monopoles, const double* center_of_masses, const double* multipoles,
-            double* potential_expansions, double* angular_corrections, const double theta,
+            double* potential_expansions, double* angular_corrections, const int cutoff_squared,
             const bool computing_second_half) {
             int index_x = threadIdx.x + blockIdx.x;
             if (computing_second_half)
@@ -85,7 +77,6 @@ namespace fmm {
             for (size_t i = 0; i < 3; ++i)
                 tmp_corrections[i] = 0.0;
             // Required for mask
-            const double theta_rec_squared = sqr(1.0 / theta);
             double m_partner[20];
             double Y[NDIM];
 
@@ -110,9 +101,7 @@ namespace fmm {
                 partner_index_coarse.transform_coarse();
 
                 // Create mask - TODO is this really necessay in the non-vectorized code..?
-                const double theta_c_rec_squared = static_cast<double>(
-                    distance_squared_reciprocal(cell_index_coarse, partner_index_coarse));
-                const bool mask_b = theta_rec_squared > theta_c_rec_squared;
+                const bool mask_b = distance_squared_reciprocal(cell_index_coarse, partner_index_coarse) < cutoff_squared;
                 double mask = mask_b ? 1.0 : 0.0;
 
                 // Load data of interaction partner
@@ -167,19 +156,19 @@ namespace fmm {
         void hip_multipole_interactions_kernel_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* monopoles, const double* center_of_masses,
             const double* multipoles, double* potential_expansions, double* angular_corrections,
-            const double theta, const bool computing_second_half, hipStream_t const& stream) {
+            const int cutoff_squared, const bool computing_second_half, hipStream_t const& stream) {
             hipLaunchKernelGGL(cuda_multipole_interactions_kernel_rho, grid_spec, threads_per_block,
                 0, stream, monopoles, center_of_masses, multipoles, potential_expansions,
-                angular_corrections, theta, computing_second_half);
+                angular_corrections, cutoff_squared, computing_second_half);
         }
         void hip_multipole_interactions_kernel_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
             dim3 const grid_spec, dim3 const threads_per_block, const double* monopoles,
             const double* center_of_masses, const double* multipoles, double* potential_expansions,
-            double* angular_corrections, const double theta, const bool computing_second_half) {
+            double* angular_corrections, const int cutoff_squared, const bool computing_second_half) {
             hpx::post(executor.interface, hip_multipole_interactions_kernel_rho_ggl_wrapper, grid_spec,
                 threads_per_block, monopoles, center_of_masses, multipoles, potential_expansions,
-                angular_corrections, theta, computing_second_half);
+                angular_corrections, cutoff_squared, computing_second_half);
         }
 
         void hip_sum_multipole_angular_corrections_results_ggl_wrapper(dim3 const grid_spec,
@@ -336,7 +325,7 @@ namespace fmm {
         __global__ void __launch_bounds__(INX* INX, 2) cuda_multipole_interactions_kernel_non_rho(
 #endif
             const double* local_monopoles, const double* center_of_masses, const double* multipoles,
-            double* potential_expansions, const double theta, const bool computing_second_half) {
+            double* potential_expansions, const int cutoff_squared, const bool computing_second_half) {
             int index_x = threadIdx.x + blockIdx.x;
             if (computing_second_half)
                 index_x += 4;
@@ -366,7 +355,6 @@ namespace fmm {
             for (size_t i = 0; i < 20; ++i)
                 tmpstore[i] = 0.0;
             // Required for mask
-            const double theta_rec_squared = sqr(1.0 / theta);
             double m_partner[20];
             double Y[NDIM];
 
@@ -390,9 +378,7 @@ namespace fmm {
                 partner_index_coarse.transform_coarse();
 
                 // Create mask
-                const double theta_c_rec_squared = static_cast<double>(
-                    distance_squared_reciprocal(cell_index_coarse, partner_index_coarse));
-                const bool mask_b = theta_rec_squared > theta_c_rec_squared;
+                const bool mask_b = distance_squared_reciprocal(cell_index_coarse, partner_index_coarse) < cutoff_squared;
                 double mask = mask_b ? 1.0 : 0.0;
 
                 // Load data of interaction partner
@@ -440,20 +426,20 @@ namespace fmm {
 #if defined(OCTOTIGER_HAVE_HIP)
         void hip_multipole_interactions_kernel_non_rho_ggl_wrapper(dim3 const grid_spec,
             dim3 const threads_per_block, const double* monopoles, const double* center_of_masses,
-            const double* multipoles, double* potential_expansions, const double theta,
+            const double* multipoles, double* potential_expansions, const int cutoff_squared,
             const bool computing_second_half, hipStream_t const& stream) {
             hipLaunchKernelGGL(cuda_multipole_interactions_kernel_non_rho, grid_spec,
                 threads_per_block, 0, stream, monopoles, center_of_masses, multipoles,
-                potential_expansions, theta, computing_second_half);
+                potential_expansions, cutoff_squared, computing_second_half);
         }
         void hip_multipole_interactions_kernel_non_rho_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
             dim3 const grid_spec, dim3 const threads_per_block, const double* monopoles,
             const double* center_of_masses, const double* multipoles, double* potential_expansions,
-            const double theta, const bool computing_second_half) {
+            const int cutoff_squared, const bool computing_second_half) {
             hpx::post(executor.interface, hip_multipole_interactions_kernel_non_rho_ggl_wrapper, grid_spec,
                 threads_per_block, monopoles, center_of_masses, multipoles, potential_expansions,
-                theta, computing_second_half);
+                cutoff_squared, computing_second_half);
         }
 
         void hip_sum_multipole_potential_expansions_results_ggl_wrapper(dim3 const grid_spec,

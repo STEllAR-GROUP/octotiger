@@ -69,17 +69,14 @@ void node_server::recv_gravity_multipoles(multipole_pass_type &&v, const geo::oc
 using send_hydro_boundary_action_type = node_server::send_hydro_boundary_action;
 HPX_REGISTER_ACTION(send_hydro_boundary_action_type);
 
-void node_client::send_hydro_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle) const {
-	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data), dir, cycle);
+void node_client::send_hydro_boundary(std::vector<real> &&data, const geo::direction &dir, std::size_t cycle, bool sender_leaf) const {
+	hpx::apply<typename node_server::send_hydro_boundary_action>(get_unmanaged_gid(), std::move(data),
+			static_cast<std::uint8_t>(dir.flat_index()), cycle, sender_leaf);
 }
 
-void node_server::recv_hydro_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
-	sibling_hydro_type tmp;
-	tmp.data = std::move(bdata);
-	tmp.direction = dir;
-	sibling_hydro_channels[dir].set_value(std::move(tmp), cycle);
+void node_server::recv_hydro_boundary(std::vector<real> &&bdata, std::uint8_t dir, std::size_t cycle, bool sender_leaf) {
+	sibling_hydro_channels[dir].set_value(sibling_hydro_type{std::move(bdata), sender_leaf}, cycle);
 }
-
 
 using send_hydro_amr_boundary_action_type = node_server::send_hydro_amr_boundary_action;
 HPX_REGISTER_ACTION(send_hydro_amr_boundary_action_type);
@@ -91,7 +88,6 @@ void node_client::send_hydro_amr_boundary(std::vector<real> &&data, const geo::d
 void node_server::recv_hydro_amr_boundary(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
 	sibling_hydro_type tmp;
 	tmp.data = std::move(bdata);
-	tmp.direction = dir;
 	sibling_hydro_channels[dir].set_value(std::move(tmp), cycle);
 }
 
@@ -105,7 +101,6 @@ void node_client::send_flux_check(std::vector<real> &&data, const geo::direction
 void node_server::recv_flux_check(std::vector<real> &&bdata, const geo::direction &dir, std::size_t cycle) {
 	sibling_hydro_type tmp;
 	tmp.data = std::move(bdata);
-	tmp.direction = dir;
 	sibling_hydro_channels[dir].set_value(std::move(tmp), cycle);
 }
 
@@ -322,12 +317,11 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		dv[ZDIM] = -diag.grid_sum[sz_i] / diag.grid_sum[rho_i];
 		this->velocity_inc(dv);
 	}
-	if (opts().radiation) {
-		if (opts().eos == WD && opts().problem == STAR) {
-			printf("Initialized radiation and cgs\n");
-			set_cgs();
-			erad_init();
-		}
+	if (opts().radiation && opts().eos == WD && opts().problem == STAR &&
+			opts().restart_filename.empty()) {
+		printf("Initialized radiation and cgs\n");
+		set_cgs();
+		erad_init();
 	}
 	printf("Starting run...\n");
 	auto fut_ptr = me.get_ptr();
@@ -335,7 +329,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 	if (!opts().output_filename.empty()) {
 		diagnostics();
 		solve_gravity(false, false);
-		output_all(this, opts().output_filename, output_cnt, false);
+		output_all(this, opts().output_filename, output_cnt, true);
 		return;
 	}
 
@@ -613,7 +607,8 @@ future<void> node_server::nonrefined_step() {
 	real cfl0 = opts().cfl;
 	dt_.dt = ZERO;
 
-	all_hydro_bounds();
+	// Fluxes can overlap direct reads of our interior until next_u writes it.
+	begin_hydro_bounds();
 
 	grid_ptr->store();
 	future<void> fut = hpx::make_ready_future();
@@ -626,7 +621,6 @@ future<void> node_server::nonrefined_step() {
 		hpx::annotated_function(
 				[rk, cfl0, this, dt_fut](future<void> f) {
 					GET(f);
-          size_t current_hydro_promise = hcycle % (NRK + 1);
 					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
@@ -653,12 +647,10 @@ future<void> node_server::nonrefined_step() {
 						dt_ = GET(dt_fut);
 
 					}
-          if (!opts().gravity && opts().optimize_local_communication) {
-            all_neighbors_got_hydro[(hcycle-1)%number_hydro_exchange_promises].get();
-          }
+					wait_for_hydro_readers();
 					grid_ptr->next_u(rk, current_time, dt_.dt);
 					compute_fmm(RHO, true);
-					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
+					rk == NRK - 1 ? energy_hydro_bounds() : begin_hydro_bounds();
 					}, "node_server::nonrefined_step::compute_fmm")();
 				}, "node_server::nonrefined_step::compute_fluxes"));
 	}
@@ -689,26 +681,16 @@ void node_server::update() {
 
 future<real> node_server::local_step(integer steps) {
 	future<real> fut = hpx::make_ready_future(0.0);
+	const bool leaf = !is_refined;
+	const int amr_faces = leaf ? count_amr_faces() : 0;
 	for (integer i = 0; i != steps; ++i) {
 
 		{
 			std::lock_guard<hpx::mutex> lock(node_count_mtx);
 			cumulative_node_count.total++;
-			if (!is_refined) {
+			if (leaf) {
 				cumulative_node_count.leaf++;
-			}
-			constexpr auto full_set = geo::octant::full_set();
-			if (amr_flags.size()) {
-				for (auto &ci : full_set) {
-					const auto &flags = amr_flags[ci];
-					for (auto &dir : geo::direction::full_set()) {
-						if (dir.is_face()) {
-							if (flags[dir]) {
-								cumulative_node_count.amr_bnd++;
-							}
-						}
-					}
-				}
+				cumulative_node_count.amr_bnd += amr_faces;
 			}
 		}
 

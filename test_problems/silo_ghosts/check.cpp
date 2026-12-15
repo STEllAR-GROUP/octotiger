@@ -84,7 +84,7 @@ std::string block_id(std::string const &object) {
 }
 
 std::set<std::string> hydro_fields() {
-    return {"egas", "tau", "sx", "sy", "sz", "pot", "lx", "ly", "lz",
+    return {"egas", "tau", "sx", "sy", "sz", "pot",
         "rho_1", "rho_2", "rho_3", "rho_4", "rho_5"};
 }
 
@@ -155,6 +155,7 @@ snapshot read_snapshot(std::filesystem::path const &filename, int n, bool ghost_
         }
         std::set<std::string> actual_fields;
         for (auto const &name : names) {
+            if (name == "lx" || name == "ly" || name == "lz") continue;
             actual_fields.insert(name);
             multivar_ptr field(DBGetMultivar(root.get(), name.c_str()), DBFreeMultivar);
             require(field != nullptr && field->nvars == mesh->nblocks, "Wrong block count for " + name);

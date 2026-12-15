@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iosfwd>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -111,7 +112,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("amrbnd_order", po::value<integer>(&(opts().amrbnd_order))->default_value(1), "amr boundary interpolation order")        //
 	("scf_output_frequency", po::value<integer>(&(opts().scf_output_frequency))->default_value(25), "Frequency of SCF output")        //
 	("scf_rho_floor", po::value<real>(&(opts().scf_rho_floor))->default_value(1.0e-12), "scf density floor")     //
-	("silo_num_groups", po::value<integer>(&(opts().silo_num_groups))->default_value(-1), "Number of SILO I/O groups")        //
+	("silo_num_groups", po::value<integer>(&(opts().silo_num_groups))->default_value(-1), "Number of SILO I/O groups (-1 for one per locality)")        //
 	("core_refine", po::value<bool>(&(opts().core_refine))->default_value(false), "refine cores by one more level")           //
 	("grad_rho_refine", po::value<real>(&(opts().grad_rho_refine))->default_value(-1.0), "density gradient refinement criteria (-1=off)")           //
 	("accretor_refine", po::value<integer>(&(opts().accretor_refine))->default_value(0), "number of extra levels for accretor") //
@@ -141,7 +142,7 @@ bool options::process_options(int argc, char *argv[]) {
 	("hard_dt", po::value<real>(&(opts().hard_dt))->default_value(-1), "timestep size") //
 	("experiment", po::value<int>(&(opts().experiment))->default_value(0), "experiment") //
 	("unigrid", po::value<bool>(&(opts().unigrid))->default_value(false), "unigrid") //
-	("inflow_bc", po::value<bool>(&(opts().inflow_bc))->default_value(false), "Inflow Boundary Conditions") //
+	("inflow_bc", po::value<bool>(&(opts().inflow_bc))->default_value(false), "Allow hydro inflow by copying the nearest interior state. By default, block inward mass flux at physical boundaries.") //
 	("reflect_bc", po::value<bool>(&(opts().reflect_bc))->default_value(false), "Reflecting Boundary Conditions") //
 	("cdisc_detect", po::value<bool>(&(opts().cdisc_detect))->default_value(true), "PPM contact discontinuity detection") //
 	("disable_output", po::value<bool>(&(opts().disable_output))->default_value(false), "disable silo output") //
@@ -209,9 +210,19 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
-	if (opts().silo_num_groups == -1) {
-		opts().silo_num_groups = hpx::find_all_localities().size();
-
+	if (data_dir.empty()) {
+		data_dir = "./";
+	} else if (data_dir.back() != '/') {
+		data_dir += '/';
+	}
+	const auto num_loc = static_cast<integer>(hpx::find_all_localities().size());
+	if (silo_num_groups == -1) {
+		silo_num_groups = num_loc;
+	} else if (silo_num_groups <= 0) {
+		throw std::invalid_argument("silo_num_groups must be -1 or a positive integer");
+	} else if (silo_num_groups > num_loc) {
+		std::cerr << "Reducing silo_num_groups to the number of localities (" << num_loc << ")\n";
+		silo_num_groups = num_loc;
 	}
 	if (opts().problem == DWD) {
 		opts().n_species = std::max(int(5), int(opts().n_species));
@@ -280,11 +291,6 @@ bool options::process_options(int argc, char *argv[]) {
 			std::cout << std::to_string(r) << ',';
 		}
 		std::cout << '\n';
-		const auto num_loc = hpx::find_all_localities().size();
-		if (silo_num_groups > num_loc) {
-			printf("Number of SILO file groups cannot be greater than number of localities. Setting silo_num_groupds to %li\n", num_loc);
-			silo_num_groups = num_loc;
-		}
 		SHOW(accretor_refine);
 		SHOW(amrbnd_order);
 		SHOW(bench);

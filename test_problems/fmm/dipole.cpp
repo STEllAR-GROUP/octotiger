@@ -101,6 +101,33 @@ int main() {
     }
     auto const maximum = [](double a, double b) { return std::max(a, b); };
     for (vector_type const & separation : separations) {
+        // Vacuum targets keep the source octupole correction, just as a
+        // point target does. Also exercise a fully masked source (0/0).
+        for (double mass : {0.0, 8.0}) {
+            double target[3] = {separation[0], separation[1], separation[2]};
+            double source[3] = {};
+            double moments[20] = {mass}, cell[20] = {};
+            moments[10] = mass * 0.125;
+            double local[20] = {}, particle[4] = {};
+            double correction[3] = {}, reference[3] = {};
+            octotiger::fmm::multipole_interactions::compute_kernel_rho(
+                target, source, moments, local, correction, cell, maximum);
+            octotiger::fmm::monopole_interactions::compute_kernel_p2m_rho(
+                target, source, moments, particle, reference, maximum);
+            for (int d = 0; d < 3; ++d) {
+                check("vacuum correction", correction[d], reference[d]);
+            }
+            // A tiny but nonzero target with the same normalized octupole
+            // cancels the source correction exactly.
+            cell[0] = 0x1p-300;
+            cell[10] = cell[0] * 0.125;
+            double matched[3] = {};
+            octotiger::fmm::multipole_interactions::compute_kernel_rho(
+                target, source, moments, local, matched, cell, maximum);
+            for (double value : matched) {
+                check("matched octupole correction", value, 0);
+            }
+        }
         for (vector_type const & dipole : dipoles) {
             for (double mass : {0.0, -.7}) {
                 double target[3] = {separation[0], separation[1], separation[2]};
