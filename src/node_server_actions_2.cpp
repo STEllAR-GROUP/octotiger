@@ -539,7 +539,9 @@ hpx::id_type node_server::get_child_client(std::uint8_t ci, std::uint8_t request
 		refined_neighbors.fetch_or(bit, std::memory_order_relaxed);
 	}
 	if (is_refined) {
-		return children[ci].get_gid();
+		// Parents own their children through the next gather. Neighbors must
+		// not keep discarded subtrees alive through mutual references.
+		return children[ci].get_unmanaged_gid();
 	} else {
 		return hpx::invalid_id;
 	}
