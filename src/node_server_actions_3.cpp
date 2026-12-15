@@ -326,7 +326,9 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		if (opts().eos == WD && opts().problem == STAR) {
 			printf("Initialized radiation and cgs\n");
 			set_cgs();
-			erad_init();
+			if (opts().restart_filename.empty()) {
+				erad_init();
+			}
 		}
 	}
 	printf("Starting run...\n");

@@ -16,6 +16,8 @@
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 
+#include <algorithm>
+
 template<int NDIM>
 int radiation_physics<NDIM>::field_count() {
 	return nf_;
@@ -28,49 +30,34 @@ void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std
 	static const cell_geometry<NDIM, INX> geo;
 	static constexpr auto levi_civita = geo.levi_civita();
 	const double c = clight;
-	double fmag = 0.0;
-	const auto &er = U[er_i];
+	const auto er = U[er_i];
 	const auto *fr = &U[fx_i];
-	std::array<double, NDIM> n;
-	std::array<double, NDIM> T;
+	const double inv_cE = 1.0 / (c * er);
+	double f2 = 0.0;
 	for (int d = 0; d < NDIM; d++) {
-		fmag += fr[d] * fr[d];
-	}
-	fmag = std::sqrt(fmag);
-	const auto fedd = fmag / (c * er);
-	if (fmag > 0.0) {
-		const auto fmaginv = 1.0 / fmag;
-		for (int d = 0; d < NDIM; d++) {
-			n[d] = fr[d] * fmaginv;
-		}
-	} else {
-		for (int d = 0; d < NDIM; d++) {
-			n[d] = 0.0;
-		}
+		const double fd = fr[d] * inv_cE;
+		f2 += fd * fd;
 	}
 
-	auto const f2 = fedd * fedd;
-	auto const f3 = f2 * fedd;
-	auto const f4 = f2 * f2;
-	auto const f6 = f3 * f3;
-	auto const s4m3f2 = sqrt(4 - (3 * f2));
-	auto const den = (pow(5 + 2 * s4m3f2, 2) * s4m3f2);
-	auto const lam_s = (-12 * f3 + fedd * (41 + 20 * s4m3f2)) / den;
-	auto const tmp = std::max(-48 * f6 + 8 * f4 * (61 + 16 * s4m3f2) - f2 * (787 + 328 * s4m3f2) + (365 + 182 * s4m3f2), 0.0);
-	auto const lam_d = (2 * sqrt(3) * std::sqrt(tmp)) / den;
-	ap = lam_s * n[dim] + lam_d - vg[dim];
-	am = lam_s * n[dim] - lam_d - vg[dim];
+	// For f = F/(cE), the M1 pressure tensor is
+	// P/E = (s-1) I/3 + 3 f f^T/(2+s). Avoid normalizing a zero flux.
+	const double fn = fr[dim] * inv_cE;
+	const double s = std::sqrt(4.0 - 3.0 * std::min(f2, 1.0));
+	const double beta_n = 3.0 * fn / (2.0 + s);
 
-	auto const chi = (3 + 4 * fedd * fedd) / (5 + 2 * s4m3f2);
-	for (int d = 0; d < NDIM; d++) {
-		T[d] = (3 * chi - 1) / 2. * n[dim] * n[d];
-	}
-	T[dim] += (1 - chi) / 2.;
+	// Extreme eigenvalues of the flux Jacobian normal to this face.
+	// In the streaming limit roundoff can put the radicand just below zero.
+	const double spread = std::sqrt(std::max((2.0 / 3.0) * (s - 1.0) * (s - fn * beta_n), 0.0));
+	const double speed = c / s;
+	ap = speed * (fn + spread) - vg[dim];
+	am = speed * (fn - spread) - vg[dim];
 
 	F[er_i] = fr[dim] - vg[dim] * er;
+	const double velocity = c * beta_n - vg[dim];
 	for (int d = 0; d < NDIM; d++) {
-		F[fx_i + d] = er * T[d] - vg[dim] * fr[d];
+		F[fx_i + d] = velocity * fr[d];
 	}
+	F[fx_i + dim] += c * c * er * ((s - 1.0) / 3.0);
 	for (int n = 0; n < geo.NANGMOM; n++) {
 		double angular_flux = 0.0;
 		for (int m = 0; m < NDIM; m++) {
@@ -99,7 +86,7 @@ void radiation_physics<NDIM>::source(hydro::state_type &dudt, const hydro::state
 
 template<int NDIM>
 template<int INX>
-hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const X,
+hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type const &U, hydro::x_type const &X,
 		safe_real omega) {
 	static const cell_geometry<NDIM, INX> geo;
 	static const auto indices = geo.find_indices(0, geo.H_NX);
@@ -134,7 +121,7 @@ hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type co
 
 template<int NDIM>
 template<int INX>
-void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X,
+void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X,
 		safe_real omega) {
 	static const cell_geometry<NDIM, INX> geo;
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
@@ -146,6 +133,14 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 					for (int l = 0; l < geo.H_NX_ZM4; l++) {
 						const int i = geo.to_index(j + 2, k + 2, l + 2);
 						const auto er = Q[er_i][d][i];
+						// PPM reconstructs F/E, so its vector bound is c here.
+						if constexpr (NDIM == 3) {
+							limit_flux(clight, Q[fx_i][d][i], Q[fy_i][d][i], Q[fz_i][d][i]);
+						} else if constexpr (NDIM == 2) {
+							limit_flux(clight, Q[fx_i][d][i], Q[fy_i][d][i]);
+						} else {
+							limit_flux(clight, Q[fx_i][d][i]);
+						}
 						static constexpr auto lc = geo.levi_civita();
 						for (int n = 0; n < geo.NANGMOM; n++) {
 							for (int m = 0; m < NDIM; m++) {

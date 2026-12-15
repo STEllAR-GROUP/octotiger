@@ -64,7 +64,13 @@ void these_units(real &m, real &l, real &t, real &k) {
 	real m1, l1, t1, k1;
 	real kb = kbcgs;
 	real A, B, G;
-	if ((opts().radiation || opts().eos == WD) && opts().gravity) {
+	if (opts().radiation && opts().eos == WD && !opts().restart_filename.empty()) {
+		// The checkpoint already records the units of its stored state.
+		m = opts().code_to_g;
+		l = opts().code_to_cm;
+		t = opts().code_to_s;
+		k = 1.0;
+	} else if ((opts().radiation || opts().eos == WD) && opts().gravity) {
 		A = physcon().A;
 		B = physcon().B;
 		G = physcon().G;
@@ -265,6 +271,9 @@ hpx::future<void> grid::static_change_units(real m, real l, real t, real k) {
 	}
 	grid::omega /= t;
 	scaling_factor *= l;
+	// Keep the output mesh and unit factors consistent with the converted fields.
+	opts().xscale = scaling_factor;
+	opts().code_to_g = opts().code_to_cm = opts().code_to_s = 1.0;
 	return f;
 }
 

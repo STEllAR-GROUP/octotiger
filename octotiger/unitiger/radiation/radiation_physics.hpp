@@ -10,6 +10,9 @@
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 
+#include <cmath>
+#include <limits>
+
 template<int NDIM>
 struct radiation_physics {
 
@@ -64,10 +67,10 @@ struct radiation_physics {
 
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const X, safe_real omega);
+	static hydro::state_type const &pre_recon(hydro::state_type const &U, hydro::x_type const &X, safe_real omega);
 	/*** Reconstruct uses this - GPUize****/
 	template<int INX>
-	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const X, safe_real omega);
+	static void post_recon(std::vector<std::vector<std::vector<safe_real>>> &Q, hydro::x_type const &X, safe_real omega);
 	template<int INX>
 	using comp_type = hydro_computer<NDIM, INX, radiation_physics<NDIM>>;
 
@@ -78,18 +81,30 @@ struct radiation_physics {
 	static void analytic_solution(test_type test, hydro::state_type &U, const hydro::x_type &X, safe_real time);
 
 
+	// Component-wise interpolation can overshoot the M1 flux bound. Preserve
+	// direction and leave a few ulps for rounding when rescaling the vector.
+	template<class... Components>
+	static void limit_flux(double limit, Components&... flux) {
+		static_assert(sizeof...(flux) == NDIM);
+		const double norm2 = ((flux * flux) + ...);
+		if (norm2 > limit * limit) {
+			const double scale = (1.0 - 2.0 * std::numeric_limits<double>::epsilon()) * limit / std::sqrt(norm2);
+			((flux *= scale), ...);
+		}
+	}
+
 	static void set_clight(safe_real r) {
 		clight = r;
 	}
 
 private:
 	static int nf_;
-	static safe_real clight;
+	static thread_local safe_real clight;
 
 };
 
 template<int NDIM>
-safe_real radiation_physics<NDIM>::clight = 1.0;
+thread_local safe_real radiation_physics<NDIM>::clight = 1.0;
 
 template<int NDIM>
 int radiation_physics<NDIM>::nf_ = (1 + NDIM + (NDIM == 1 ? 0 : (NDIM == 3 ? 3 : (NDIM == 2 ? 1 : 0)) ));

@@ -6,41 +6,45 @@
 #ifndef SRC_RADIATION_OPACITIES_HPP_
 #define SRC_RADIATION_OPACITIES_HPP_
 
+#include "octotiger/grid.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/safe_math.hpp"
 
 template<class U>
 U temperature(U rho, U e, U mmw) {
-	constexpr U gm1 = U(2.0) / U(3.0);
-	return std::pow((e * INVERSE(rho)), 1.0 / 4.0);
+	// e is the thermal energy density, with any degeneracy energy removed.
+	const auto& pc = physcon();
+	return U((grid::get_fgamma() - 1.0) * pc.mh / pc.kb) * mmw * (e / rho);
 }
 
+// The opacity fits take density in g/cm^3 and temperature in Kelvin.
+// Convert their inverse lengths back to the grid's inverse length unit.
 template<class U>
 U kappa_R(U rho, U e, U mmw, real X, real Z) {
 	if (opts().problem == MARSHAK) {
 		return MARSHAK_OPAC;
-	} else {
-		const U T = temperature(rho, e, mmw);
-		const U f1 = (T * T + U(2.7e+11) * rho);
-		const U f2 = (U(1.0) + std::pow(T / U(4.5e+8), U(0.86)));
-		const U k_ff_bf = U(4.0e+25) * (U(1) + X) * (Z + U(0.001)) * rho * POWER(SQRT(INVERSE(T)), U(7));
-		const U k_T = (U(1.0) + X) * U(0.2) * T * T / (f1 * f2);
-		const U k_tot = k_ff_bf + k_T;
-		return rho * k_tot;
 	}
+	const U T = temperature(rho, e, mmw);
+	const real cm = opts().code_to_cm;
+	const U rho_cgs = rho * (opts().code_to_g / (cm * cm * cm));
+	const U f1 = T * T + U(2.7e+11) * rho_cgs;
+	const U f2 = U(1.0) + std::pow(T / U(4.5e+8), U(0.86));
+	const U k_ff_bf = U(4.0e+25) * (U(1) + X) * (Z + U(0.001)) * rho_cgs * POWER(SQRT(INVERSE(T)), U(7));
+	const U k_T = (U(1.0) + X) * U(0.2) * T * T / (f1 * f2);
+	return (cm * rho_cgs) * (k_ff_bf + k_T);
 }
 
 template<class U>
 U kappa_p(U rho, U e, U mmw, real X, real Z) {
 	if (opts().problem == MARSHAK) {
 		return MARSHAK_OPAC;
-	} else {
-		const U T = temperature(rho, e, mmw);
-		const U k_ff_bf = U(30.262) * U(4.0e+25) * (U(1) + X) * (Z + U(0.0001)) * rho * POWER(SQRT(INVERSE(T)), U(7));
-		const U k_tot = k_ff_bf;
-		return rho * k_tot;
 	}
+	const U T = temperature(rho, e, mmw);
+	const real cm = opts().code_to_cm;
+	const U rho_cgs = rho * (opts().code_to_g / (cm * cm * cm));
+	const U k_ff_bf = U(30.262) * U(4.0e+25) * (U(1) + X) * (Z + U(0.0001)) * rho_cgs * POWER(SQRT(INVERSE(T)), U(7));
+	return (cm * rho_cgs) * k_ff_bf;
 }
 
 template<class U>

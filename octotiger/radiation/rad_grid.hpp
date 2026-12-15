@@ -74,6 +74,11 @@ public:
 	//void compute_fEdd();
 	void compute_fluxes();
 	void advance(real dt, real beta);
+	// SSPRK(3,3) evaluates its right-hand side at the start, end and midpoint.
+	static constexpr real stage_time(real start, real sub_dt, integer step, int rk) {
+		constexpr real offset[] = {0.0, 1.0, 0.5};
+		return start + (step + offset[rk]) * sub_dt;
+	}
 	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
 			const std::vector<real>& rho, real dt);
 	std::vector<real> get_restrict() const;

@@ -13,6 +13,7 @@
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
+#include "octotiger/radiation/rad_grid.hpp"
 #include "octotiger/util.hpp"
 
 #include "octotiger/node_registry.hpp"
@@ -20,6 +21,8 @@
 #include <hpx/collectives/broadcast.hpp>
 #include <hpx/io_service/io_service_pool.hpp>
 
+#include <algorithm>
+#include <array>
 #include <future>
 #include <mutex>
 #include <map>
@@ -157,65 +160,69 @@ HPX_PLAIN_ACTION(load_open, load_open_action);
 
 node_server::node_server(const node_location &loc) :
 		my_location(loc) {
-	const auto &localities = opts().all_localities;
 	initialize(0.0, 0.0);
-	step_num = gcycle = hcycle = rcycle = 0;
+	reconstruct_tree();
+}
 
-	auto iter = node_dir_.find(loc.to_id());
-	assert(iter != node_dir_.end());
-
-	if (!iter->second.load) {
-//		printf("Creating %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
-		std::atomic<int> nc(0);
-		std::vector<hpx::future<void>> futs;
-		for (int ci = 0; ci < NCHILD; ci++) {
-			futs.push_back(hpx::async([this, ci, &nc, &loc, &localities]() {
-				auto cloc = loc.get_child(ci);
-				auto iter = node_dir_.find(cloc.to_id());
-				if (iter != node_dir_.end()) {
-					is_refined = true;
-					children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-					nc++;
-				}
-			}));
+void node_server::reconstruct_tree() {
+	// The root is already constructed on restart. Like any other node it
+	// can be a leaf, in which case its data lives in the multimesh.
+	const auto &directory = node_dir_;
+	const auto &entry = directory.at(my_location.to_id());
+	is_refined = !entry.load;
+	if (is_refined) {
+		std::array<hpx::future<hpx::id_type>, NCHILD> futs;
+		for (integer ci = 0; ci < NCHILD; ++ci) {
+			const auto cloc = my_location.get_child(ci);
+			const auto locality = directory.at(cloc.to_id()).locality_id;
+			futs[ci] = hpx::new_<node_server>(localities[locality], cloc);
 		}
-		GET(hpx::when_all(futs));
-		assert(nc == 0 || nc == NCHILD);
+		for (integer ci = 0; ci < NCHILD; ++ci) {
+			children[ci] = std::move(futs[ci]);
+		}
 	} else {
-	//	printf("Loading %s on %i\n", loc.to_str().c_str(), int(hpx::get_locality_id()));
-		silo_load_t load;
-		static const auto hydro_names = grid::get_hydro_field_names();
-		load.vars.resize(hydro_names.size());
-		load.outflows.resize(hydro_names.size());
+		static const auto hydro_names = [] {
+			auto names = grid::get_hydro_field_names();
+			names.erase(std::remove_if(names.begin(), names.end(), [](const auto& name) {
+				return name == "lx" || name == "ly" || name == "lz";
+			}), names.end());
+			return names;
+		}();
+		static const auto radiation_names = rad_grid::get_field_names();
 		hpx::threads::run_as_os_thread([&]() {
 			static std::mutex mtx;
 			std::lock_guard<std::mutex> lock(mtx);
-			const auto this_file = iter->second.filename;
-			DBfile *db = DBOpenReal(this_file.c_str(), DB_UNKNOWN, DB_READ);
-			if (db == NULL) {
-				printf("Unable to open SILO file %s\n", this_file.c_str());
+			DBfile *db = DBOpenReal(entry.filename.c_str(), DB_UNKNOWN, DB_READ);
+			if (!db) {
+				fprintf(stderr, "Unable to open SILO file %s\n", entry.filename.c_str());
 				abort();
 			}
-			const std::string suffix = oct_to_str(loc.to_id());
-			for (int f = 0; f != hydro_names.size(); f++) {
-				const auto this_name = suffix + std::string("/") + hydro_names[f]; /**/
-				auto var = DBGetQuadvar(db, this_name.c_str());
-				load.nx = var->dims[0];
-				const int nvar = load.nx * load.nx * load.nx;
-				load.outflows[f].first = load.vars[f].first = hydro_names[f];
-				load.vars[f].second.resize(nvar);
-				read_silo_var<real> rd;
-				load.outflows[f].second = rd(db, outflow_name(this_name).c_str());
-				std::memcpy(load.vars[f].second.data(), var->vals[0], sizeof(real) * nvar);
+			const auto prefix = oct_to_str(my_location.to_id()) + "/";
+			// Consume each field directly from SILO before releasing its buffer.
+			auto read_field = [&](const std::string& name) {
+				const auto path = prefix + name;
+				auto var = DBGetQuadvar(db, path.c_str());
+				if (!var || var->ndims != NDIM || var->datatype != DB_DOUBLE ||
+						var->dims[0] != INX || var->dims[1] != INX || var->dims[2] != INX) {
+					fprintf(stderr, "Missing or incompatible restart field %s in %s\n",
+						path.c_str(), entry.filename.c_str());
+					abort();
+				}
+				grid_ptr->set(name, static_cast<real*>(var->vals[0]), version_);
 				DBFreeQuadvar(var);
+			};
+			for (const auto& name : hydro_names) {
+				read_field(name);
+				const auto outflow = outflow_name(prefix + name);
+				grid_ptr->set_outflow({name, read_silo_var<real>()(db, outflow.c_str())});
+			}
+			if (opts().radiation) {
+				for (const auto& name : radiation_names) {
+					read_field(name);
+				}
 			}
 			DBClose(db);
 		}).get();
-		is_refined = false;
-		for (integer f = 0; f < hydro_names.size(); f++) {
-			grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-			grid_ptr->set_outflow(std::move(load.outflows[f]));
-		}
 		grid_ptr->rho_from_species();
 	}
 	current_time = silo_output_time();
@@ -229,11 +236,12 @@ node_server::node_server(const node_location &loc, silo_load_t load) :
 	initialize(0.0, 0.0);
 	step_num = gcycle = hcycle = rcycle = 0;
 	int nc = 0;
-	static const auto hydro_names = grid::get_hydro_field_names();
 	is_refined = false;
-	for (integer f = 0; f < hydro_names.size(); f++) {
-		grid_ptr->set(load.vars[f].first, load.vars[f].second.data(), version_);
-		grid_ptr->set_outflow(std::move(load.outflows[f]));
+	for (auto& field : load.vars) {
+		grid_ptr->set(field.first, field.second.data(), version_);
+	}
+	for (auto& outflow : load.outflows) {
+		grid_ptr->set_outflow(std::move(outflow));
 	}
 	grid_ptr->rho_from_species();
 	current_time = silo_output_time();
@@ -327,22 +335,6 @@ void load_data_from_silo(std::string fname, std::shared_ptr<node_server> root_pt
 
 	const auto tstop = time(NULL);
 	printf( "Read took %li seconds\n", tstop - tstart);
-}
-
-void node_server::reconstruct_tree() {
-	std::vector<hpx::future<void>> futs;
-	is_refined = true;
-	for (integer ci = 0; ci < NCHILD; ci++) {
-		futs.push_back(hpx::async([this, ci]() {
-			auto cloc = my_location.get_child(ci);
-			auto iter = node_dir_.find(cloc.to_id());
-			children[ci] = hpx::new_<node_server>(localities[iter->second.locality_id], cloc);
-		})
-		);
-	}
-	hpx::when_all(futs).get();
-	current_time = silo_output_time();
-	rotational_time = silo_output_rotation_time();
 }
 
 silo_var_t::silo_var_t(const std::string &name, std::size_t nx) :
