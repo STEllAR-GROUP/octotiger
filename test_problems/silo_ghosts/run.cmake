@@ -37,12 +37,7 @@ function(run_case name config checkpoint)
   file(MAKE_DIRECTORY "${directory}")
   file(WRITE "${directory}/input.ini" "${config}")
   if(NOT "${checkpoint}" STREQUAL "")
-    # The legacy restart reader resolves the checkpoint's external references
-    # relative to its working directory. Give this run independent data files,
-    # since its final output will overwrite final.silo.data.
-    file(COPY "${TEST_DIRECTORY}/${checkpoint}/final.silo"
-      "${TEST_DIRECTORY}/${checkpoint}/final.silo.data" DESTINATION "${directory}")
-    file(RENAME "${directory}/final.silo" "${directory}/restart.silo")
+    list(APPEND ARGN "--restart_filename=${TEST_DIRECTORY}/${checkpoint}/final.silo")
   endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env
@@ -81,9 +76,8 @@ endforeach()
 
 string(REPLACE "stop_time=0.0001" "stop_time=0.0002" restart_config "${common_config}")
 string(REPLACE "stop_step=1" "stop_step=2" restart_config "${restart_config}")
-run_case(restart_off "${restart_config}" off --restart_filename=restart.silo)
-run_case(restart_on "${restart_config}" on --silo_ghost_zones=on
-  --restart_filename=restart.silo)
+run_case(restart_off "${restart_config}" off)
+run_case(restart_on "${restart_config}" on --silo_ghost_zones=on)
 
 execute_process(
   COMMAND "${CHECKER}" "${GRID_SIZE}"
