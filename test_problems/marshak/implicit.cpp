@@ -108,6 +108,28 @@ bool check_momentum() {
                   << " E=" << E << " gas=" << gas[h] << '\n';
         return false;
     }
+    // A stronger energy mean absorbs this near-streaming beam faster
+    // than the flux mean. Check both the bound and the gas recoil.
+    opts().clight_retard = 1.;
+    opts().Z[0] = 1.;
+    physcon().sigma = 1.e-10;
+    block.compute_mmw(fields);
+    const real beam = 0.9 * c * E0;
+    const real sub_dt = .1 / (c * kappa_R(1., 1., 1., 0., 1.));
+    block.set_field(E0, rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
+    block.set_field(beam, rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW);
+    gas[h] = tau[h] = 1.;
+    sx[h] = 0.;
+    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], sub_dt);
+    const real energy = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
+    const real flux = block.get_field(rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW);
+    if (!(energy > 0. && flux <= c * energy && flux > (1. - tol) * c * energy &&
+            std::abs(sx[h] + (flux - beam) / (c * c)) < tol &&
+            std::abs(gas[h] + energy - (1. + E0)) < tol &&
+            std::abs(std::pow(tau[h], grid::get_fgamma()) + 0.5 * sx[h] * sx[h] - gas[h]) < tol)) {
+        std::cerr << "Inconsistent limited source E=" << energy << " F=" << flux << '\n';
+        return false;
+    }
     return true;
 }
 }
