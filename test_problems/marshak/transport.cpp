@@ -139,8 +139,17 @@ bool check_amr() {
     const int mid = RAD_BW + INX / 2;
     const double e = fine.get_field(rad_grid::er_i, edge, mid, mid);
     const double fx = fine.get_field(rad_grid::fx_i, edge, mid, mid);
-    if (!near(e, 1.625) || fx > e || !near(fx, e)) {
-        std::cerr << "Invalid AMR ghost E=" << e << ", Fx=" << fx << '\n';
+    const double outer_e = fine.get_field(rad_grid::er_i, edge + 1, mid, mid);
+    const double outer_fx = fine.get_field(rad_grid::fx_i, edge + 1, mid, mid);
+
+    // Fx has zero slope. Per-cell limiting clips only the inner flux.
+    // Conservative AMR instead scales both energy slopes about the parent
+    // energy 2, preserving the flux and the mean energy of the siblings.
+    const bool clipped = near(e, 1.625) && near(fx, e) && near(outer_e, 2.375);
+    const bool conservative = near(e, 1.95) && near(fx, 1.95) && near(outer_e, 2.05);
+    if ((!clipped && !conservative) || !near(outer_fx, 1.95) || fx > e || outer_fx > outer_e) {
+        std::cerr << "Invalid AMR ghosts (E, Fx) = (" << e << ", " << fx
+                  << ") and (" << outer_e << ", " << outer_fx << ")\n";
         return false;
     }
     fine.store();
