@@ -101,6 +101,98 @@ void test_prolongation(std::string const& test) {
     }
 }
 
+enum class boundary { outflow, copy, interior };
+
+// Exercise the real reconstruction and Riemann solve. A stationary ghost next
+// to inward-moving gas used to admit mass through the physical face.
+void test_boundary_flux(real velocity, boundary mode, real omega = 0) {
+    bool const interior = mode == boundary::interior;
+    opts().inflow_bc = mode == boundary::copy;
+    grid::get_omega() = omega;
+    real const dx = (interior ? 0.5 : 2.0) / INX;
+    real const lower = interior ? -0.5 : -1.0;
+    grid block(dx, {lower, lower, lower});
+    real const energy = 1.5 + 1.5 * velocity * velocity;
+    for (int c = 0; c < H_N3; ++c) {
+        block.get_field(rho_i)[c] = 1;
+        block.get_field(spc_i)[c] = 0.25;
+        block.get_field(spc_i + 1)[c] = 0.75;
+        block.get_field(egas_i)[c] = energy;
+        block.get_field(tau_i)[c] = std::pow(1.5, 1.0 / grid::get_fgamma());
+        block.get_field(pot_i)[c] = -2;
+        for (int d = 0; d < NDIM; ++d) block.get_field(sx_i + d)[c] = velocity;
+    }
+    if (!interior) {
+        for (auto face : geo::face::full_set()) block.set_physical_boundaries(face, 0);
+    }
+    block.compute_fluxes();
+    for (auto face : geo::face::full_set()) {
+        int const d = face.get_dimension();
+        bool const plus = face.get_side() == geo::PLUS;
+        bool const blocked = mode == boundary::outflow && (plus ? velocity < 0 : velocity > 0);
+        if (!interior) {
+            std::array<int, NDIM> x;
+            x.fill(H_BW + INX / 2);
+            x[d] = plus ? H_BW + INX : H_BW - 1;
+            int const c = hindex(x[0], x[1], x[2]);
+            auto const& coords = block.get_X();
+            real const grid_speed = d == XDIM ? -omega * coords[YDIM][c] :
+                (d == YDIM ? omega * coords[XDIM][c] : 0);
+            check_close(block.get_field(sx_i + d)[c], blocked ? grid_speed : velocity,
+                "Normal momentum in ghost cell");
+        }
+        // One 2x2 patch per side. At nonzero omega use a patch off the rotation axis.
+        int const start = omega == 0 ? INX / 2 - 1 : 0;
+        std::array<integer, NDIM> lo, hi;
+        lo.fill(start);
+        hi.fill(start + 2);
+        lo[d] = plus ? INX : 0;
+        hi[d] = lo[d] + 1;
+        auto const flux = block.get_flux_restrict(lo, hi, face.get_dimension());
+        if (!blocked) {
+            if (omega == 0) {
+                check_close(flux[rho_i], velocity, "Permitted mass flux");
+                check_close(flux[egas_i], velocity * (energy + 1), "Permitted energy flux");
+            }
+            continue;
+        }
+        for (int f : {rho_i, spc_i, spc_i + 1, tau_i, pot_i}) {
+            check_close(flux[f], 0, "Inward advection at an outflow boundary");
+        }
+        for (int t = 0; t < NDIM; ++t) {
+            if (t != d) check_close(flux[sx_i + t], 0, "Tangential momentum advection");
+        }
+        real const stress = flux[sx_i + d];
+        if (!(stress > 0)) throw std::runtime_error("Missing normal pressure");
+        if (omega == 0 || d == ZDIM) {
+            check_close(flux[egas_i], 0, "Stationary face energy flux");
+        } else {
+            // Pressure work divided by stress is a weighted mean grid velocity.
+            real const speed = (d == XDIM ? -1 : 1) * flux[egas_i] / stress;
+            if (!(speed >= omega * (lower + 0.5 * dx) && speed <= omega * (lower + 1.5 * dx))) {
+                throw std::runtime_error("Wrong pressure work on a rotating face");
+            }
+        }
+    }
+}
+
+void test_outflow() {
+    opts().eos = IDEAL;
+    opts().problem = STAR;
+    opts().reflect_bc = false;
+    opts().hydro_host_kernel_type = LEGACY;
+    opts().hydro_device_kernel_type = OFF;
+    physics<NDIM>::set_n_species(opts().n_species);
+    physics<NDIM>::update_n_field();
+    grid::set_scaling_factor(1);
+    for (real v : {-0.5, 0.5}) {
+        test_boundary_flux(v, boundary::copy);
+        test_boundary_flux(v, boundary::interior);
+        test_boundary_flux(v, boundary::outflow);
+        test_boundary_flux(v, boundary::outflow, 0.25);
+    }
+}
+
 void test_wd_floor() {
     opts().eos = WD;
     grid block(1.0 / INX, {0, 0, 0});
@@ -150,6 +242,8 @@ int hpx_main(int argc, char** argv) {
         grid::set_fgamma(5.0 / 3.0);
         if (std::string(argv[1]) == "wd_floor") {
             test_wd_floor();
+        } else if (std::string(argv[1]) == "outflow") {
+            test_outflow();
         } else {
             test_prolongation(argv[1]);
         }

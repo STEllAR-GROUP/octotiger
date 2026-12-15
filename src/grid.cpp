@@ -2005,6 +2005,36 @@ void grid::rad_init() {
 	rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
 }
 
+// Clipping the ghost velocity still leaves an inward-moving interior state
+// in the Riemann solve. Apply the outflow condition to the resulting face
+// flux, before the update and the outflow accounting use it.
+static void enforce_outflow(hydro_state_t<std::vector<safe_real>> &flux, int dim, bool upper,
+		const std::array<real, NDIM> &xmin, real dx, real omega) {
+	const int a = dim == XDIM ? YDIM : XDIM;
+	const int b = dim == ZDIM ? YDIM : ZDIM;
+	const int face = upper ? INX * F_DN[dim] : 0;
+	const real rotation = dim == XDIM ? -omega : (dim == YDIM ? omega : ZERO);
+	for (int i = 0; i < INX; ++i) {
+		const real speed = rotation * (xmin[a] + (i + HALF) * dx);
+		for (int j = 0; j < INX; ++j) {
+			const int f = face + i * F_DN[a] + j * F_DN[b];
+			const real mass = flux[rho_i][f];
+			if (upper ? mass < ZERO : mass > ZERO) {
+				// Keep the compressive normal stress in the grid frame and
+				// its work on a moving face. No material crosses this face.
+				const real stress = std::max(ZERO, flux[sx_i + dim][f] - speed * mass);
+				flux[rho_i][f] = flux[tau_i][f] = flux[pot_i][f] = ZERO;
+				for (std::size_t s = spc_i; s < flux.size(); ++s) {
+					flux[s][f] = ZERO;
+				}
+				flux[sx_i + a][f] = flux[sx_i + b][f] = ZERO;
+				flux[sx_i + dim][f] = stress;
+				flux[egas_i][f] = speed * stress;
+			}
+		}
+	}
+}
+
 timestep_t grid::compute_fluxes() {
 	PROFILE();
 	static hpx::once_flag flag;
@@ -2031,11 +2061,20 @@ timestep_t grid::compute_fluxes() {
 	}
 	hydro.use_smooth_recon(pot_i);
     
-  const interaction_host_kernel_type host_type = opts().hydro_host_kernel_type;
-  const interaction_device_kernel_type device_type = opts().hydro_device_kernel_type;
-  const size_t device_queue_length = opts().max_gpu_executor_queue_length;
-  return launch_hydro_kernels(hydro, U, X, omega, F, host_type, device_type, device_queue_length);
-
+	auto step = launch_hydro_kernels(hydro, U, X, omega, F, opts().hydro_host_kernel_type,
+			opts().hydro_device_kernel_type, opts().max_gpu_executor_queue_length);
+	if (!opts().inflow_bc && !opts().reflect_bc && opts().problem != AMR_TEST) {
+		// Only physical faces have a first ghost cell outside the domain.
+		for (int dim = 0; dim < NDIM; ++dim) {
+			if (xmin[dim] - HALF * dx < -scaling_factor) {
+				enforce_outflow(F[dim], dim, false, xmin, dx, omega);
+			}
+			if (xmin[dim] + (INX + HALF) * dx > scaling_factor) {
+				enforce_outflow(F[dim], dim, true, xmin, dx, omega);
+			}
+		}
+	}
+	return step;
 }
 
 real grid::compute_positivity_speed_limit() const {
