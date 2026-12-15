@@ -735,7 +735,7 @@ std::vector<typename hydro_computer<NDIM, INX, physics<NDIM>>::bc_type> physics<
 			energy += 0.5 * rho * velocity[dim] * velocity[dim];
 		}
 		U[egas_i].push_back(energy);
-		U[tau_i].push_back((t == KH ? 1.0 : 0.0) + std::pow(internal_energy, 1.0 / fgamma_));
+		U[tau_i].push_back(std::pow(internal_energy, 1.0 / fgamma_));
 		U[pot_i].push_back(0.0);
 		static constexpr auto levi_civita = geo.levi_civita();
 		for (int n = 0; n < geo.NANGMOM; ++n) {
@@ -778,10 +778,14 @@ void physics<NDIM>::enforce_outflow(hydro::state_type &U, int dim, int dir) {
 				} else if (dim == 2) {
 					i = geo.to_index(j, k, l);
 				}
-				if (dir == +1) {
-					U[sx_i + dim][i] = std::max(U[sx_i + dim][i], 0.0);
-				} else if (dir == -1) {
-					U[sx_i + dim][i] = std::min(U[sx_i + dim][i], 0.0);
+				auto &momentum = U[sx_i + dim][i];
+				if (dir * momentum < 0.0) {
+					// Removing inward motion must leave the gas pressure unchanged.
+					const auto rho = U[rho_i][i];
+					if (rho > 0.0) {
+						U[egas_i][i] -= 0.5 * momentum * momentum / rho;
+					}
+					momentum = 0.0;
 				}
 			}
 		}

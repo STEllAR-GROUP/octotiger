@@ -74,6 +74,13 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     constexpr double cfl = 0.4 / D;
     constexpr double omega = 0.0;
     const double dx = X[0][geo::H_DNX] - X[0][0];
+    auto compute_flux = [&](const hydro::recon_type<D>& q) {
+        const double speed = computer.flux(U, q, F, X, omega).a;
+        if (!(speed > 0.0) || !std::isfinite(speed)) {
+            throw std::runtime_error("Invalid maximum hydro wave speed");
+        }
+        return speed;
+    };
     const auto start = std::time(nullptr);
     double t = 0.0;
     int iter = 0, output = 0;
@@ -81,10 +88,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
     while (t < stop_time) {
         U0 = U;
         const auto& q1 = computer.reconstruct(U, X, omega);
-        const double speed = computer.flux(U, q1, F, X, omega).a;
-        if (!(speed > 0.0) || !std::isfinite(speed)) {
-            throw std::runtime_error("Invalid maximum hydro wave speed");
-        }
+        const double speed = compute_flux(q1);
         const double dt = std::min(cfl * dx / speed, stop_time - t);
         if (!(t + dt > t)) {
             throw std::runtime_error("Hydro timestep does not advance time");
@@ -93,7 +97,7 @@ void run_test(typename physics<D>::test_type problem, double stop_time, bool cre
         computer.boundaries(U, X);
 
         const auto& q2 = computer.reconstruct(U, X, omega);
-        computer.flux(U, q2, F, X, omega);
+        compute_flux(q2);
         computer.advance(U0, U, F, X, dx, dt, 0.5, omega);
         computer.boundaries(U, X);
         computer.post_process(U, X, dx);

@@ -5,101 +5,41 @@
 
 #pragma once
 
+#include <algorithm>
+
 template<int NDIM, int INX, class PHYS>
 void hydro_computer<NDIM, INX, PHYS>::boundaries(hydro::state_type &U, hydro::x_type const &) {
 
-	static const cell_geometry<NDIM, INX> geo;
-
-	for (int f = 0; f < nf_; f++) {
-		if HOST_CONSTEXPR (NDIM == 1) {
-			for (int i = 0; i < geo::H_BW; i++) {
-				if (bc_[0] == OUTFLOW) {
-					U[f][i] = U[f][geo::H_BW];
-				} else {
-					U[f][i] = U[f][i + INX];
-				}
-
-				if (bc_[1] == OUTFLOW) {
-					U[f][geo::H_NX - 1 - i] = U[f][geo::H_NX - geo::H_BW - 1];
-				} else {
-					U[f][geo::H_NX - 1 - i] = U[f][2 * geo::H_BW - 1 - i];
-				}
-
-			}
-
-		} else if HOST_CONSTEXPR (NDIM == 2) {
-
-			constexpr int first = geo::H_BW;
-			constexpr int end = first + INX;
-			auto &field = U[f];
+	constexpr int first = geo::H_BW;
+	constexpr int end = first + INX;
+	for (auto &field : U) {
+		// Fill one axis at a time. Include earlier axes' ghosts so edges and
+		// corners inherit the correct wrap or outflow on every face.
+		auto fill_faces = [&](int dim, int base, int count) {
+			const int stride = geo::H_DN[dim];
 			for (int g = 0; g < first; ++g) {
-				const auto lo = bc_[0] == OUTFLOW ? first : g + INX;
-				const auto hi = bc_[1] == OUTFLOW ? end - 1 : first + g;
-				for (int j = first; j < end; ++j) {
-					field[geo::to_index(g, j, 0)] = field[geo::to_index(lo, j, 0)];
-					field[geo::to_index(end + g, j, 0)] = field[geo::to_index(hi, j, 0)];
-				}
+				const int lo = bc_[2 * dim] == OUTFLOW ? first : INX + g;
+				const int hi = bc_[2 * dim + 1] == OUTFLOW ? end - 1 : first + g;
+				std::copy_n(&field[base + lo * stride], count, &field[base + g * stride]);
+				std::copy_n(&field[base + hi * stride], count, &field[base + (end + g) * stride]);
 			}
-			// The x faces are now valid sources for the four corners.
+		};
+
+		if constexpr (NDIM == 1) {
+			fill_faces(0, 0, 1);
+		} else if constexpr (NDIM == 2) {
+			fill_faces(0, first, INX);
 			for (int i = 0; i < geo::H_NX; ++i) {
-				for (int g = 0; g < first; ++g) {
-					const auto lo = bc_[2] == OUTFLOW ? first : g + INX;
-					const auto hi = bc_[3] == OUTFLOW ? end - 1 : first + g;
-					field[geo::to_index(i, g, 0)] = field[geo::to_index(i, lo, 0)];
-					field[geo::to_index(i, end + g, 0)] = field[geo::to_index(i, hi, 0)];
-				}
+				fill_faces(1, geo::to_index(i, 0, 0), 1);
 			}
 		} else {
-			const auto index = [](int i, int j, int k) {
-				return k + geo::H_NX * j + i * geo::H_NX * geo::H_NX;
-			};
-
-			for (int i = 0; i < geo::H_BW; i++) {
-				for (int j = 0; j < geo::H_NX; j++) {
-					for (int k = 0; k < geo::H_NX; k++) {
-						int j0 = j;
-						j0 = std::max(j0, geo::H_BW);
-						j0 = std::min(j0, geo::H_NX - 1 - geo::H_BW);
-						int k0 = k;
-						k0 = std::max(k0, geo::H_BW);
-						k0 = std::min(k0, geo::H_NX - 1 - geo::H_BW);
-
-						if (bc_[0] == OUTFLOW) {
-							U[f][index(i, j, k)] = U[f][index(geo::H_BW, j0, k0)];
-						} else {
-							U[f][index(i, j, k)] = U[f][index(i + INX, j, k)];
-						}
-
-						if (bc_[2] == OUTFLOW) {
-							U[f][index(j, i, k)] = U[f][index(j0, geo::H_BW, k0)];
-						} else {
-							U[f][index(j, i, k)] = U[f][index(j0, i + INX, k0)];
-						}
-
-						if (bc_[4] == OUTFLOW) {
-							U[f][index(j, k, i)] = U[f][index(j0, k0, geo::H_BW)];
-						} else {
-							U[f][index(j, k, i)] = U[f][index(j0, k0, i + INX)];
-						}
-
-						if (bc_[1] == OUTFLOW) {
-							U[f][index(geo::H_NX - 1 - i, j, k)] = U[f][index(geo::H_NX - 1 - geo::H_BW, j0, k0)];
-						} else {
-							U[f][index(geo::H_NX - 1 - i, j, k)] = U[f][index(2 * geo::H_BW - 1 - i, j, k)];
-						}
-
-						if (bc_[3] == OUTFLOW) {
-							U[f][index(j, geo::H_NX - 1 - i, k)] = U[f][index(j0, geo::H_NX - 1 - geo::H_BW, k0)];
-						} else {
-							U[f][index(j, geo::H_NX - 1 - i, k)] = U[f][index(j0, 2 * geo::H_BW - 1 - i, k0)];
-						}
-
-						if (bc_[5] == OUTFLOW) {
-							U[f][index(j, k, geo::H_NX - 1 - i)] = U[f][index(j0, k0, geo::H_NX - 1 - geo::H_BW)];
-						} else {
-							U[f][index(j, k, geo::H_NX - 1 - i)] = U[f][index(j0, k0, 2 * geo::H_BW - 1 - i)];
-						}
-					}
+			for (int j = first; j < end; ++j) {
+				fill_faces(0, geo::to_index(0, j, first), INX);
+			}
+			for (int i = 0; i < geo::H_NX; ++i) {
+				fill_faces(1, geo::to_index(i, 0, first), INX);
+				for (int j = 0; j < geo::H_NX; ++j) {
+					fill_faces(2, geo::to_index(i, j, 0), 1);
 				}
 			}
 		}

@@ -7,6 +7,11 @@ add_subdirectory(eos)
 add_subdirectory(fmm)
 add_subdirectory(silo_ghosts)
 
+add_hpx_executable(unitiger_boundaries_test
+    DEPENDENCIES Silo::silo hydrolib octolib
+    SOURCES unitiger_boundaries.cpp)
+add_test(NAME tests.unitiger.boundaries COMMAND unitiger_boundaries_test)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     set(unitiger_problems kepler sod contact kh)
