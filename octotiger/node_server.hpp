@@ -126,6 +126,9 @@ public:
 		return *grid_ptr;
 	}
 	real get_rotation_count() const;
+	real get_rotation_phase() const {
+		return rotational_time;
+	}
 	node_server& operator=(node_server&&) = delete;
 	static std::uint64_t cumulative_nodes_count(bool);
 	static std::uint64_t cumulative_leafs_count(bool);
@@ -173,7 +176,6 @@ public:
 	}
 	~node_server();
 	node_server(const node_location&);
-	node_server(const node_location&, silo_load_t load_vars);
 	node_server(const node_location&, const node_client& parent_id, real, real, std::size_t, std::size_t, std::size_t,
 			std::size_t);
 

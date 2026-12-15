@@ -322,14 +322,11 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 		dv[ZDIM] = -diag.grid_sum[sz_i] / diag.grid_sum[rho_i];
 		this->velocity_inc(dv);
 	}
-	if (opts().radiation) {
-		if (opts().eos == WD && opts().problem == STAR) {
-			printf("Initialized radiation and cgs\n");
-			set_cgs();
-			if (opts().restart_filename.empty()) {
-				erad_init();
-			}
-		}
+	if (opts().radiation && opts().eos == WD && opts().problem == STAR &&
+			opts().restart_filename.empty()) {
+		printf("Initialized radiation and cgs\n");
+		set_cgs();
+		erad_init();
 	}
 	printf("Starting run...\n");
 	auto fut_ptr = me.get_ptr();
@@ -337,7 +334,7 @@ void node_server::execute_solver(bool scf, node_count_type ngrids) {
 	if (!opts().output_filename.empty()) {
 		diagnostics();
 		solve_gravity(false, false);
-		output_all(this, opts().output_filename, output_cnt, false);
+		output_all(this, opts().output_filename, output_cnt, true);
 		return;
 	}
 

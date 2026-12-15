@@ -14,6 +14,7 @@
 #include <hpx/include/naming.hpp>
 
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,7 +25,7 @@
 
 
 #define SILO_DRIVER DB_HDF5
-#define SILO_VERSION 112
+#define SILO_VERSION 113
 
 
 class node_server;
@@ -32,7 +33,8 @@ class node_server;
 struct silo_var_t {
 private:
 	std::string name_;
-	std::vector<real> data_;
+	std::size_t size_;
+	std::unique_ptr<real[]> data_;
 	std::pair<real,real> range_;
 public:
 	void set_range(real val ) {
@@ -46,16 +48,16 @@ public:
 		return range_.second;
 	}
 	std::size_t size() const {
-		return data_.size();
+		return size_;
 	}
 	const char* name() const {
 		return name_.c_str();
 	}
 	void* data() {
-		return data_.data();
+		return data_.get();
 	}
 	const void* data() const {
-		return data_.data();
+		return data_.get();
 	}
 	silo_var_t(const std::string& name, std::size_t = INX);
 	~silo_var_t() = default;
@@ -66,20 +68,6 @@ public:
 	double& operator()(int i);
 	double operator()(int i) const;
 };
-
-
-struct  silo_load_t {
-	integer nx;
-	std::vector<std::pair<std::string,std::vector<real>>> vars;
-	std::vector<std::pair<std::string,real>> outflows;
-	template<class Arc>
-	void serialize(Arc& arc, unsigned) {
-		arc & nx;
-		arc & vars;
-		arc & outflows;
-	}
-};
-
 
 
 void output_all(node_server* root_ptr, std::string fname, int cycle, bool);

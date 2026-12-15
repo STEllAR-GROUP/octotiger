@@ -430,7 +430,7 @@ void init_problem(void) {
 #endif
     } else if (opts().problem == STAR) {
         grid::set_fgamma(5.0 / 3.0);
-        if (opts().eos == WD) {
+        if (opts().eos == WD && opts().restart_filename.empty()) {
             initialize_wd_star();
         }
         set_problem(star);
@@ -442,7 +442,7 @@ void init_problem(void) {
         set_refine_test(refine_test_moving_star);
     } else if (opts().problem == MOVING_STAR) {
         grid::set_fgamma(5.0 / 3.0);
-        if (opts().eos == WD) {
+        if (opts().eos == WD && opts().restart_filename.empty()) {
             initialize_wd_star();
         }
         //		grid::set_analytic_func(moving_star_analytic);

@@ -143,6 +143,7 @@ void grid::set(const std::string name, real *data, int version) {
 	if (iter != str_to_index_hydro.end()) {
 		real unit = convert_hydro_units(iter->second);
 		int f = iter->second;
+		real unit = convert_hydro_units(f);
 		int jjj = 0;
 
 		/* Correct for bugfix across versions */
@@ -1281,11 +1282,12 @@ void grid::change_units(real m, real l, real t, real k) {
 	}
 	for (integer i = 0; i != INX * INX * INX; ++i) {
 		G[i][phi_i] *= l2 * t2inv;
-		G[i][gx_i] *= l2 * tinv;
-		G[i][gy_i] *= l2 * tinv;
-		G[i][gz_i] *= l2 * tinv;
+		G[i][gx_i] *= l * t2inv;
+		G[i][gy_i] *= l * t2inv;
+		G[i][gz_i] *= l * t2inv;
 	}
 	if (opts().radiation) {
+		rad_grid_ptr->set_dx(dx);
 		rad_grid_ptr->change_units(m, l, t, k);
 	}
 }
