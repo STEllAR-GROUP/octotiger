@@ -19,8 +19,10 @@ All three runs had 201 grids, 176 leaves, `t = 7.386711e+00` and
 with each other at the Star tolerance of `1e-11`. The same fields
 differed identically from the pinned `edc3af84e` Star snapshot in all
 three runs. The published `a5ba1b693` snapshot from PR #526 matched all
-three. This change leaves the numerical assertions, SILO references
-and tolerances untouched.
+three. The face-count change in `21acee010` left numerical assertions,
+SILO references and tolerances untouched. The subsequent
+[grid-8 stellar update](stellar_references.md) documents the matched
+flux controls and the change in numerical expectations.
 
 ## Reproduction
 
