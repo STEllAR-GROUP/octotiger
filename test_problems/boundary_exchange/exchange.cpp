@@ -170,7 +170,7 @@ void exchange_boundaries(bool radiation) {
             if (radiation) {
                 auto& g = p->get_hydro_grid();
                 g.get_rad_grid()->set_X(g.get_X());
-                p->all_rad_bounds();
+                p->all_rad_bounds(0.0);
             } else {
                 p->energy_hydro_bounds();
             }

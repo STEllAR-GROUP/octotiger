@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 
 #include "octotiger/defs.hpp"
 #include "octotiger/eos.hpp"
@@ -41,6 +42,7 @@ real w0 = w0init;
 namespace scf_options {
 
 /********** V1309 SCO ****************/
+static real radiation_temperature = 0.0; // K, zero keeps the SCF thermal state
 static real async1 = -0.0e-2;
 static real async2 = -0.0e-2;
 static bool equal_struct_eos = false; // If true, EOS of accretor will be set to that of donor
@@ -131,6 +133,7 @@ void read_option_file() {
 				}
 				//if (false) {
 				//}
+				READ_LINE(radiation_temperature)
 				READ_LINE(equal_struct_eos)
 				READ_LINE(contact_fill)
 				READ_LINE(core_frac1)
@@ -159,6 +162,41 @@ void read_option_file() {
 			printf("SCF option file \"scf.init\" not found - using defaults\n");
 	}
 
+}
+
+// Only used for a fresh radiating WD binary, after conversion to CGS.
+// The cold SCF density profile stays fixed. Give the stars and numerical
+// atmosphere the same initial temperature before computing LTE radiation.
+void initialize_wd_heat(grid& g) {
+	if (radiation_temperature == 0.0) {
+		return;
+	}
+	if (!(radiation_temperature > 0.0 && std::isfinite(radiation_temperature))) {
+		throw std::invalid_argument("Expected a positive radiation_temperature in K");
+	}
+	const real gamma = grid::get_fgamma();
+	const real scale = physcon().kb * radiation_temperature / ((gamma - 1.0) * physcon().mh);
+	const auto& rho = g.get_field(rho_i);
+	const auto& sx = g.get_field(sx_i);
+	const auto& sy = g.get_field(sy_i);
+	const auto& sz = g.get_field(sz_i);
+	auto& gas = g.get_field(egas_i);
+	auto& tau = g.get_field(tau_i);
+	for (int i = H_BW; i < H_NX - H_BW; ++i) {
+		for (int j = H_BW; j < H_NX - H_BW; ++j) {
+			for (int k = H_BW; k < H_NX - H_BW; ++k) {
+				const auto q = hindex(i, j, k);
+				real particles = 0.0;
+				for (int s = 0; s < opts().n_species; ++s) {
+					particles += g.get_field(spc_i + s)[q] * (opts().atomic_number[s] + 1.0) / opts().atomic_mass[s];
+				}
+				const real heat = scale * particles;
+				tau[q] = std::pow(heat, 1.0 / gamma);
+				gas[q] = ztwd_energy(rho[q]) + heat +
+					0.5 * (sqr(sx[q]) + sqr(sy[q]) + sqr(sz[q])) / rho[q];
+			}
+		}
+	}
 }
 
 }
@@ -449,7 +487,8 @@ real grid::scf_update(real com, real omega, real c1, real c2, real c1_x, real c2
 	}
 	init_z_field();
 	if (opts().radiation) {
-		rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
+		// Newly prolonged leaves have no cached composition.
+		rad_init();
 	}
 	return 0.0;
 }

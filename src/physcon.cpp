@@ -225,6 +225,9 @@ hpx::future<void> grid::static_change_units(real m, real l, real t, real k) {
 	// every locality, including those that currently own no leaves.
 	grid::omega /= t;
 	scaling_factor *= l;
+	if (opts().problem == DWD && opts().eos == WD) {
+		opts().refinement_floor *= m / (l * l * l);
+	}
 	opts().omega = grid::omega;
 	opts().xscale = scaling_factor;
 	use_cgs_units();

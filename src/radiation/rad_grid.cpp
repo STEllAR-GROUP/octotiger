@@ -16,6 +16,7 @@
 
 #include "octotiger/defs.hpp"
 #include "octotiger/grid.hpp"
+#include "octotiger/grid_scf.hpp"
 #include "octotiger/node_server.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/radiation/implicit.hpp"
@@ -254,7 +255,12 @@ void node_server::compute_radiation(real dt, real omega) {
 
 	rad_grid_ptr->set_dx(grid_ptr->get_dx());
 	auto rgrid = rad_grid_ptr;
-	rad_grid_ptr->compute_mmw(grid_ptr->U);
+	// Covered cells receive restricted moments at every stage. Their
+	// averaged gas energies do not represent a local material temperature.
+	const bool couple = opts().rad_implicit && !is_refined;
+	if (couple) {
+		rad_grid_ptr->compute_mmw(grid_ptr->U);
+	}
 	const real min_dx = TWO * grid::get_scaling_factor() / real(INX << opts().max_level);
 	const real clight = physcon().c / opts().clight_retard;
 	real const max_dt = min_dx / clight * 0.2;
@@ -273,7 +279,7 @@ void node_server::compute_radiation(real dt, real omega) {
 	auto &sz = grid_ptr->get_field(sz_i);
 	rad_grid_ptr->set_X(grid_ptr->get_X());
 
-	if (opts().rad_implicit) {
+	if (couple) {
 		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
 	for (integer i = 0; i != nsteps; ++i) {
@@ -293,7 +299,7 @@ void node_server::compute_radiation(real dt, real omega) {
 			rgrid->advance(this_dt, beta[rk]);
 		}
 	}
-	if (opts().rad_implicit) {
+	if (couple) {
 		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
 //	rgrid->sanity_check();
@@ -883,6 +889,9 @@ void node_server::erad_init() {
 		for (auto &child : children) {
 			futs[index++] = child.erad_init();
 		}
+	}
+	if (opts().problem == DWD && opts().eos == WD && opts().restart_filename.empty()) {
+		scf_options::initialize_wd_heat(*grid_ptr);
 	}
 	grid_ptr->rad_init();
 	if (is_refined) {
