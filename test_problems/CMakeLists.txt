@@ -63,6 +63,11 @@ target_link_libraries(unitiger_mms_profile_test PRIVATE octolib FFTW3::fftw3)
 add_test(NAME tests.unitiger.mms_profile COMMAND unitiger_mms_profile_test)
 set_tests_properties(tests.unitiger.mms_profile PROPERTIES TIMEOUT 120)
 
+add_hpx_executable(unitiger_boundaries_test
+    DEPENDENCIES Silo::silo hydrolib octolib
+    SOURCES unitiger_boundaries.cpp)
+add_test(NAME tests.unitiger.boundaries COMMAND unitiger_boundaries_test)
+
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME tests.production.rk.single_block
