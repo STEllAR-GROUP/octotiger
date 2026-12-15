@@ -477,8 +477,7 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 										ref = hpx::make_ready_future < hpx::id_type > (hpx::unmanaged(children[other_child].get_gid()));
 									} else {
 										geo::direction dir = geo::direction((x / 2) + NDIM * ((y / 2) + NDIM * (z / 2)));
-										node_location parent_loc = my_location.get_neighbor(dir);
-										ref = neighbors[dir].get_child_client(parent_loc, other_child);
+										ref = neighbors[dir].get_child_client(other_child, dir.flip());
 									}
 								}
 							}
@@ -498,17 +497,6 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 		for (auto &f : cfuts) {
 			amr_bnd += GET(f);
 		}
-		constexpr auto full_set = geo::octant::full_set();
-		for (auto &ci : full_set) {
-			const auto &flags = amr_flags[ci];
-			for (auto dir : geo::direction::full_set()) {
-				if (dir.is_face()) {
-					if (flags[dir]) {
-						amr_bnd++;
-					}
-				}
-			}
-		}
 	} else {
 		std::vector<future<void>> nfuts;
 		nfuts.reserve(NFACE);
@@ -526,6 +514,7 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 		for (auto &f : nfuts) {
 			GET(f);
 		}
+		amr_bnd = count_amr_faces();
 	}
 	return amr_bnd;
 }
@@ -533,54 +522,22 @@ int node_server::form_tree(hpx::id_type self_gid, hpx::id_type parent_gid, std::
 using get_child_client_action_type = node_server::get_child_client_action;
 HPX_REGISTER_ACTION(get_child_client_action_type);
 
-future<hpx::id_type> node_client::get_child_client(const node_location &parent_loc, const geo::octant &ci) {
-	future<hpx::id_type> rfut;
-#ifdef OCTOTIGER_USE_NODE_CACHE
-	hpx::shared_future < hpx::id_type > sfut;
-	bool found;
-#endif
-	if (get_gid() != hpx::invalid_id) {
-#ifdef OCTOTIGER_USE_NODE_CACHE
-		auto loc = parent_loc.get_child(ci);
-		table_type::iterator entry;
-		std::unique_lock<hpx::mutex> lock(node_cache_mutex);
-		entry = node_cache.find(loc);
-		found = bool(entry != node_cache.end());
-		if (!found) {
-			sfut = hpx::async<typename node_server::get_child_client_action>(get_unmanaged_gid(), ci);
-			node_cache[loc] = sfut;
-			lock.unlock();
-		} else {
-			lock.unlock();
-			sfut = entry->second;
-		}
-		if (found) {
-			++hits;
-			if (sfut.is_ready()) {
-				rfut = hpx::make_ready_future(entry->second.get());
-			} else {
-				found = false;
-			}
-		} else {
-			++misses;
-		}
-		if (!found) {
-			rfut = hpx::async(hpx::annotated_function([=]() {
-						return sfut.get();
-					}), "return_future_get_child_client");
-		}
-#else
-		rfut = hpx::async<typename node_server::get_child_client_action>(get_unmanaged_gid(), ci);
-		;
-#endif
-	} else {
-		auto tmp = hpx::invalid_id;
-		rfut = hpx::make_ready_future < hpx::id_type > (std::move(tmp));
+future<hpx::id_type> node_client::get_child_client(const geo::octant &ci, const geo::direction &requester) const {
+	if (empty()) {
+		return hpx::make_ready_future(hpx::id_type(hpx::invalid_id));
 	}
-	return rfut;
+	// The lookup also registers the requester, so it cannot be cached by child ID alone.
+	return hpx::async<node_server::get_child_client_action>(get_unmanaged_gid(),
+		std::uint8_t(ci), std::uint8_t(requester.flat_index()));
 }
 
-hpx::id_type node_server::get_child_client(const geo::octant &ci) {
+hpx::id_type node_server::get_child_client(std::uint8_t ci, std::uint8_t requester) {
+	// Only refined nodes ask for child IDs. Record their need for a second
+	// energy layer without a separate topology exchange.
+	const auto bit = std::uint32_t(1) << requester;
+	if (!(refined_neighbors.load(std::memory_order_relaxed) & bit)) {
+		refined_neighbors.fetch_or(bit, std::memory_order_relaxed);
+	}
 	if (is_refined) {
 		return children[ci].get_gid();
 	} else {

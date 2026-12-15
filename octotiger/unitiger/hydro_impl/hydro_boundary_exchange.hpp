@@ -15,6 +15,7 @@
 #include "octotiger/cuda_util/cuda_helper.hpp"
 #endif
 #include "octotiger/util/vec_base_wrapper.hpp"
+#include "octotiger/unitiger/hydro_impl/amr_positivity.hpp"
 
 void complete_hydro_amr_boundary_cpu(const double dx, const bool energy_only,
     const std::vector<std::vector<real>>& ushad, const std::vector<int>& is_coarse,
@@ -118,6 +119,10 @@ CUDA_GLOBAL_METHOD inline void complete_hydro_amr_boundary_inner_loop(const doub
         }
     }
     if (!energy_only) {
+        limit_amr_hydro_pairs<T>(mask, nfields,
+            [=](int f) { return load_value<T>(unified_ushad, f * HS_N3 + iii0); },
+            [=](int f, int o) -> T& { return uf_local[f * 8 + o]; });
+
         T zx = 0, zy = 0, zz = 0;
         for (int ir = 0; ir < 2; ir++) {
             for (int jr = 0; jr < 2; jr++) {

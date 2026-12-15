@@ -97,7 +97,7 @@ public:
     future<int> form_tree(
         hpx::id_type&&, hpx::id_type&&, std::vector<hpx::id_type>&&);
     future<hpx::id_type> get_child_client(
-        const node_location& parent_loc, const geo::octant&);
+        const geo::octant&, const geo::direction& requester) const;
     future<void> regrid_scatter(integer, integer) const;
     future<node_count_type> regrid_gather(bool) const;
     future<line_of_centers_t> line_of_centers(

@@ -25,9 +25,11 @@
 #include <hpx/include/serialization.hpp>
 #include <hpx/mutex.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -69,6 +71,8 @@ private:
 	std::shared_ptr<grid> grid_ptr; //
 	std::shared_ptr<rad_grid> rad_grid_ptr; //
 	std::atomic<bool> is_refined;
+	// One bit per direction, populated by refined neighbors during tree formation.
+	std::atomic<std::uint32_t> refined_neighbors{0};
 	std::array<integer, NVERTEX> child_descendant_count;
 	std::array<real, NDIM> xmin;
 	real dx;
@@ -94,6 +98,12 @@ private:
 	 * . Only nieces in the face directions are needed, and in each
 	 * face direction there are 4 adjacent neighbors (or zero). This is used for AMR boundary handling - interpolation onto finer boundaries and flux matchinig.*/
 	std::vector<integer> nieces;
+
+	int count_amr_faces() const {
+		// Each refined neighbor of a coarse leaf contributes one fine face per quadrant.
+		return geo::quadrant::count() * std::count(nieces.begin(), nieces.end(), 1);
+	}
+
 	/* An aunt is this node's parent's neighbor, so it is one level coarser.
 	 *  Only aunts in the 6 face directions are required. Used for AMR boundary handling. */
 	std::vector<node_client> aunts;
@@ -251,7 +261,7 @@ public:
 	hpx::future<hpx::id_type> copy_to_locality(const hpx::id_type&);/**/
 	HPX_DEFINE_COMPONENT_ACTION(node_server, copy_to_locality, copy_to_locality_action);
 
-	hpx::id_type get_child_client(const geo::octant&);/**/
+	hpx::id_type get_child_client(std::uint8_t child, std::uint8_t requester);/**/
 	HPX_DEFINE_COMPONENT_DIRECT_ACTION(node_server, get_child_client, get_child_client_action);
 
 	int form_tree(hpx::id_type, hpx::id_type=hpx::invalid_id, std::vector<hpx::id_type> = std::vector<hpx::id_type>(geo::direction::count()));/**/
