@@ -131,11 +131,11 @@ using the updated snapshot in [test data `ebf882638`](https://github.com/dmarce1
 Only this snapshot and its provenance differ from the data used by
 job 1265783. The CUDA build reads neither file.
 
-On native glibc 2.39 the field comparison still reports 198,003
-differences. The physics checks pass. See the [math-library comparison](https://github.com/dmarce1/octotiger-testdata/blob/a5ba1b693e9163e94639a5caa01b181c062fdfc4/wd_equilibrium_provenance.json)
+On native glibc 2.39 the original field comparison failed despite
+passing the physics checks. See the [math-library comparison](https://github.com/dmarce1/octotiger-testdata/blob/a5ba1b693e9163e94639a5caa01b181c062fdfc4/wd_equilibrium_provenance.json)
 for the sensitivity of the cold model to rounding in `asinh`.
 
-To repeat the controls, use the same source and flux header swaps above,
+To repeat these historical controls, use `779eb92ad` and the flux header swaps above,
 with CUDA and Kokkos off. For the two runs with the limiter off remove
 only the call to `limit_amr_hydro_pairs<double>` in `src/grid_amr.cpp`
 in the disposable checkout. Restore it for the other two runs.
@@ -157,4 +157,34 @@ for data in "$OLD_DATA" "$PUBLISHED_DATA" "$UPDATED_DATA"; do
     "$data/wd_equilibrium_1msun_grid8.silo" final.silo.data/0.silo 2>&1 |
     awk '/[.]vals|appears only in file/ {n++} END {print n+0}'
 done
+```
+
+## Reproducing the cold model on glibc 2.39
+
+The initial gas energy is sensitive to the rounded value of `asinh(x)`
+in the degenerate pressure. Two terms of order `x` cancel to leave a
+result of order `x^5`. At block 10107, cell 479, the argument was
+`0x1.4e6cce599dae5p-4`. The system function on glibc 2.39 returned
+`0x1.4e0df8c3a89dap-4`. The reference runtime and an independent
+binary128 calculation rounded to binary64 gave `0x1.4e0df8c3a89dbp-4`.
+The resulting pressures reproduce the stored gas energies on each runtime.
+
+On MrCharlie, the pre-fix solver (`779eb92ad`) produced 10,166 different
+initial values, all in gas energy, and 198,003 final SILO difference
+lines against `ebf882638` at 1e-12. Substituting only the correctly
+rounded scalar function on glibc 2.39 changed 10,884,865 of 46,587,000
+calls. Both snapshots then matched the glibc 2.43 run bit for bit on
+all 4,341,760 supported field values per snapshot.
+
+CPU builds with strict floating-point flags and a compatible GCC or
+Clang toolchain use [CORE-MATH binary64 asinh](../../third_party/core-math/README.md)
+in `ztwd_pressure` and legacy hydro's `physics::deg_pres`. The two
+small-argument branches, reference data and tolerances are unchanged.
+The integrated solver matched the published fields bit for bit on
+both runtimes. To repeat the native check, configure the CPU build
+above with the pinned data and run without a loader override.
+
+```bash
+ctest --test-dir "$BUILD" --no-tests=error --parallel 1 \
+  -R 'wd_equilibrium|wdeos_sound_speed' --output-on-failure
 ```

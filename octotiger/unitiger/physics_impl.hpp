@@ -16,6 +16,7 @@
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/profiler.hpp"
+#include "octotiger/wd_asinh.hpp"
 
 template<int NDIM>
 int physics<NDIM>::field_count() {
@@ -28,7 +29,7 @@ safe_real physics<NDIM>::deg_pres(safe_real x) {
 	if (x < 0.001) {
 		p = 1.6 * A_ * std::pow(x, 5);
 	} else {
-		p = A_ * (x * (2 * x * x - 3) * std::sqrt(x * x + 1) + 3 * asinh(x));
+		p = A_ * (x * (2 * x * x - 3) * std::sqrt(x * x + 1) + 3 * octotiger_wd_asinh(x));
 	}
 	return p;
 }

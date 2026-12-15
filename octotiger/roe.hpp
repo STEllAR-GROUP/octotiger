@@ -12,6 +12,7 @@
 #include "octotiger/real.hpp"
 #include "octotiger/safe_math.hpp"
 #include "octotiger/space_vector.hpp"
+#include "octotiger/wd_asinh.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -28,7 +29,7 @@ inline real ztwd_pressure(real d, real A = physcon().A, real B = physcon().B) {
 	if (x < 0.01) {
 		p = 1.6 * A * POWER(x, 5);
 	} else {
-		p = A * (x * (2.0 * x * x - 3.0) * SQRT(x * x + 1.0) + 3.0 * asinh(x));
+		p = A * (x * (2.0 * x * x - 3.0) * SQRT(x * x + 1.0) + 3.0 * octotiger_wd_asinh(x));
 	}
 	return p;
 }

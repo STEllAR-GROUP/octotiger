@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "octotiger/grid.hpp"
+#include "octotiger/roe.hpp"
 #include "octotiger/unitiger/hydro_impl/flux_kernel_templates.hpp"
 
 namespace {
@@ -155,6 +156,23 @@ void check_case(double x, double thermal_fraction, double gamma, bool wd, bool f
 } // namespace
 
 int main() {
+#ifdef OCTOTIGER_HAVE_WD_ASINH
+    // Check both scalar paths. The first x occurs in surface block 10107.
+    // The expected pressures use asinh rounded from binary128 to binary64
+    // before the remaining binary64 operations. Both failed with glibc 2.39.
+    // Keep libm calls from being folded at compile time.
+    volatile double const x = 0x1.4e6cce599dae5p-4;
+    volatile double const rho = 3.375; // x = 1.5 for B = 1
+    physics<3>::set_degenerate_eos(1.0, 1.0);
+    if (physics<3>::deg_pres(x) != 0x1.84a75765p-18) {
+        std::cerr << "Incorrect cold WD pressure in legacy hydro\n";
+        ++failures;
+    }
+    if (ztwd_pressure(rho, 1.0, 1.0) != 0x1.e8fe85d3f4d7bp+2) {
+        std::cerr << "Incorrect cold WD pressure in the initializer\n";
+        ++failures;
+    }
+#endif
     physics<3>::set_n_species(1);
     physics<3>::update_n_field();
     for (double const gamma : {5.0 / 3.0, 1.4}) {
