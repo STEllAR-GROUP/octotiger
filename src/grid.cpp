@@ -140,9 +140,8 @@ std::vector<std::string> grid::get_hydro_field_names() {
 void grid::set(const std::string name, real *data, int version) {
 	PROFILE();
 	auto iter = str_to_index_hydro.find(name);
-	real unit = convert_hydro_units(iter->second);
-
 	if (iter != str_to_index_hydro.end()) {
+		real unit = convert_hydro_units(iter->second);
 		int f = iter->second;
 		int jjj = 0;
 
@@ -1820,7 +1819,8 @@ analytic_t grid::compute_analytic(real t) {
 					a.linf[field] = std::max(dif, a.linf[field]);
 					U[field][iii] = A[field];
 				}
-				if (opts().radiation) {
+				// Hydro-only analytic solutions leave the evolved radiation state intact.
+				if (opts().radiation && A.size() >= opts().n_fields + NRF) {
 					for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
 						auto tmp = rad_grid_ptr->get_field(field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
 								k - H_BW + R_BW);

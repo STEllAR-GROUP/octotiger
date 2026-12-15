@@ -17,6 +17,23 @@ add_test(NAME test_problems.cpu.marshak.boundary
 set_tests_properties(test_problems.cpu.marshak.boundary PROPERTIES
   TIMEOUT 30 LABELS "cpu;radiation")
 
+add_executable(radiation_fields_check check_fields.cpp)
+target_link_libraries(radiation_fields_check PRIVATE Silo::silo)
+
+function(check_radiation_fields case level)
+  set(directory "${CMAKE_CURRENT_BINARY_DIR}/${case}_${level}")
+  file(MAKE_DIRECTORY "${directory}")
+  add_test(NAME test_problems.cpu.radiation.${case}_${level}
+    COMMAND ${CMAKE_COMMAND} -DOCTOTIGER=$<TARGET_FILE:octotiger>
+      -DCHECKER=$<TARGET_FILE:radiation_fields_check> -DLEVEL=${level} -DCASE=${case}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/fields.cmake)
+  set_tests_properties(test_problems.cpu.radiation.${case}_${level} PROPERTIES
+    WORKING_DIRECTORY "${directory}" PROCESSORS 2 TIMEOUT 200 LABELS "cpu;radiation")
+endfunction()
+check_radiation_fields(restart 0)
+check_radiation_fields(restart 1)
+check_radiation_fields(analytic 0)
+
 # Marshak - CPU
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   # A single block reproduces the failure at the first boundary time of 0.002.
