@@ -625,7 +625,6 @@ future<void> node_server::nonrefined_step() {
 		hpx::annotated_function(
 				[rk, cfl0, this, dt_fut](future<void> f) {
 					GET(f);
-          size_t current_hydro_promise = hcycle % (NRK + 1);
 					timestep_t a = grid_ptr->compute_fluxes(); // hydro kernels
 					future<void> fut_flux = exchange_flux_corrections();
 					fut_flux.get();
@@ -652,9 +651,9 @@ future<void> node_server::nonrefined_step() {
 						dt_ = GET(dt_fut);
 
 					}
-          if (!opts().gravity && opts().optimize_local_communication) {
-            all_neighbors_got_hydro[(hcycle-1)%number_hydro_exchange_promises].get();
-          }
+					if (all_neighbors_got_hydro.valid()) {
+						all_neighbors_got_hydro.get();
+					}
 					grid_ptr->next_u(rk, current_time, dt_.dt);
 					compute_fmm(RHO, true);
 					rk == NRK - 1 ? energy_hydro_bounds() : all_hydro_bounds();
