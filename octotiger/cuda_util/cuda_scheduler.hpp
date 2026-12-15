@@ -15,6 +15,7 @@
 #include "octotiger/taylor.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 namespace octotiger { namespace fmm {
@@ -37,6 +38,18 @@ namespace octotiger { namespace fmm {
     constexpr std::size_t four_constants_size =
         4 * P2P_PADDED_STENCIL_SIZE * sizeof(real);
     constexpr std::size_t full_stencil_size = FULL_STENCIL_SIZE * sizeof(real);
+
+#if defined(OCTOTIGER_HAVE_CUDA)
+    inline void check_cuda_error(cudaError_t status) {
+        if (status != cudaSuccess)
+            throw std::runtime_error(cudaGetErrorString(status));
+    }
+#else
+    inline void check_cuda_error(hipError_t status) {
+        if (status != hipSuccess)
+            throw std::runtime_error(hipGetErrorString(status));
+    }
+#endif
 
     OCTOTIGER_EXPORT void init_fmm_constants();
 }}

@@ -31,7 +31,7 @@ namespace fmm {
     namespace monopole_interactions {
 
         p2m_kernel::p2m_kernel()
-          : theta_rec_squared(sqr(1.0 / opts().theta)) {
+          : cutoff_squared(double(opening_cutoff_squared(opts().theta))) {
             for (size_t i = 0; i < m2m_int_vector::size(); i++) {
                 offset_vector[i] = i;
             }
@@ -154,7 +154,7 @@ namespace fmm {
 
             m2m_vector theta_c_rec_squared = Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-            m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+            m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
             if (Vc::none_of(mask)) {
                 return;
@@ -253,7 +253,7 @@ namespace fmm {
 
             m2m_vector theta_c_rec_squared = Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-            m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+            m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
             if (Vc::none_of(mask)) {
                 return;
@@ -343,9 +343,9 @@ namespace fmm {
             cpu_angular_result_t& angular_corrections_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
-            const std::vector<bool>& stencil_masks, const geo::direction& dir, const double theta) {
+            const std::vector<bool>& stencil_masks, const geo::direction& dir,
+            const m2m_vector& cutoff_squared) {
             // Load position and init tmp stores & constants
-            const m2m_vector theta_rec_squared(sqr(1.0 / theta));
             m2m_vector X[NDIM];
             X[0] = center_of_masses_inner_cells_SoA.template value<0, m2m_vector>(
                 cell_flat_index_unpadded);
@@ -402,7 +402,7 @@ namespace fmm {
                                 cell_index_coarse, interaction_partner_index_coarse);
                         m2m_vector theta_c_rec_squared =
                             Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
-                        m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                        m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                         // Skip with stencil masks are all 0
                         if (Vc::none_of(mask)) {
@@ -524,8 +524,8 @@ namespace fmm {
             cpu_expansion_result_buffer_t& potential_expansions_SoA, const multiindex<>& cell_index,
             const size_t cell_flat_index, const multiindex<m2m_int_vector>& cell_index_coarse,
             const multiindex<>& cell_index_unpadded, const size_t cell_flat_index_unpadded,
-            const std::vector<bool>& stencil_masks, const geo::direction& dir, const double theta) {
-            const m2m_vector theta_rec_squared(sqr(1.0 / theta));
+            const std::vector<bool>& stencil_masks, const geo::direction& dir,
+            const m2m_vector& cutoff_squared) {
             m2m_vector X[NDIM];
             X[0] = center_of_masses_inner_cells_SoA.template value<0, m2m_vector>(
                 cell_flat_index_unpadded);
@@ -581,7 +581,7 @@ namespace fmm {
                                 cell_index_coarse, interaction_partner_index_coarse);
                         m2m_vector theta_c_rec_squared =
                             Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
-                        m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                        m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                         // Skip with stencil masks are all 0
                         if (Vc::none_of(mask)) {
@@ -689,7 +689,6 @@ namespace fmm {
             cpu_expansion_result_buffer_t& potential_expansions_SoA,
             cpu_angular_result_t& angular_corrections_SoA, const std::vector<bool>& stencil_masks,
             gsolve_type type, const geo::direction& dir) {
-            const double theta = opts().theta;
             // Depending on the location of the current neighbor we don't need to look 
             // at the complete subgrid
             int startx = 0;
@@ -735,14 +734,14 @@ namespace fmm {
                                 center_of_masses_SoA, center_of_masses_inner_cells_SoA,
                                 potential_expansions_SoA, angular_corrections_SoA, cell_index,
                                 cell_flat_index, cell_index_coarse, cell_index_unpadded,
-                                cell_flat_index_unpadded, stencil_masks, dir, theta);
+                                cell_flat_index_unpadded, stencil_masks, dir, cutoff_squared);
                         } else {
                             neighbor_interaction_non_rho<buffer_size>(neighbor_size,
                                 neighbor_start_index, neighbor_end_index, local_expansions_SoA,
                                 center_of_masses_SoA, center_of_masses_inner_cells_SoA,
                                 potential_expansions_SoA, cell_index, cell_flat_index,
                                 cell_index_coarse, cell_index_unpadded, cell_flat_index_unpadded,
-                                stencil_masks, dir, theta);
+                                stencil_masks, dir, cutoff_squared);
                         }
                     }
                 }

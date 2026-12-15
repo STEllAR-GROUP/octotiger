@@ -24,7 +24,7 @@ namespace fmm {
     namespace multipole_interactions {
 
         multipole_cpu_kernel::multipole_cpu_kernel()
-          : theta_rec_squared(sqr(1.0 / opts().theta)) {
+          : cutoff_squared(double(opening_cutoff_squared(opts().theta))) {
             for (size_t i = 0; i < m2m_int_vector::size(); i++) {
                 offset_vector[i] = i;
             }
@@ -230,7 +230,7 @@ namespace fmm {
                     // Vc::static_datapar_cast<double>(theta_c_rec_squared_int);
                     Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-                m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                 if (Vc::none_of(mask)) {
                     continue;
@@ -416,7 +416,7 @@ namespace fmm {
                     // Vc::static_datapar_cast<double>(theta_c_rec_squared_int);
                     Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-                m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                 if (Vc::none_of(mask)) {
                     continue;
@@ -625,7 +625,7 @@ namespace fmm {
                             // Vc::static_datapar_cast<double>(theta_c_rec_squared_int);
                             Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-                        m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                        m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                         if (Vc::none_of(mask)) {
                             continue;
@@ -833,7 +833,7 @@ namespace fmm {
                             // Vc::static_datapar_cast<double>(theta_c_rec_squared_int);
                             Vc::simd_cast<m2m_vector>(theta_c_rec_squared_int);
 
-                        m2m_vector::mask_type mask = theta_rec_squared > theta_c_rec_squared;
+                        m2m_vector::mask_type mask = cutoff_squared > theta_c_rec_squared;
 
                         if (Vc::none_of(mask)) {
                             continue;

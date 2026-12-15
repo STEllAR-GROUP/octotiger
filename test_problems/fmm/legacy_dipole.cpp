@@ -70,6 +70,16 @@ namespace {
         return result;
     }
 
+    // With only monopole sources, every octupole correction must vanish
+    // even when the target mass vanishes too.
+    void check_vacuum(grid & target, char const * description) {
+        for (auto const & correction : target.get_L_c()) {
+            for (integer d = 0; d < NDIM; ++d) {
+                check(correction[d], 0, description);
+            }
+        }
+    }
+
     void interior() {
         auto target = make_grid(false);
         std::fill(target->get_M().begin(), target->get_M().end(), 0.0);
@@ -107,6 +117,13 @@ namespace {
                 }
             }
         }
+
+        std::fill(target->get_M().begin(), target->get_M().end(), 0.0);
+        target->get_M().front()[0] = 1.0;
+        target->compute_interactions(RHO);
+        check(target->get_L().back()[0], -1 / (std::sqrt(3.) * (INX - 1) * cell_width),
+            "legacy interior vacuum potential");
+        check_vacuum(*target, "legacy interior vacuum correction");
     }
 
     void boundary(bool leaf) {
@@ -174,6 +191,26 @@ namespace {
         if (interacting == 0) {
             std::cerr << "Boundary fixture produced no dipole interactions\n";
             ++failures;
+        }
+
+        if (!leaf) {
+            std::fill(target->get_M().begin(), target->get_M().end(), 0.0);
+            data.m->assign(list.size(), 0.0);
+            (*data.m)[selected] = 1.0;
+            (*data.M)[selected] = 0.0;
+            (*data.M)[selected][0] = 1.0;
+            auto const index = list[selected].first.front();
+            auto const offset = centers[index] - (*data.x)[selected];
+            real const distance = std::hypot(offset[0], offset[1], offset[2]);
+            for (bool monopole : {false, true}) {
+                std::fill(target->get_L().begin(), target->get_L().end(), 0.0);
+                std::fill(target->get_L_c().begin(), target->get_L_c().end(), 0.0);
+                target->compute_boundary_interactions(RHO, direction, monopole, data);
+                check(target->get_L()[index][0], -1.0 / distance,
+                    "legacy boundary vacuum potential");
+                check_vacuum(*target, monopole ? "legacy monopole vacuum correction"
+                                               : "legacy multipole vacuum correction");
+            }
         }
     }
 }

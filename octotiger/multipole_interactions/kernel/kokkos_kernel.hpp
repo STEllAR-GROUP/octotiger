@@ -139,7 +139,7 @@ namespace fmm {
         void multipole_kernel_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& monopoles, const kokkos_buffer_t& centers_of_mass,
             const kokkos_buffer_t& multipoles, kokkos_buffer_t& potential_expansions,
-            kokkos_buffer_t& angular_corrections, const double theta, const kokkos_mask_t& masks,
+            kokkos_buffer_t& angular_corrections, const double cutoff_squared, const kokkos_mask_t& masks,
             const kokkos_mask_t& indicators, const long number_blocks_dim,
             const Kokkos::Array<long, 5>&& tiling_config) {
             //{1, INX / 2, INX / simd_t::size()}
@@ -200,7 +200,7 @@ namespace fmm {
                     simd_t Y[NDIM];
 
                     // Required for mask
-                    const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                    const simd_t theta_rec_squared(cutoff_squared);
                     simd_t theta_c_rec_squared;
                     double theta_c_rec_squared_array[simd_length];
 
@@ -476,7 +476,7 @@ namespace fmm {
         void multipole_kernel_non_rho_impl(hpx::kokkos::executor<kokkos_backend_t>& executor,
             const kokkos_buffer_t& monopoles, const kokkos_buffer_t& centers_of_mass,
             const kokkos_buffer_t& multipoles, kokkos_buffer_t& potential_expansions,
-            const double theta, const kokkos_mask_t& masks, const kokkos_mask_t& indicators,
+            const double cutoff_squared, const kokkos_mask_t& masks, const kokkos_mask_t& indicators,
             const long number_blocks_dim, const Kokkos::Array<long, 5>&& tiling_config) {
             auto policy_1 = Kokkos::Experimental::require(
                 Kokkos::MDRangePolicy<decltype(executor.instance()), Kokkos::Rank<5>>(
@@ -525,7 +525,7 @@ namespace fmm {
                     simd_t Y[NDIM];
 
                     // Required for mask
-                    const simd_t theta_rec_squared((1.0 / theta) * (1.0 / theta));
+                    const simd_t theta_rec_squared(cutoff_squared);
                     simd_t theta_c_rec_squared;
                     double theta_c_rec_squared_array[simd_length];
 
@@ -770,7 +770,7 @@ namespace fmm {
         void launch_interface(executor_t& exec, const host_buffer<double>& monopoles,
             const host_buffer<double>& centers_of_mass, const host_buffer<double>& multipoles,
             host_buffer<double>& potential_expansions, host_buffer<double>& angular_corrections,
-            const double theta, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
+            const double cutoff_squared, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
             auto gpu_id = device_id;
             stream_pool::select_device<executor_t,
                   round_robin_pool<executor_t>>(gpu_id);
@@ -824,7 +824,7 @@ namespace fmm {
                 if (!use_root_stencil) {
                     multipole_kernel_rho_impl<device_simd_t, device_simd_mask_t>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
-                        tmp_device_corrections, theta, device_masks, device_indicators,
+                        tmp_device_corrections, cutoff_squared, device_masks, device_indicators,
                         number_blocks_dim, {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
                     multipole_kernel_root_rho_impl<device_simd_t, device_simd_mask_t>(exec,
@@ -844,7 +844,7 @@ namespace fmm {
                 if (!use_root_stencil) {
                     multipole_kernel_non_rho_impl<device_simd_t, device_simd_mask_t>(exec,
                         device_monopoles, device_centers, device_multipoles, tmp_device_expansions,
-                        theta, device_masks, device_indicators, number_blocks_dim,
+                        cutoff_squared, device_masks, device_indicators, number_blocks_dim,
                         {1, 1, 1, INX, INX / device_simd_t::size()});
                 } else {
                     multipole_kernel_root_non_rho_impl<device_simd_t, device_simd_mask_t>(exec,
@@ -867,7 +867,7 @@ namespace fmm {
         void launch_interface(executor_t& exec, const host_buffer<double>& monopoles,
             const host_buffer<double>& centers_of_mass, const host_buffer<double>& multipoles,
             host_buffer<double>& potential_expansions, host_buffer<double>& angular_corrections,
-            const double theta, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
+            const double cutoff_squared, const gsolve_type type, const bool use_root_stencil, const size_t device_id) {
             const host_buffer<int>& host_masks = get_host_masks<host_buffer<int>>(false);
             const host_buffer<int>& host_indicators = get_host_masks<host_buffer<int>>(true);
             // check compile time invariants
@@ -889,7 +889,7 @@ namespace fmm {
 #endif
                     multipole_kernel_rho_impl<host_simd_t, host_simd_mask_t>(exec, monopoles,
                         centers_of_mass, multipoles, potential_expansions, angular_corrections,
-                        theta, host_masks, host_indicators, 1,
+                        cutoff_squared, host_masks, host_indicators, 1,
                         {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X, INX / NUMBER_MULTIPOLE_TASKS_Y,
                         INX / host_simd_t::size()});
                     sync_kokkos_host_kernel(exec);
@@ -916,7 +916,7 @@ namespace fmm {
                     auto kernel_timer = apex::start("kernel multipole-non-rho kokkos");
 #endif
                     multipole_kernel_non_rho_impl<host_simd_t, host_simd_mask_t>(exec, monopoles,
-                        centers_of_mass, multipoles, potential_expansions, theta, host_masks,
+                        centers_of_mass, multipoles, potential_expansions, cutoff_squared, host_masks,
                         host_indicators, 1, {1, 1, INX / NUMBER_MULTIPOLE_TASKS_X,
                         INX / NUMBER_MULTIPOLE_TASKS_Y, INX / host_simd_t::size()});
                     sync_kokkos_host_kernel(exec);
@@ -961,7 +961,7 @@ namespace fmm {
                 xbase, host_monopoles, host_multipoles, host_masses, grid, use_root_stencil);
             // launch kernel (and copy data to device if necessary)
             launch_interface(exec, host_monopoles, host_masses, host_multipoles, host_expansions,
-                host_corrections, theta, type, use_root_stencil, device_id);
+                host_corrections, opening_cutoff_squared(theta), type, use_root_stencil, device_id);
             // Add results back into non-SoA array
             std::vector<expansion>& org = grid->get_L();
             for (size_t component = 0; component < 20; component++) {
