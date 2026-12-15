@@ -103,6 +103,9 @@ void hydro_computer<NDIM, INX, PHYS>::output(const hydro::state_type &U, const h
 			throw std::runtime_error("Failed to write quadmesh to " + filename);
 		}
 		for (int f = 0; f < nf_; f++) {
+			if (!PHYS::is_output_field(f)) {
+				continue;
+			}
 			if (DBPutQuadvar1(db.get(), field_names[f], "quadmesh", U[f].data(), dims2,
 					NDIM, nullptr, 0, DB_DOUBLE, DB_ZONECENT, options.get()) < 0) {
 				throw std::runtime_error("Failed to write " + std::string(field_names[f]) + " to " + filename);
@@ -180,13 +183,14 @@ int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, i
 
     if constexpr (Quantity == 'U') {
         for (int f = 0; f < nf; ++f) {
-            if (!transfer(data[f], f, -1, 0, geo.H_N3)) {
+            if (physics<NDIM>::is_output_field(f) && !transfer(data[f], f, -1, 0, geo.H_N3)) {
                 return 0;
             }
         }
     } else if constexpr (Quantity == 'Q' && PackedFaces) {
         // Each Gauss trace holds just the active faces, contiguous in mesh order.
         for (int f = 0; f < nf; ++f) {
+            if (!physics<NDIM>::is_output_field(f)) continue;
             for (std::size_t d = 0; d < data[f].size(); ++d) {
                 const auto& faces = data[f][d];
                 if (!transfer(faces, f, d, 0, faces.size())) return 0;
@@ -207,6 +211,7 @@ int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, i
         };
         if constexpr (Quantity == 'Q') {
             for (int f = 0; f < nf; ++f) {
+                if (!physics<NDIM>::is_output_field(f)) continue;
                 for (int d = 0; d < geo.NDIR; ++d) {
                     if (d != geo.NDIR / 2 &&
                             !transfer_rows(data[f][d], f, d, 2, geo.NDIR / 2)) {
@@ -217,7 +222,8 @@ int reference(const cell_geometry<NDIM, INX>& geo, const Fields& data, int nf, i
         } else {
             for (int dim = 0; dim < NDIM; ++dim) {
                 for (int f = 0; f < nf; ++f) {
-                    if (!transfer_rows(data[dim][f], f, dim, geo.H_BW, geo.face_pts()[dim][0])) {
+                    if (physics<NDIM>::is_output_field(f) &&
+                            !transfer_rows(data[dim][f], f, dim, geo.H_BW, geo.face_pts()[dim][0])) {
                         return 0;
                     }
                 }

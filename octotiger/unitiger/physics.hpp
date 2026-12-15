@@ -52,6 +52,10 @@ struct physics {
 
 	static int field_count();
 
+	static constexpr bool is_output_field(int f) {
+		return f < sx_i + NDIM || f >= spc_i;
+	}
+
 	static bool contact_field(int f) {
 		return (f == rho_i || (f >= spc_i && f < spc_i + n_species_));
 	}

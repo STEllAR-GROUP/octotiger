@@ -43,28 +43,38 @@ void hydro_computer<NDIM, INX, PHYS>::post_process(hydro::state_type &U, const h
 
 template<int NDIM, int INX, class PHYS>
 std::vector<safe_real>  hydro_computer<NDIM, INX, PHYS>::get_field_sums(const hydro::state_type &U, safe_real dx) {
-	std::vector<safe_real> sums(nf_,0.0);
+	std::vector<safe_real> sums;
+	sums.reserve(nf_);
 	const auto& indices = this->get_indexes(geo::H_BW, geo::NDIR / 2);
 	const auto volume = NDIM == 3 ? dx * dx * dx : (NDIM == 2 ? dx * dx : dx);
 	for( int f = 0; f < nf_; f++) {
-		for( auto i : indices) {
-			sums[f] += U[f][i];
+		if (!PHYS::is_output_field(f)) {
+			continue;
 		}
-		sums[f] *= volume;
+		safe_real sum = 0.0;
+		for (auto i : indices) {
+			sum += U[f][i];
+		}
+		sums.push_back(sum * volume);
 	}
 	return sums;
 }
 
 template<int NDIM, int INX, class PHYS>
 std::vector<safe_real>  hydro_computer<NDIM, INX, PHYS>::get_field_mags(const hydro::state_type &U, safe_real dx) {
-	std::vector<safe_real> sums(nf_,0.0);
+	std::vector<safe_real> sums;
+	sums.reserve(nf_);
 	const auto& indices = this->get_indexes(geo::H_BW, geo::NDIR / 2);
 	const auto volume = NDIM == 3 ? dx * dx * dx : (NDIM == 2 ? dx * dx : dx);
 	for( int f = 0; f < nf_; f++) {
-		for( auto i : indices) {
-			sums[f] += std::abs(U[f][i]);
+		if (!PHYS::is_output_field(f)) {
+			continue;
 		}
-		sums[f] *= volume;
+		safe_real sum = 0.0;
+		for (auto i : indices) {
+			sum += std::abs(U[f][i]);
+		}
+		sums.push_back(sum * volume);
 	}
 	return sums;
 }
