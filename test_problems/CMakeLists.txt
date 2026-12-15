@@ -6,6 +6,7 @@
 add_subdirectory(eos)
 add_subdirectory(grid)
 add_subdirectory(fmm)
+add_subdirectory(regrid)
 add_subdirectory(silo_ghosts)
 add_subdirectory(silo_restart)
 add_subdirectory(boundary_exchange)
