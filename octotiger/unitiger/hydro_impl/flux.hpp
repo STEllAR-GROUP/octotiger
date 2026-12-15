@@ -6,6 +6,8 @@
 #ifndef OCTOTIGER____FLUX____HPP123
 #define OCTOTIGER____FLUX____HPP123
 
+#include <type_traits>
+
 #include "octotiger/unitiger/physics.hpp"
 #include "octotiger/unitiger/physics_impl.hpp"
 
@@ -78,6 +80,15 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 					} else {
 						this_flux[f] = (FL[f] + FR[f]) / 2.0;
 					}
+				}
+				if constexpr (std::is_base_of<physics<NDIM>, PHYS>::value) {
+					auto const facePotential = 0.5 * (UL[PHYS::pot_i] / UL[PHYS::rho_i]
+					    + UR[PHYS::pot_i] / UR[PHYS::rho_i]);
+					safe_real massFlux = 0.0;
+					for (int f = PHYS::spc_i; f < nf_; ++f) {
+						massFlux += this_flux[f];
+					}
+					this_flux[PHYS::pot_i] = facePotential * massFlux;
 				}
 				am = std::min(am, this_am);
 				ap = std::max(ap, this_ap);
