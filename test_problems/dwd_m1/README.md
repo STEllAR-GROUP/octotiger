@@ -96,3 +96,26 @@ temperature difference as a warning about the hydro atmosphere. A light
 curve would also need to distinguish the artificial filler from stellar
 material. The checker splits cells by which supplies at least half the
 mass, assigning ties to filler.
+
+## Level 4 with carbon–oxygen cores and helium envelopes
+
+Use `run-level4.sh` in place of `run.sh` for a new SCF model at level 4
+(128 cells across the box at the finest spacing). The run defaults to 100
+steps capped at 0.00025 s each. Continue with the same script and a matching
+level-4 checkpoint. A restart restores the saved composition, so an old
+carbon checkpoint cannot initialize the layered model.
+
+The core tracers represent equal masses of carbon and oxygen. This common
+merger approximation, used for example in [helium-bearing binary models](https://doi.org/10.3847/1538-4357/ae8788),
+preserves the mixture's fully ionized particle count with mean ion mass
+96/7 and charge 48/7. Carbon and oxygen advect together. Both envelopes
+and the separate numerical filler use helium. The filler contributes to
+opacity and is excluded from the measured envelope masses.
+
+[Romero et al. (2013), Table 1](https://doi.org/10.1088/0004-637X/779/1/58)
+give helium mass fractions of 10^(-3.11) and 10^(-2.12) for nearby 0.998 and
+0.705 solar-mass evolutionary models. The SCF targets these fractions via
+density cuts. The grid discretizes the cuts. Use the measured core and
+envelope masses in the initial audit. This two-zone model omits thin
+hydrogen skins and composition gradients. It keeps the original 10,000 K
+initialization for a controlled startup test.

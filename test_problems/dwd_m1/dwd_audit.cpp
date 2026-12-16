@@ -1,6 +1,6 @@
 // See README.md for compilation with the WD math library.
 // ./dwd_audit /path/to/final.silo [dual_energy_sw2] > final.json
-// Octo-Tiger CGS WD checkpoints, 5 all-carbon species. Read one AMR leaf at a time.
+// Octo-Tiger CGS WD checkpoints, carbon or CO/He/CO/He/He tracers. Read one AMR leaf at a time.
 #include "octotiger/wd_asinh.hpp"
 #include <silo.h>
 #include <algorithm>
@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 using File = unique_ptr<DBfile, decltype(&DBClose)>;
 using Var = unique_ptr<DBquadvar, decltype(&DBFreeQuadvar)>;
 constexpr double c = 2.99792458e10, solar = 1.989e33;
-constexpr double kelvin = (2.0/3) * (12.0/7) * 1.6733e-24 / 1.380658e-16;
+constexpr double kelvin = (2.0/3) * 1.6733e-24 / 1.380658e-16;
 
 void check(bool ok, string const& msg) { if (!ok) throw runtime_error(msg); }
 File open_db(fs::path const& path) {
@@ -61,7 +61,7 @@ struct Stats {
     long double mass=0, negative_gas_mass=0, rad=0, primary=0, donor=0, filler=0;
     Range density, gas, tau, temp, temp_tau, energy, flux, reduced, speed, raw;
     void add(double dv, double a, double b, double vac, double t, double den, double egas, double eth,
-             double heat, double er, double f, double v, bool fallback) {
+             double heat, double er, double f, double v, bool fallback, double mu) {
         ++cells;
         mass += den * dv; primary += a * dv; donor += b * dv; filler += vac * dv; rad += er * dv;
         density.add(den); tau.add(t); energy.add(er); flux.add(f); speed.add(v);
@@ -73,8 +73,8 @@ struct Stats {
         raw.add(eth); nonpositive_raw += eth <= 0; tracer += fallback;
         const double reduced_flux = f / (c*er);
         reduced.add(reduced_flux);
-        temp_tau.add(kelvin*heat/den);
-        temp.add(kelvin*(fallback ? heat : eth)/den);
+        temp_tau.add(kelvin*mu*(heat/den));
+        temp.add(kelvin*mu*((fallback ? heat : eth)/den));
         unphysical_flux += reduced_flux > 1+1e-12;
         superluminal += v >= 1;
     }
@@ -107,23 +107,33 @@ int main(int argc, char** argv) try {
           && number("hydro") && number("gravity") && number("radiation")
           && real("code_to_g")==1 && real("code_to_cm")==1 && real("code_to_s")==1,
           "Expected a 5-species CGS DWD checkpoint with WD EOS, hydro, gravity and radiation");
-    for (auto name : {"atomic_mass", "atomic_number", "X", "Z"}) {
-        double x[5];
+    auto read_species = [&](const char* name, double (&x)[5]) {
 #ifndef NDEBUG
         fill_n(x, 5, numeric_limits<double>::signaling_NaN());
 #endif
         check(DBGetVarType(file.get(),name)==DB_DOUBLE && DBGetVarLength(file.get(),name)==5
               && DBReadVar(file.get(),name,x)==0, name);
-        const string key(name);
-        const double expected = key=="atomic_mass" ? 12 : key=="atomic_number" ? 6 : key=="Z" ? 1 : 0;
-        for (auto val : x) check(val==expected, "Expected carbon composition");
+    };
+    double mass[5], charge[5], hydrogen[5], metals[5];
+    read_species("atomic_mass",mass);
+    read_species("atomic_number",charge);
+    read_species("X",hydrogen);
+    read_species("Z",metals);
+    bool carbon = true, layered = true;
+    for (int i=0; i<5; ++i) {
+        const bool core = i==0 || i==2;
+        carbon &= mass[i]==12 && charge[i]==6 && hydrogen[i]==0 && metals[i]==1;
+        layered &= abs(mass[i]-(core ? 96./7 : 4))<1.e-12 && abs(charge[i]-(core ? 48./7 : 2))<1.e-12
+                   && hydrogen[i]==0 && metals[i]==(core ? 1 : 0);
     }
+    check(carbon || layered, "Expected carbon or CO/He/CO/He/He composition");
     const double A=real("wd_eos_a"), B=real("wd_eos_b");
     unique_ptr<DBmultimesh, decltype(&DBFreeMultimesh)> mesh(DBGetMultimesh(file.get(), "quadmesh"), DBFreeMultimesh);
     check(mesh && mesh->nblocks>0 && mesh->nblocks==number("leaf_count"), "Bad leaf count");
     Stats all, stellar, filler;
     long long nonfinite=0, nonpositive=0, negative_species=0;
-    long double volume=0;
+    long double volume=0, primary_core=0, primary_env=0, donor_core=0, donor_env=0;
+    double min_dx=numeric_limits<double>::infinity();
     File data(nullptr,DBClose);
     string last;
     for (int i=0; i<mesh->nblocks; ++i) {
@@ -142,7 +152,9 @@ int main(int argc, char** argv) try {
             auto x=static_cast<double*>(q->coords[j]);
             auto m=q->dims[j]-1;
             check(m>0 && x && x[m]>x[0], ref);
-            n*=m; dv*=(x[m]-x[0])/m;
+            const double dx=(x[m]-x[0])/m;
+            min_dx=min(min_dx,dx);
+            n*=m; dv*=dx;
         }
         volume+=n*dv;
         auto read=[&](const char* name) {
@@ -163,28 +175,46 @@ int main(int argc, char** argv) try {
             const double t=u(9), er=u(10);
             negative_species += min({u(0),u(1),u(2),u(3),vac}) < 0;
             if (rho<=0 || t<=0 || er<=0) { ++nonpositive; continue; }
+            // Same ion plus electron count as mean_ion_weight, including filler.
+            double particles=0;
+            for (int k=0; k<5; ++k) particles+=u(k)*(charge[k]+1)/mass[k];
+            const double mu=rho/particles;
             const double inv=1/rho, vx=u(5)*inv, vy=u(6)*inv, vz=u(7)*inv;
             const double eth=u(8)-.5*vx*vx*rho-.5*vy*vy*rho-.5*vz*vz*rho-cold(rho,A,B);
             const double heat=pow(t,5./3), f=hypot(u(11),u(12),u(13)), v=hypot(vx,vy,vz)/c;
-            if (!(isfinite(eth) && isfinite(heat) && isfinite(f) && isfinite(v)
+            if (!(isfinite(mu) && mu>0 && isfinite(eth) && isfinite(heat) && isfinite(f) && isfinite(v)
                   && isfinite(heat/rho) && isfinite(eth/rho) && isfinite(f/(c*er)))) { ++nonfinite; continue; }
+            primary_core+=u(0)*dv; primary_env+=u(1)*dv;
+            donor_core+=u(2)*dv; donor_env+=u(3)*dv;
             for (auto s : {&all, a+b>vac ? &stellar : &filler})
-                s->add(dv,a,b,vac,t,rho,u(8),eth,heat,er,f,v,eth<sw2*u(8));
+                s->add(dv,a,b,vac,t,rho,u(8),eth,heat,er,f,v,eth<sw2*u(8),mu);
         }
     }
     const double box=2*real("xscale");
     check(abs(volume/(box*box*box)-1)<1.e-11, "Leaf volumes do not sum to domain volume");
     const bool valid= !nonfinite && !nonpositive && !negative_species && !all.unphysical_flux
                       && !all.superluminal && all.primary>0 && all.donor>0 && all.temp.lo>0;
+    auto layers=[](const char* name, long double core, long double env) {
+        const long double total=core+env;
+        cout << ",\n  \"" << name << "_core_msun\": " << core/solar
+             << ", \"" << name << "_envelope_msun\": " << env/solar
+             << ", \"" << name << "_core_fraction\": ";
+        if (total>0) cout << core/total; else cout << "null";
+        cout << ", \"" << name << "_envelope_fraction\": ";
+        if (total>0) cout << env/total; else cout << "null";
+    };
     cout << setprecision(17) << boolalpha << "{\n  \"m1_admissible\": " << valid
          << ", \"positive_gas_energy\": " << (all.gas.lo > 0 && !nonfinite && !nonpositive)
-         << ", \"leaves\": " << mesh->nblocks
+         << ", \"composition\": \"" << (carbon ? "carbon" : "CO/He/CO/He/He") << "\""
+         << ", \"leaves\": " << mesh->nblocks << ", \"min_dx_cm\": " << min_dx
          << ", \"steps\": " << number("step_count") << ", \"time_s\": " << real("cgs_time") << ", \"orbits\": " << real("rotational_time")
          << ", \"omega_s_inv\": " << real("omega") << ", \"dual_energy_sw2\": " << sw2
          << ",\n  \"nonfinite_cells\": " << nonfinite << ", \"nonpositive_rho_tau_er_cells\": " << nonpositive
          << ", \"negative_species_cells\": " << negative_species
-         << ",\n  \"primary_msun\": " << all.primary/solar << ", \"donor_msun\": " << all.donor/solar
-         << ",\n  \"all\": "; all.print();
+         << ",\n  \"primary_msun\": " << all.primary/solar << ", \"donor_msun\": " << all.donor/solar;
+    layers("primary",primary_core,primary_env);
+    layers("donor",donor_core,donor_env);
+    cout << ",\n  \"all\": "; all.print();
     cout << ",\n  \"stellar_majority\": "; stellar.print();
     cout << ",\n  \"filler_at_least_half\": "; filler.print();
     cout << "\n}\n";
