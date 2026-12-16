@@ -61,6 +61,13 @@ quadratic test below at τ = 10,000, the measured ratio D / (c / 3χ)
 changes from 0.929551 to 0.999709. This spatial correction leaves the
 M1 eigenvalues, anisotropic pressure and optically thin faces unchanged.
 
+[Audit et al. (2002), below equation 52](https://arxiv.org/pdf/astro-ph/0206281#page=13)
+also weight the centered pressure by 1 − ε², with ε the cell mean
+free path divided by the cell width in the thick limit. They blend the
+full HLLE pressure flux and modify the wave speeds. Here only the
+isotropic term uses the blended energy. The two choices agree to leading
+order when P approaches E/3.
+
 Use w = 1 for τ ≤ 1 or if the brighter cell's flux magnitude exceeds c
 times the fainter cell's energy. Apply the
 same safeguard if |ΔE|/18 exceeds the fainter cell's energy. That is the

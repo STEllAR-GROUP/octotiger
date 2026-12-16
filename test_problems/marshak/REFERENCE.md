@@ -9,9 +9,51 @@ unchanged external file `octotiger-testdata/marshak.silo` still supplies
 the other fields and mesh. Its SHA-256 is
 `44ea1b592dccc4805f938f84fd43cf39d20d4152b994e7e9cb991396463eaa1f`.
 
-## PD-ARS regression
+## Van Leer PLM regression
 
-The current `profile.dat` records the default full-speed [PD-ARS
+Revision `84535098a` replaces the PPM traces and nine quadrature points
+with one pair of linear van Leer traces at each face center. At the cell
+depth of 6.25 the isotropic pressure also tends toward the arithmetic
+average of neighboring pressures on resolved faces. Both changes affect
+the discrete front and the timestep sequence. The new `profile.dat`
+records the result at t = 1. The previous PPM profile remains available
+in `fa00d7bc7`.
+
+On MrCharlie both revisions ran the same scalar test with four workers,
+GCC 13, Release, C++20, native architecture, FP contraction off, 8³
+interiors and 15 fields. The following commands use the same
+`marshak.ini` and compare the same zones with the same criterion
+`|new − ref| > 1e−12 (1 + |new| + |ref|)`. Run them on each solver
+revision with its own build directory and again with the new reference.
+
+~~~sh
+cmake --build "$BUILD" --target radiation_tests
+ctest --test-dir "$BUILD" --output-on-failure -R '^test_problems.cpu.marshak.diff$'
+ctest --test-dir "$BUILD" -V -R 'marshak[.]imex$'
+~~~
+
+Each entry gives the number of mismatches out of 32,768 and maximum
+absolute error against the PPM reference.
+
+| Field | Before | After |
+|---|---:|---:|
+| egas | 0 / 0 | 12,288 / 0.350369 |
+| tau | 0 / 0 | 18,432 / 0.175260 |
+| er | 0 / 0 | 12,288 / 0.360067 |
+| fx | 0 / 0 | 12,288 / 0.090260 |
+
+The new columns come from the same four leaves described below, with
+17 significant digits. All transverse copies agree exactly. Both the
+new profile and the unchanged external SILO comparison passed. This
+is a discrete regression check. The separate [IMEX test](imex.cpp)
+measures diffusivity at depth 10,000 against c/(3χ). It gives 0.999268
+on a slope, 0.999709 at a cell-centered maximum and 0.999861 at a
+face-centered maximum. The [transport test](transport.cpp) checks the
+van Leer traces against a hand-computed streaming face.
+
+## Previous PD-ARS regression
+
+The previous `profile.dat` records the default full-speed [PD-ARS
 update](PD-ARS.md) in `bbf0fb855`. An optically thick Marshak cell in
 this case has χ_R Δx = 6.25. The split integrator lets pressure gradients
 build flux throughout the explicit interval before drag acts. The new
