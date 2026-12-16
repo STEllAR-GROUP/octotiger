@@ -7,7 +7,7 @@
 # Star
 ##############################################################################
 
-# The step-11 ul and vl references and final snapshot come from one LEGACY run.
+# The step-11 references and final snapshot come from one LEGACY run.
 # See ipr_reference.md for the outflow controls and reproduction commands.
 
 function(test_star_scenario test_name test_log_file kernel_parameters)
@@ -21,17 +21,17 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_dt_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_dt_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.352407e.00, dt: 6.715320e-01")
+  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.386711e.00, dt: 6.749855e-01")
 
   add_test(NAME ${test_name}.TS11_a_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_a_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "a: 9.307077e-01")
+  PASS_REGULAR_EXPRESSION "a: 9.259458e-01")
 
   add_test(NAME ${test_name}.TS11_ur_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ur_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ur: 1.680619e-02")
+  PASS_REGULAR_EXPRESSION "ur: 1.705184e-02")
 
   add_test(NAME ${test_name}.TS11_ul_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ul_regex PROPERTIES
@@ -41,7 +41,7 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_vr_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vr_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vr: 6.075094e-02")
+  PASS_REGULAR_EXPRESSION "vr: 6.542483e-02")
 
   add_test(NAME ${test_name}.TS11_vl_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vl_regex PROPERTIES

@@ -2,10 +2,10 @@
 
 The LEGACY [IPR star test](CMakeLists.txt) checks the state sampled on
 the face that limits the timestep. The [flux kernel](../../octotiger/unitiger/hydro_impl/flux.hpp)
-records a reconstructed state in `ts.ul`. The [step log](../../src/node_server_actions_3.cpp)
-prints its density as `ul` and its momentum magnitude divided by density
-as `vl`. A change in the selected face can change both values even when
-the printed timestep and maximum wave speed stay the same.
+records the maximum wave speed `a` on that face and two reconstructed
+states. The [step log](../../src/node_server_actions_3.cpp) reports their
+densities as `ur` and `ul` and their speeds (momentum magnitude divided by
+density) as `vr` and `vl`, respectively.
 
 ## Why the references changed
 
@@ -22,9 +22,32 @@ Two flux corrections separate the original reference from the new one.
 
 All runs used [star.ini](star.ini) and started with identical values for
 the ten fields checked by the SILO test. We used the same Silo browser
-settings (`-x 1.0 -R 1.0e-11`) for all comparisons. Of the three reference sets,
-only the one in the last column passed both TS11 checks and the
-`star_with_eos_ipr.silo` comparison in each row.
+settings (`-x 1.0 -R 1.0e-11`) for all comparisons.
+
+### Time, wave speed and sampled state
+
+The `TS11_dt_regex` check covers both elapsed simulation time `t` and the
+last timestep `dt`. The other three checks cover `a`, `ur` and `vr`.
+Restoring just the pre-#521 flux on `e05b73816` reproduced all four old
+expectations. With the shared potential, the gas energy update changed
+the reconstructed flow and the wave speed. All four old checks failed
+and all four updated checks passed. These four expectations match
+[PR #526](https://github.com/STEllAR-GROUP/octotiger/pull/526). The
+subsequent outflow fix left these numbers unchanged at printed precision.
+
+| Solver | `t` | `dt` | `a` | `ur` | `vr` |
+| --- | --- | --- | --- | --- | --- |
+| `e05b73816` with pre-#521 flux | `7.352407e+00` | `6.715320e-01` | `9.307077e-01` | `1.680619e-02` | `6.075094e-02` |
+| `e05b73816`, `09daf86fb` and `503cb23fa` | `7.386711e+00` | `6.749855e-01` | `9.259458e-01` | `1.705184e-02` | `6.542483e-02` |
+
+The lower wave speed allows a longer timestep. Both rows satisfy the
+CFL condition for the limiting cell to the printed precision, with
+`dt × a ≈ 0.4 × 1.5625 = 0.625`. The change in `t` accumulates across steps.
+
+### `ul`, `vl` and the final snapshot
+
+Only the reference set in the last column passed the `ul` and `vl`
+checks and the `star_with_eos_ipr.silo` comparison for each row.
 
 | Solver | `ul` | `vl` | Leaves with net inflow | Passing reference |
 | --- | --- | --- | --- | --- |
@@ -41,13 +64,16 @@ For example, the SILO comparison against #526 reported 38,960 differences
 in gas energy. The ten final fields matched bit for bit between
 `09daf86fb` and `503cb23fa`.
 
-An independent CPU Release run passed `TS11_ul_regex`, `TS11_vl_regex`
-and `diff` with the updated references. All ten final fields matched the
-new snapshot bit for bit. The simulation and cleanup also passed (5/5).
+## Verification
+
+A fresh grid-8 CPU Release run passed all 10 IPR tests, including the
+simulation, all seven step-11 checks, the SILO comparison and cleanup.
+All seven expressions matched the step-11 line itself. The ten final
+fields matched the pinned snapshot bit for bit.
 
 ## Reproduction
 
-For the first row, use a disposable checkout of `e05b73816` and restore
+For the pre-#521 control, use a disposable checkout of `e05b73816` and restore
 only the two hydro flux headers from `de83c674b`, the first parent of #521.
 
 ```sh
@@ -70,7 +96,7 @@ cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-march=nativ
 cmake --build "$build" --target octotiger -j2
 export HPX_NUM_WORKER_THREADS=3 OMP_NUM_THREADS=1
 ctest --test-dir "$build" -j1 --no-tests=error \
-  -R '^test_problems\.cpu\.star\.eos_ipr\.legacy\.(TS11_(ul|vl)_regex|diff)$'
+  -R '[Ii][Pp][Rr]'
 ```
 
 To retain the outputs, add `-FC '.*'` to CTest. This keeps
