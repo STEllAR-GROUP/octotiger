@@ -160,6 +160,9 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 		std::vector<real> &sz, std::vector<real> const &rho, real dt, bool predictor, bool use_tracer) {
 	PROFILE();
 	integer const d = H_BW - RAD_BW;
+	if (static_radiation(opts().problem)) {
+		return radiation_static::exchange(U, rho, egas, tau, dt, predictor);
+	}
 	// Retardation affects transport only. The implicit solve exchanges F/c^2.
 	real const clightinv = INVERSE(physcon().c);
 	real const fgamma = grid::get_fgamma();
@@ -261,9 +264,11 @@ void node_server::compute_radiation(real dt, real omega) {
 	// Covered cells receive restricted moments at every stage. Their
 	// averaged gas energies do not represent a local material temperature.
 	const bool couple = opts().rad_implicit && !is_refined;
-	const bool variable_depth = pd && opts().rad_implicit && opts().problem != MARSHAK;
-	const real uniform_chi = pd && couple && !variable_depth ? MARSHAK_OPAC : 0.0;
-	if (couple) {
+	const bool pulse = opts().problem == RADIATION_GAUSSIAN_PULSE;
+	const bool variable_depth = pd && opts().rad_implicit && opts().problem != MARSHAK && !pulse;
+	const real uniform_chi = pd && couple && !variable_depth ?
+		(pulse ? radiation_static::gaussian_chi : MARSHAK_OPAC) : 0.;
+	if (couple && !static_radiation(opts().problem)) {
 		rgrid.compute_mmw(grid_ptr->U);
 	}
 	const real half_width = grid::get_scaling_factor();
@@ -284,6 +289,25 @@ void node_server::compute_radiation(real dt, real omega) {
 	auto &sy = grid_ptr->get_field(sy_i);
 	auto &sz = grid_ptr->get_field(sz_i);
 
+	// A leaf intersects at most one of the eight source cells except
+	// at level zero. Determine the small source box once per hydro step.
+	std::array<int, NDIM> first, last;
+	bool inject = !is_refined && opts().problem == ENSMAN_HEATING;
+	if (inject) {
+		const auto& x = grid_ptr->get_X();
+		for (int d = 0; d < NDIM; ++d) {
+			const auto start = hindex(H_BW, H_BW, H_BW);
+			first[d] = INX;
+			last[d] = 0;
+			for (int i = 0; i < INX; ++i) {
+				if (std::abs(x[d][start + H_DN[d] * i]) < rgrid.dx) {
+					first[d] = std::min(first[d], i);
+					last[d] = i + 1;
+				}
+			}
+			inject &= first[d] < last[d];
+		}
+	}
 	if (couple && !pd) {
 		rgrid.rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
@@ -308,6 +332,10 @@ void node_server::compute_radiation(real dt, real omega) {
 							constexpr integer d = H_BW - RAD_BW;
 							const auto h = hindex(i + d, j + d, k + d);
 							const auto r = rindex(i, j, k);
+							if (ensman_sphere(opts().problem)) {
+								t[r] = rgrid.dx * radiation_static::sphere_extinction(rho[h]);
+								continue;
+							}
 							const real inv = INVERSE(rho[h]);
 							const real heat = octotiger::radiation::detail::thermal_energy(rho[h],
 								sx[h] * inv, sy[h] * inv, sz[h] * inv, egas[h], tau[h], gamma, step != 0);
@@ -344,6 +372,13 @@ void node_server::compute_radiation(real dt, real omega) {
 			rgrid.compute_flux(omega, uniform_chi, depths);
 			GET(exchange_rad_flux_corrections());
 			rgrid.advance(this_dt, beta);
+			if (inject) {
+				const real gain = beta * this_dt * radiation_static::heating_source(rgrid.dx);
+				for (int i = first[0]; i < last[0]; ++i)
+					for (int j = first[1]; j < last[1]; ++j)
+						for (int k = first[2]; k < last[2]; ++k)
+							rgrid.U[rad_grid::er_i][rindex(i + RAD_BW, j + RAD_BW, k + RAD_BW)] += gain;
+			}
 			if (pd && couple) {
 				rgrid.rad_imp(egas, tau, sx, sy, sz, rho, beta * this_dt, rk == 0, rk != 0 || step != 0);
 			}
@@ -486,6 +521,12 @@ void rad_grid::advance(real dt, real beta) {
 }
 
 void rad_grid::set_physical_boundaries(geo::face face, real t) {
+	if (radiation_shock(opts().problem)) {
+		return radiation_shock_rad_boundary(U, face);
+	}
+	if (opts().problem == RADIATION_GAUSSIAN_PULSE) {
+		return radiation_static::reflect(U, face);
+	}
 	if (face == geo::FXM && opts().problem == MARSHAK) {
 		// The incident wave is uniform across the entire x-minus face.
 		real energy = 1.0e-10;

@@ -10,6 +10,8 @@
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/safe_math.hpp"
+#include "octotiger/test_problems/radiation/static.hpp"
+#include "octotiger/test_problems/radiation/shocks.hpp"
 
 template<class U>
 U temperature(U rho, U e, U mmw) {
@@ -25,6 +27,12 @@ U kappa_R(U rho, U e, U mmw, real X, real Z) {
 	if (opts().problem == MARSHAK) {
 		return MARSHAK_OPAC;
 	}
+	const auto p = opts().problem;
+	if (radiation_shock(p)) return rho * shock_opacity;
+	if (static_radiation(p)) {
+		return p == RADIATION_GAUSSIAN_PULSE ? U(radiation_static::gaussian_chi) :
+			rho * radiation_static::sphere_extinction(1.);
+	}
 	const U T = temperature(rho, e, mmw);
 	const real cm = opts().code_to_cm;
 	const U rho_cgs = rho * (opts().code_to_g / (cm * cm * cm));
@@ -39,6 +47,12 @@ template<class U>
 U kappa_p(U rho, U e, U mmw, real X, real Z) {
 	if (opts().problem == MARSHAK) {
 		return MARSHAK_OPAC;
+	}
+	const auto p = opts().problem;
+	if (radiation_shock(p)) return rho * shock_opacity;
+	if (static_radiation(p)) {
+		return p == RADIATION_GAUSSIAN_PULSE ? U(0.) :
+			rho * (radiation_static::absorption_fraction(p) * radiation_static::sphere_extinction(1.));
 	}
 	const U T = temperature(rho, e, mmw);
 	const real cm = opts().code_to_cm;

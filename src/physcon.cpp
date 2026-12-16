@@ -65,7 +65,10 @@ void these_units(real &m, real &l, real &t, real &k) {
 	real m1, l1, t1, k1;
 	real kb = kbcgs;
 	real A, B, G;
-	if (opts().radiation && opts().eos == WD && !opts().restart_filename.empty()) {
+	if (ensman_sphere(opts().problem) || radiation_shock(opts().problem)) {
+		// The Ensman initial data, boundary values and extinction are in CGS.
+		m = l = t = k = 1.;
+	} else if (opts().radiation && opts().eos == WD && !opts().restart_filename.empty()) {
 		// The checkpoint already records the units of its stored state.
 		m = opts().code_to_g;
 		l = opts().code_to_cm;
@@ -110,7 +113,7 @@ void these_units(real &m, real &l, real &t, real &k) {
 	}
 
 //	printf("%e %e %e %e\n", l, m, t, k);
-	if (opts().problem == MARSHAK) {
+	if (opts().problem == MARSHAK || opts().problem == RADIATION_GAUSSIAN_PULSE) {
 		opts().code_to_g = 1.0;
 		opts().code_to_s = 1.0;
 		opts().code_to_cm = 1.0;
@@ -139,7 +142,7 @@ void normalize_constants() {
 		printf("A = %e | B = %e | G = %e | kb = %e | c = %e | mh = %e | sigma = %e | h = %e\n", physcon().A, physcon().B, physcon().G, physcon().kb,
 				physcon().c, physcon().mh, physcon().sigma, physcon().h);
 	}
-	if (opts().problem == MARSHAK) {
+	if (opts().problem == MARSHAK || opts().problem == RADIATION_GAUSSIAN_PULSE) {
 		opts().code_to_g = 1.0;
 		opts().code_to_s = 1.0;
 		opts().code_to_cm = 1.0;

@@ -255,6 +255,11 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 		load_options_from_silo(opts().restart_filename);
 	}
+	if (radiation_benchmark(problem) && (!radiation || !rad_implicit || clight_retard != 1. ||
+			hydro != radiation_shock(problem) || gravity || eos != IDEAL || omega != 0.)) {
+		throw std::invalid_argument("M1 benchmarks require full-c implicit radiation, ideal gas, "
+			"zero rotation, no gravity and hydro enabled only for shocks");
+	}
 	n_fields = n_species + spc_i;
     if (opts().executors_per_gpu > 0 && opts().number_gpus == 0) {
         opts().number_gpus = 1;

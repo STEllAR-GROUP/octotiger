@@ -267,6 +267,8 @@ set(source_files
     src/radiation/transport_simd.cpp
     src/radiation/source_batch.cpp
     src/test_problems/marshak/marshak.cpp
+    src/test_problems/radiation/static.cpp
+    src/test_problems/radiation/shocks.cpp
     src/test_problems/rotating_star/rotating_star.cpp
     src/test_problems/sod/sod.cpp
     src/test_problems/sod/exact_sod.cpp

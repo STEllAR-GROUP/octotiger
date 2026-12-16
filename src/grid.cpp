@@ -17,6 +17,8 @@
 #include <hpx/modules/threading_base.hpp>
 
 #include "octotiger/radiation/rad_grid.hpp"
+#include "octotiger/test_problems/radiation/static.hpp"
+#include "octotiger/test_problems/radiation/shocks.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/future.hpp"
@@ -1758,7 +1760,15 @@ std::vector<std::pair<std::string, std::string>> grid::get_scalar_expressions() 
 					std::string("(1 + X) * 0.2 * T * T / ((T * T + 2.7e+11 * rho) * (1 + (T / 4.5e+8)^0.86))")));
 	rc.push_back(std::make_pair(std::string("sigma_xf"), std::string("4e+25*(1+X)*(Z+0.001)*rho*(T^(-3.5))")));
 	rc.push_back(std::make_pair(std::string("mfp"), std::string("1 / kappa_R")));
-	if (opts().problem == MARSHAK) {
+	if (radiation_benchmark(opts().problem)) {
+		const auto p = opts().problem;
+		const auto extinction = radiation_shock(p) ? hpx::util::format("{:.17e} * rho", shock_opacity) :
+			ensman_sphere(p) ? hpx::util::format("{:.17e} * rho", radiation_static::sphere_extinction(1.)) :
+			hpx::util::format("{:.17e}", radiation_static::gaussian_chi);
+		rc.emplace_back("kappa_R", extinction);
+		rc.emplace_back("kappa_P", radiation_shock(p) ? extinction :
+			hpx::util::format("{:.17e} * kappa_R", radiation_static::absorption_fraction(p)));
+	} else if (opts().problem == MARSHAK) {
 		rc.push_back(std::make_pair(std::string("kappa_R"), std::string("rho")));
 		rc.push_back(std::make_pair(std::string("kappa_P"), std::string("rho")));
 	} else {
@@ -1947,6 +1957,13 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 					for (integer field = 0; field != opts().n_fields; ++field) {
 						U[field][iii] = this_u[field];
 					}
+					if (radiation_benchmark(opts().problem) && i >= H_BW && i < H_BW + INX &&
+							j >= H_BW && j < H_BW + INX && k >= H_BW && k < H_BW + INX) {
+						constexpr int d = H_BW - RAD_BW;
+						for (int f = 0; f < NRF; ++f) {
+							rad_grid_ptr->set_field(this_u[opts().n_fields + f], f, i - d, j - d, k - d);
+						}
+					}
 				} else {
           std::cerr <<"Error: No problem specified\n";
           std::terminate();
@@ -1996,7 +2013,10 @@ void grid::init_z_field() {
 void grid::rad_init() {
 	rad_grid_ptr->set_dx(dx);
 	rad_grid_ptr->compute_mmw(U);
-	rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
+	// These problems supply all four independent initial moments.
+	if (!radiation_benchmark(opts().problem)) {
+		rad_grid_ptr->initialize_erad(U[rho_i], U[tau_i]);
+	}
 }
 
 // Clipping the ghost velocity still leaves an inward-moving interior state
@@ -2057,7 +2077,7 @@ timestep_t grid::compute_fluxes() {
     
 	auto step = launch_hydro_kernels(hydro, U, X, omega, F, opts().hydro_host_kernel_type,
 			opts().hydro_device_kernel_type, opts().max_gpu_executor_queue_length);
-	if (!opts().inflow_bc && !opts().reflect_bc && opts().problem != AMR_TEST) {
+	if (!opts().inflow_bc && !opts().reflect_bc && opts().problem != AMR_TEST && !radiation_shock(opts().problem)) {
 		// Only physical faces have a first ghost cell outside the domain.
 		for (int dim = 0; dim < NDIM; ++dim) {
 			if (xmin[dim] - HALF * dx < -scaling_factor) {
@@ -2133,6 +2153,9 @@ void grid::restore() {
 
 void grid::set_physical_boundaries(const geo::face &face, real t) {
 	PROFILE();
+	if (radiation_shock(opts().problem)) {
+		return radiation_shock_hydro_boundary(U, face);
+	}
 	const auto dim = face.get_dimension();
 	const auto side = face.get_side();
 	const integer dni = dim == XDIM ? H_DNY : H_DNX;

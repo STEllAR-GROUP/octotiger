@@ -24,7 +24,21 @@
  COMMAND_LINE_ENUM(eos_type,IDEAL,WD);
  */
 
-COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION);
+COMMAND_LINE_ENUM(problem_type, DWD, SOD, BLAST, NONE, SOLID_SPHERE, STAR, MOVING_STAR, RADIATION_TEST, ROTATING_STAR, MARSHAK, AMR_TEST, ADVECTION,
+    RADIATION_GAUSSIAN_PULSE, ENSMAN_HEATING, ENSMAN_COOLING, SUBCRITICAL_SHOCK, SUPERCRITICAL_SHOCK);
+
+constexpr bool radiation_shock(problem_type p) {
+	return p == SUBCRITICAL_SHOCK || p == SUPERCRITICAL_SHOCK;
+}
+constexpr bool ensman_sphere(problem_type p) {
+	return p == ENSMAN_HEATING || p == ENSMAN_COOLING;
+}
+constexpr bool static_radiation(problem_type p) {
+	return p == RADIATION_GAUSSIAN_PULSE || ensman_sphere(p);
+}
+constexpr bool radiation_benchmark(problem_type p) {
+	return static_radiation(p) || radiation_shock(p);
+}
 
 COMMAND_LINE_ENUM(eos_type, IDEAL, WD, IPR);
 

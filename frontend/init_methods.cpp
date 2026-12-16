@@ -66,6 +66,8 @@
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/problem.hpp"
+#include "octotiger/test_problems/radiation/static.hpp"
+#include "octotiger/test_problems/radiation/shocks.hpp"
 #include "octotiger/test_problems/amr/amr.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/rotating_star.hpp"
@@ -463,6 +465,11 @@ void init_problem(void) {
         set_problem(amr_test);
         set_refine_test(refine_test_moving_star);
         set_refine_test(refine_test_amr);
+    } else if (radiation_benchmark(opts().problem)) {
+        grid::set_fgamma(5.0 / 3.0);
+        set_analytic(nullptr);
+        set_problem(radiation_shock(opts().problem) ? radiation_shock_init : radiation_static_init);
+        set_refine_test(refine_test_marshak);
     } else if (opts().problem == MARSHAK) {
         grid::set_fgamma(5.0 / 3.0);
         set_analytic(nullptr);
