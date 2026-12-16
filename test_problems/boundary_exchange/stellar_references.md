@@ -188,3 +188,37 @@ above with the pinned data and run without a loader override.
 ctest --test-dir "$BUILD" --no-tests=error --parallel 1 \
   -R 'wd_equilibrium|wdeos_sound_speed' --output-on-failure
 ```
+
+## Isolating CPU power rounding in the cold model
+
+The scalar `asinh` fix at `a8e6331f7` resolves the initial gas energy
+difference. Changing just scalar `pow` from glibc 2.39 to 2.28 during
+a MrCharlie replay of that commit still changed the evolved result.
+The cold EOS uses the binary64 exponent `1.0 / 3.0` for density,
+5 for small arguments, and the adiabatic index and its inverse for
+thermal energy conversion. All four returned different results for
+some operands. For example, at `0x1.373f556b86f47p-5` raised to
+`1.0 / 3.0`, the modern library returned `0x1.583f94c68d0ffp-2`,
+one unit in the last place below the older library.
+
+| MrCharlie CPU replay with the same grid-8 input and data at `ebf882638` | Initial differences in bits | Final differences in bits | SILO difference lines at 1e-12 |
+|---|---:|---:|---:|
+| `a8e6331f7` with system glibc 2.39 | 0 | 0 | 0 |
+| `a8e6331f7` with only glibc 2.28 pow | 0 | 1,601,116 | 119,770 |
+| Reproducible WD powers with either library | 0 | 0 | 0 |
+
+The initial comparison uses the native run. The final comparison
+uses the published reference, with 4,341,760 supported values in each
+snapshot. The ten physics checks passed throughout. The glibc 2.28
+numbers are from an isolated replay using Ubuntu 2.28-0ubuntu1
+`libm-2.28.so`, SHA256
+`9f12319bfc491e12a0fb944d517b4e3496b02e2d91b5f124db12fefde12f519c`.
+The archived implementation was substituted only for scalar `pow` in
+the solver. The comparisons and other checks used the native runtime.
+
+Strict CPU builds use the [same evaluation order](../../third_party/arm/README.md)
+for the scalar WD powers on both libraries. This targets
+reproducibility within binary64 accuracy. At some nearly halfway
+arguments the older result is closer to the exact mathematical value.
+The unchanged CTest command above runs the pressure and power checks,
+model, three-step evolution, snapshot and physics comparisons.

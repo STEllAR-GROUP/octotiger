@@ -7,7 +7,7 @@ add_hpx_executable(wdeos_sound_speed_test
   DEPENDENCIES octolib
   SOURCES wdeos_sound_speed.cpp)
 
-if(TARGET octotiger_wd_asinh)
+if(TARGET octotiger_wd_math)
   # Evaluate the cancellation-sensitive scalar checks in the same order as the initializer.
   octotiger_require_strict_fp(wdeos_sound_speed.cpp)
 endif()

@@ -16,7 +16,7 @@
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
 #include "octotiger/profiler.hpp"
-#include "octotiger/wd_asinh.hpp"
+#include "octotiger/wd_math.hpp"
 
 template<int NDIM>
 int physics<NDIM>::field_count() {
@@ -27,7 +27,7 @@ template<int NDIM>
 safe_real physics<NDIM>::deg_pres(safe_real x) {
 	safe_real p;
 	if (x < 0.001) {
-		p = 1.6 * A_ * std::pow(x, 5);
+		p = 1.6 * A_ * octotiger_wd_pow(x, 5);
 	} else {
 		p = A_ * (x * (2 * x * x - 3) * std::sqrt(x * x + 1) + 3 * octotiger_wd_asinh(x));
 	}
@@ -75,13 +75,13 @@ void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v
 	const auto rhoinv = INVERSE(rho);
 	double hdeg = 0.0, pdeg = 0.0, edeg = 0.0, dpdeg_drho = 0.0;
 	if (A_ != 0.0) {
-		const auto x = std::pow(rho / B_, 1.0 / 3.0);
+		const auto x = octotiger_wd_pow(rho / B_, 1.0 / 3.0);
 		hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
 		pdeg = deg_pres(x);
 		if (x > 0.001) {
 			edeg = rho * hdeg - pdeg;
 		} else {
-			edeg = 2.4 * A_ * std::pow(x, 5);
+			edeg = 2.4 * A_ * octotiger_wd_pow(x, 5);
 		}
 		dpdeg_drho = 8.0 / 3.0 * A_ / B_ * x * x / std::sqrt(x * x + 1.0);
 	}
@@ -133,7 +133,7 @@ void physics<NDIM>::to_prim(std::vector<safe_real> u, safe_real &p, safe_real &v
 		}
 	} else { // WD or ideal eos
                 if (ein <= de_switch_1 * u[egas_i]) {
-                        ein = POWER(u[tau_i], fgamma_);
+                        ein = A_ != 0.0 ? octotiger_wd_pow(u[tau_i], fgamma_) : POWER(u[tau_i], fgamma_);
                 }
                 const double dp_drho = dpdeg_drho + (fgamma_ - 1.0) * ein * rhoinv;
                 const double dp_deps = (fgamma_ - 1.0) * rho;
@@ -184,7 +184,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
 	for (auto i : is) {
 		double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
 		if (A_ != 0.0) {
-			const auto x = std::pow(U[rho_i][i] / B_, 1.0 / 3.0);
+			const auto x = octotiger_wd_pow(U[rho_i][i] / B_, 1.0 / 3.0);
 			hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
 			pdeg = deg_pres(x);
 			edeg = U[rho_i][i] * hdeg - pdeg;
@@ -213,7 +213,7 @@ void physics<NDIM>::post_process(hydro::state_type &U, const hydro::x_type &X, s
                         int it_num = 0;
                         U[tau_i][i] = pres_IPR(t0, 1.0, IPR_IC_ * rho / (mu_avg * ein * (fgamma_ - 1.0)), IPR_RC_ / ein, it_num, IPR_NR_tol, IPR_NR_maxiter);
 		} else if (ein > de_switch_2 * egas_max) {
-			U[tau_i][i] = POWER(ein, 1.0 / fgamma_);
+			U[tau_i][i] = A_ != 0.0 ? octotiger_wd_pow(ein, 1.0 / fgamma_) : POWER(ein, 1.0 / fgamma_);
 		}
 		if (rho_sink_radius_ > 0.0) {
 			double r = 0.0;
@@ -407,7 +407,7 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 				const auto rhoinv = 1.0 / U[rho_i][i];
 				double hdeg = 0.0, pdeg = 0.0, edeg = 0.0;
 				if (A_ != 0.0) {
-					const auto x = std::pow(rho / B_, 1.0 / 3.0);
+					const auto x = octotiger_wd_pow(rho / B_, 1.0 / 3.0);
 					hdeg = 8.0 * A_ / B_ * (std::sqrt(x * x + 1.0) - 1.0);
 					pdeg = deg_pres(x);
 					edeg = rho * hdeg - pdeg;
@@ -419,7 +419,7 @@ const std::vector<std::vector<safe_real>>& physics<NDIM>::find_contact_discs(con
 				auto ein = U[egas_i][i] - ek - edeg;
 				if (ein < de_switch_1 * U[egas_i][i]) {
 					//	printf( "%e\n", U[tau_i][i]);
-					ein = pow(U[tau_i][i], fgamma_);
+					ein = A_ != 0.0 ? octotiger_wd_pow(U[tau_i][i], fgamma_) : pow(U[tau_i][i], fgamma_);
 				}
 				P[i] = (fgamma_ - 1.0) * ein + pdeg;
 			}

@@ -12,7 +12,7 @@
 #include "octotiger/real.hpp"
 #include "octotiger/safe_math.hpp"
 #include "octotiger/space_vector.hpp"
-#include "octotiger/wd_asinh.hpp"
+#include "octotiger/wd_math.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -24,10 +24,10 @@ real roe_fluxes(hydro_state_t<std::vector<real>> &F, hydro_state_t<std::vector<r
 		const std::vector<space_vector> &X, real omega, integer dimension, real dx);
 
 inline real ztwd_pressure(real d, real A = physcon().A, real B = physcon().B) {
-	const real x = POWER(d / B, 1.0 / 3.0);
+	const real x = octotiger_wd_pow(d / B, 1.0 / 3.0);
 	real p;
 	if (x < 0.01) {
-		p = 1.6 * A * POWER(x, 5);
+		p = 1.6 * A * octotiger_wd_pow(x, 5);
 	} else {
 		p = A * (x * (2.0 * x * x - 3.0) * SQRT(x * x + 1.0) + 3.0 * octotiger_wd_asinh(x));
 	}
@@ -47,7 +47,7 @@ inline real ztwd_enthalpy(real d, real A = physcon().A, real B = physcon().B) {
 		abort();
 	}
 #endif
-	const real x = pow(d / B, 1.0 / 3.0);
+	const real x = octotiger_wd_pow(d / B, 1.0 / 3.0);
 	real h;
 	if (x < 0.01) {
 		h = 4.0 * A / B * sqr(x);
@@ -58,9 +58,9 @@ inline real ztwd_enthalpy(real d, real A = physcon().A, real B = physcon().B) {
 }
 
 OCTOTIGER_FORCEINLINE real ztwd_energy(real d, real A = physcon().A, real B = physcon().B) {
-	const real x = pow(d / B, 1.0 / 3.0);
+	const real x = octotiger_wd_pow(d / B, 1.0 / 3.0);
 	if (x < 0.01) {
-		return 2.4 * A * POWER(x, 5);
+		return 2.4 * A * octotiger_wd_pow(x, 5);
 	} else {
 		return std::max(ztwd_enthalpy(d) * d - ztwd_pressure(d), real(0));
 
