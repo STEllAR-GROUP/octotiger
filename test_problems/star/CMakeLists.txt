@@ -7,7 +7,7 @@
 # Star
 ##############################################################################
 
-# The legacy IPR fixture supplies the step-11 expectations and final SILO reference.
+# See ../stellar_outflow.md for the step-11 face change and IPR snapshot.
 
 function(test_star_scenario test_name test_log_file kernel_parameters)
   # Run test
@@ -35,7 +35,7 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_ul_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ul_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ul: 1.705184e-02")
+  PASS_REGULAR_EXPRESSION "ul: 1.631183e-02")
 
   add_test(NAME ${test_name}.TS11_vr_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vr_regex PROPERTIES
@@ -45,7 +45,7 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_vl_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vl_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vl: 6.542483e-02")
+  PASS_REGULAR_EXPRESSION "vl: 4.069777e-02")
 
   # The two nested refinement regions each have six faces with 4 x 4
   # fine blocks per face. The physical domain boundary is excluded.
@@ -56,7 +56,7 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
 
   # Analyze test log file: silodiff 
   add_test(NAME ${test_name}.diff
-    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-11 -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-11 -E "${stellar_diff_exclusions}"
      "${OCTOTIGER_TESTDATA_DIR}/star_with_eos_ipr.silo" ${PROJECT_BINARY_DIR}/test_problems/star/final.silo.data/0.silo)
   set_tests_properties(${test_name}.diff PROPERTIES
     FIXTURES_REQUIRED ${test_name}

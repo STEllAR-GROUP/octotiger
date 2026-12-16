@@ -1,4 +1,10 @@
-# Grid-8 stellar references after the potential flux change
+# Grid-8 stellar references
+
+**For the combined build, see [the outflow and WD floor controls](stellar_outflow.md).**
+The combined fixes changed six diagnostic expectations and three snapshots
+relative to the shared-potential baseline documented below.
+
+## Shared-potential baseline on the FMM branch
 
 [PR #521](https://github.com/STEllAR-GROUP/octotiger/pull/521) changed the
 potential-energy flux at each face quadrature point. The previous HLL flux
@@ -8,7 +14,7 @@ species mass fluxes by the mean specific potential gives zero transport
 at zero mass flux. The [stationary-face and stellar checks](https://github.com/STEllAR-GROUP/octotiger/blob/6b1f5179f17977ca749d8b916460c22aee09fced/test_problems/wd_equilibrium/shared_potential.md)
 show the effect on heating and stellar profiles.
 
-The grid-8 log checks in `rotating_star/CMakeLists.txt` and
+On the FMM branch, the grid-8 log checks in `rotating_star/CMakeLists.txt` and
 `star/CMakeLists.txt` use the published expectations from
 [PR #526](https://github.com/STEllAR-GROUP/octotiger/pull/526) (`529ce8350`,
 test data `a5ba1b693`). The data include the three SILO files below and
@@ -44,7 +50,7 @@ identical physics metrics.
 
 ## Reproduce the comparison
 
-Use a disposable checkout at this reference update with the test-data
+Use a disposable checkout of `c27e599f7` with the test-data
 submodule initialized and both data commits available. The local run used
 GCC 13.3, HPX 2.0, Vc, shared Silo 4.12.1 and NumPy 1.26.4. A launcher
 selected the glibc 2.43 loader, libc and libm for the simulations on

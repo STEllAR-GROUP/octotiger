@@ -71,6 +71,10 @@ and is not itself a failure condition.
 
 ## Reference data
 
+The [combined grid-8 controls](../stellar_outflow.md#cold-wd-controls)
+separate the effects of enforcing outflow, bounding energy at the new
+density and making scalar WD arithmetic reproducible.
+
 The reference is the single-locality raw data file
 `run_grid8/final.silo.data/0.silo`, copied to the independent
 `octotiger-testdata` repository as `wd_equilibrium_1msun_grid8.silo`. Keep
