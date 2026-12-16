@@ -49,11 +49,33 @@ bool check_cold_absorption() {
     return true;
 }
 
+bool check_elastic_recoil() {
+    // Isolate the projection of a slightly super-streaming transport
+    // state. With zero source interval, only kinetic energy should change
+    // in the gas, even when that change exceeds the available heat.
+    const real c = physcon().c;
+    const real rho = 1.18e-12, E0 = 1.61e8, heat = 27.7;
+    real gas = heat;
+    space_vector beam(0.);
+    beam[0] = 1.002 * c * E0;
+    const auto state = octotiger::radiation::detail::implicit_radiation_step(
+        E0, gas, beam, space_vector(0.), rho, 12./7., 0., 1., 0.);
+    const real impulse = (beam[0] - state.second[0]) / (c * c);
+    const real work = .5 * impulse * impulse / rho;
+    if (!(work > heat && std::abs(gas - heat) < 1.e-7 &&
+          std::abs((E0 - state.first) - work) < 1.e-7 &&
+          std::abs(state.second[0] / (c * state.first) - 1.) < 1.e-14)) {
+        std::cerr << "Elastic recoil work=" << work << " heat=" << gas << '\n';
+        return false;
+    }
+    return true;
+}
+
 bool check_stiff_exchange() {
     // The root lies between adjacent representable values. No trial can
     // satisfy the residual tolerance, even with more bisection iterations.
     real accepted;
-    octotiger::radiation::detail::solve_energy_exchange(1., 1., [&](real de) {
+    octotiger::radiation::detail::solve_energy_exchange(1., 1., 1., [&](real de) {
         accepted = de;
         return 1.e20 * std::fma(3., de, -1.);
     });
@@ -147,7 +169,7 @@ int hpx_main() {
     physcon().kb = 1.380658e-16;
     physcon().mh = 1.6733e-24;
     grid::set_fgamma(5./3.);
-    const bool cold = check_cold_absorption();
+    const bool cold = check_cold_absorption() && check_elastic_recoil();
     hpx::finalize();
     return ok && cold ? 0 : 1;
 }

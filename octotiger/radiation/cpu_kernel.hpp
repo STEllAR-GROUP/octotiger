@@ -18,10 +18,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <limits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -30,7 +30,7 @@ namespace octotiger { namespace radiation {
         // Evaluating the residual also updates the trial gas and radiation
         // state. On return the most recent evaluation must be the accepted one.
         template <typename F>
-        void solve_energy_exchange(real gas, real radiation, F const& residual)
+        void solve_energy_exchange(real gas, real radiation, real heat, F const& residual)
         {
             constexpr real tolerance = 1.0e-9;
             auto evaluate = [&](real energy) {
@@ -45,7 +45,7 @@ namespace octotiger { namespace radiation {
             // At equilibrium zero exchange is already the solution, even
             // when the opacity makes the endpoint residuals arbitrarily large.
             const real initial = evaluate(radiation);
-            if (std::abs(initial) <= tolerance * radiation) {
+            if (std::abs(initial) <= tolerance * std::min(heat, radiation)) {
                 return;
             }
 
@@ -73,7 +73,7 @@ namespace octotiger { namespace radiation {
                     return;
                 }
                 const real f = evaluate(mid);
-                if (std::abs(f) <= tolerance * mid) {
+                if (std::abs(f) <= tolerance * std::min(heat, mid)) {
                     return;
                 }
                 if (f < 0) {
@@ -127,10 +127,18 @@ namespace octotiger { namespace radiation {
                 // |F| <= c E in the solve so the gas receives the momentum
                 // and the same recoil work enters the energy residual.
                 flux_scale = 1.0;
+                real recoil = 0.0;
                 if (flux2 > E * E) {
                     constexpr real margin = 1.0 - 8.0 * std::numeric_limits<real>::epsilon();
                     flux_scale = margin * E / std::sqrt(flux2);
-                    F *= flux_scale;
+                    // Treat the extra impulse as elastic. Its kinetic work
+                    // comes from radiation, not the cold gas heat reservoir.
+                    for (int d = 0; d < NDIM; ++d) {
+                        const real before = u0[d] + (F0[d] - F[d]);
+                        const real kick = (1.0 - flux_scale) * F[d];
+                        recoil += kick * (before + 0.5 * kick);
+                        F[d] *= flux_scale;
+                    }
                 }
                 for (int d = 0; d < NDIM; d++) {
                     const real du = F0[d] - F[d];
@@ -139,12 +147,12 @@ namespace octotiger { namespace radiation {
                     udotF += F[d] * u;
                 }
                 // Difference kinetic energies before adding the small thermal term.
-                ei = e0 - de - work;
+                ei = e0 - (de + work);
                 const real b = B(std::max(ei, real(0.0)));
-                return de + (kp * (E - b) + (kr - 2.0 * kp) * udotF);
+                return (de + recoil) + (kp * (E - b) + (kr - 2.0 * kp) * udotF);
             };
 
-            solve_energy_exchange(eg_t0, E0, residual);
+            solve_energy_exchange(eg_t0, E0, e0, residual);
             if (flux_scale < 1.0) {
                 static std::atomic<unsigned long long> limited{0};
                 const auto n = limited.fetch_add(1, std::memory_order_relaxed) + 1;
