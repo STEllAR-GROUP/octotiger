@@ -162,12 +162,51 @@ void fill_leaves(profile state) {
 }
 HPX_PLAIN_ACTION(fill_leaves, fill_leaves_action);
 
-void exchange_boundaries(bool radiation) {
+// Octant zero is refined, so the level-two leaves abut coarse leaves
+// on the three upper faces. Encode global cell indices to detect quadrant
+// swaps, reversed faces and incorrect conversion of chi*dx at refinement.
+static void check_optical_depth(node_server& node, const node_location& loc) {
+    auto rad = node.get_hydro_grid().get_rad_grid();
+    auto* depth = rad->begin_tau_exchange(node.refined());
+    const auto value = [&](int i, int j, int k, int ratio) {
+        const auto x = (INX * loc[0] + i - RAD_BW) / ratio;
+        const auto y = (INX * loc[1] + j - RAD_BW) / ratio;
+        const auto z = (INX * loc[2] + k - RAD_BW) / ratio;
+        return (1. + z + 2 * INX * (y + 2 * INX * x)) / ratio;
+    };
+    if (!node.refined()) {
+        for (int i = RAD_BW; i < RAD_BW + INX; ++i)
+            for (int j = RAD_BW; j < RAD_BW + INX; ++j)
+                for (int k = RAD_BW; k < RAD_BW + INX; ++k)
+                    depth[rindex(i, j, k)] = value(i, j, k, 1);
+    }
+    node.all_rad_bounds(0.);
+    rad->end_tau_exchange();
+    if (loc.level() != 2) return;
+    for (const auto face : geo::face::full_set()) {
+        if (loc.is_physical_boundary(face)) continue;
+        const bool coarse = face.get_side() == geo::PLUS && loc[face.get_dimension()] == 1;
+        std::array<integer, NDIM> lb, ub;
+        get_boundary_size(lb, ub, face.to_direction(), OUTER, INX, RAD_BW, 1);
+        for (int i = lb[0]; i < ub[0]; ++i)
+            for (int j = lb[1]; j < ub[1]; ++j)
+                for (int k = lb[2]; k < ub[2]; ++k)
+                    if (depth[rindex(i, j, k)] != value(i, j, k, coarse ? 2 : 1))
+                        throw std::runtime_error(coarse ? "Wrong coarse-fine optical depth" :
+                            "Wrong same-level optical depth");
+    }
+}
+
+enum class boundary_mode { energy, moments, optical_depth };
+
+void exchange_boundaries(boundary_mode mode) {
     std::vector<hpx::future<void>> pending;
     for (auto it = node_registry::begin(); it != node_registry::end(); ++it) {
         auto p = it->second.get_ptr().get();
-        pending.push_back(hpx::async([p, radiation] {
-            if (radiation) {
+        pending.push_back(hpx::async([p, mode, loc = it->first] {
+            if (mode == boundary_mode::optical_depth) {
+                check_optical_depth(*p, loc);
+            } else if (mode == boundary_mode::moments) {
                 auto& g = p->get_hydro_grid();
                 g.get_rad_grid()->set_X(g.get_X());
                 p->all_rad_bounds(0.0);
@@ -206,7 +245,7 @@ static void check_hydro(node_server& root, grid& g) {
     const int first = hindex(H_BW - 1, mid, mid);
     const int second = hindex(H_BW - 2, mid, mid);
     g.get_field(egas_i)[first] = g.get_field(egas_i)[second] = 42.;
-    on_all<exchange_boundaries_action>(false);
+    on_all<exchange_boundaries_action>(boundary_mode::energy);
     check(g.get_field(egas_i)[first] == 8. && g.get_field(egas_i)[second] == 42.,
         "Leaf-to-leaf exchange must use exactly one energy layer");
     const int ghost = hindex(hi, mid, mid);
@@ -245,13 +284,13 @@ static void check_hydro(node_server& root, grid& g) {
 static void check_radiation(rad_grid& rad) {
     const int i = RAD_BW + INX, j = RAD_BW + 2;
     on_all<fill_leaves_action>(profile::smooth);
-    on_all<exchange_boundaries_action>(true);
+    on_all<exchange_boundaries_action>(boundary_mode::moments);
     check(near(rad.get_field(rad_grid::er_i, i, j, j), 1.75) &&
         near(rad.get_field(rad_grid::fx_i, i, j, j), .875),
         "Radiation interpolation flattened an admissible slope");
 
     on_all<fill_leaves_action>(profile::streaming);
-    on_all<exchange_boundaries_action>(true);
+    on_all<exchange_boundaries_action>(boundary_mode::moments);
     double energy = 0., flux = 0.;
     for (int x = i; x < i + 2; ++x) {
         const double e = rad.get_field(rad_grid::er_i, x, j, j);
@@ -294,7 +333,7 @@ static void check_tree(bool direct, bool legacy, bool distributed) {
     if (mixed.leaf != 15) throw std::runtime_error("Expected only octant zero to split");
     // Each of the three internal faces of the split octant has four fine neighbors.
     check(mixed.amr_bnd == 12, "Wrong number of coarse-fine interfaces");
-    on_all<exchange_boundaries_action>(true);
+    on_all<exchange_boundaries_action>(boundary_mode::moments);
     auto parent = node_registry::get(node_location{}.get_child(0)).get_ptr().get();
     auto rad = parent->get_hydro_grid().get_rad_grid();
     check(rad->get_field(rad_grid::er_i, RAD_BW + INX, RAD_BW, RAD_BW) == 42.,
@@ -302,6 +341,7 @@ static void check_tree(bool direct, bool legacy, bool distributed) {
     auto fine = node_registry::get(node_location{}.get_child(0).get_child(1)).get_ptr().get();
     check_hydro(*root, fine->get_hydro_grid());
     check_radiation(*fine->get_hydro_grid().get_rad_grid());
+    on_all<exchange_boundaries_action>(boundary_mode::optical_depth);
 }
 
 int hpx_main(int argc, char** argv) {

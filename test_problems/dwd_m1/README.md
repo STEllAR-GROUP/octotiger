@@ -80,6 +80,22 @@ can therefore coexist with negative conservative gas energy.
 
 ## Numerical scope
 
+The default [PD-ARS solver](../marshak/PD-ARS.md) performs two transport
+stages per radiation substep. Each stage includes an implicit local
+matter solve. The full-speed DWD setups use the default radiation CFL
+of 0.2. The hydro setting `cfl=0.4` is independent. For a control with the
+original split integrator, set `DWD_RAD_PD_ARS=off` on the launcher.
+To exercise the upper radiation CFL setting on the level-4 model, run
+
+```bash
+DWD_RAD_CFL=0.3333333333333333 DWD_HARD_DT=0.00052964 \
+    "$case_dir/run-level4.sh" "$exe" cfl-test level4/initial.silo 5
+```
+
+This also increases the hydro timestep. Check the logged substep count
+and actual timestep when comparing runs. The usual 0.00025 s cap
+already uses a single radiation substep on this grid.
+
 The CPU source solve brackets final radiation energy directly and retains
 the accepted moments and heat. When a trial has |F| > c E, the source
 limits flux and applies the opposite impulse to the gas. It charges the
@@ -89,7 +105,7 @@ powers of two. Covered cells receive restricted moments and never supply
 a second implicit gas solve. Source tests include cold absorption, an
 absorbing beam, and elastic recoil in very dilute gas.
 
-The default setup keeps the original dual-energy switches. At 0.025 s
+The original split-solver runs kept the default dual-energy switches. At 0.025 s
 on MrCharlie the standard run reached 8.89e7 K, while the tracer control
 peaked at 1.003e4 K. Both had cells with negative gas energy. Treat the
 temperature difference as a warning about the hydro atmosphere. A light

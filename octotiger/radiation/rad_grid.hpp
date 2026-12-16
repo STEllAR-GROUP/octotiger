@@ -44,7 +44,11 @@ private:
 	using shadow_field = std::array<real, HS_N3>;
 	std::unique_ptr<shadow_field[]> Ushad;
 	std::vector<std::vector<real>> U;
-	std::array<std::vector<real>, NRF> U0;
+	using interior_field = std::array<real, G_N3>;
+	std::unique_ptr<interior_field[]> U0;
+	std::unique_ptr<real[]> cell_tau;
+	bool exchange_tau = false;
+	bool is_covered = false;
 	std::vector<std::vector<std::vector<real>>> flux;
 	std::array<std::array<std::vector<real>*, NDIM>, NDIM> P;
 	std::vector<std::vector<real>> X;
@@ -82,19 +86,21 @@ public:
 	void change_units(real m, real l, real t, real k);
 	real rad_imp_comoving(real& E, real& e, real rho, real mmw, real X, real Z, real dt);
 	void sanity_check();
-	void compute_flux(real);
+	void compute_flux(real omega, real uniform_chi = 0.0, const real* depths = nullptr);
+	real* begin_tau_exchange(bool covered);
+	void end_tau_exchange() { exchange_tau = false; }
 	void initialize_erad(const std::vector<safe_real>& rho, const std::vector<safe_real>& tau);
 	void set_dx(real dx);
 	//void compute_fEdd();
 	void compute_fluxes();
 	void advance(real dt, real beta);
-	// SSPRK(3,3) evaluates its right-hand side at the start, end and midpoint.
+	// PD-ARS uses the start and end. SSPRK(3,3) also uses the midpoint.
 	static constexpr real stage_time(real start, real sub_dt, integer step, int rk) {
 		constexpr real offset[] = {0.0, 1.0, 0.5};
 		return start + (step + offset[rk]) * sub_dt;
 	}
 	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
-			const std::vector<real>& rho, real dt);
+			const std::vector<real>& rho, real dt, bool predictor = false, bool use_tracer = false);
 	std::vector<real> get_restrict() const;
 	std::vector<real> get_prolong(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);
 	void set_prolong(const std::vector<real>&);

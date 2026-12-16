@@ -90,6 +90,25 @@ struct radiation_physics {
 		}
 	}
 
+	// Across a severe front the pressure flux can deliver a large impulse
+	// without enough energy for its recoil. Retain the original HLL flux
+	// if either cell's flux would be inadmissible in its neighbor.
+	static bool resolved_face(const hydro::state_type& U, int left, int right) {
+		const auto bright = U[er_i][left] > U[er_i][right] ? left : right;
+		const auto faint = std::min(U[er_i][left], U[er_i][right]);
+		// Even if both cells start at rest, a planar isotropic step gives
+		// |delta F|/c = CFL * |delta E|/6 from the HLL pressure flux.
+		// Test that impulse at the maximum directional CFL of 1/3.
+		if (U[er_i][bright] - faint > 18.0 * faint) return false;
+		const auto cap = clight * faint;
+		safe_real f2 = 0.0;
+		for (int d = 0; d < NDIM; ++d) {
+			const auto f = U[fx_i + d][bright];
+			f2 += f * f;
+		}
+		return f2 <= cap * cap;
+	}
+
 	static void set_clight(safe_real r) {
 		clight = r;
 	}

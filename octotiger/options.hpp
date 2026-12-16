@@ -47,6 +47,8 @@ public:
 	real clight_retard;
 	bool v1309;
 	bool rad_implicit;
+	bool rad_pd_ars = true;
+	real rad_cfl = 0.2;
 	bool rewrite_silo;
 	bool silo_ghost_zones;
 	bool correct_am_grav;
@@ -221,6 +223,8 @@ public:
 		arc & correct_am_hydro;
 		arc & rewrite_silo;
 		arc & rad_implicit;
+		arc & rad_pd_ars;
+		arc & rad_cfl;
 		arc & n_fields;
 		arc & n_species;
 		arc & input_file;

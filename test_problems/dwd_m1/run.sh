@@ -49,6 +49,12 @@ fi
 if [[ ${DWD_TRACER_ONLY:-0} == 1 ]]; then
     common+=(--dual_energy_sw1=1 --dual_energy_sw2=1)
 fi
+if [[ -n ${DWD_RAD_CFL:-} ]]; then
+    common+=("--rad_cfl=$DWD_RAD_CFL")
+fi
+if [[ -n ${DWD_RAD_PD_ARS:-} ]]; then
+    common+=("--rad_pd_ars=$DWD_RAD_PD_ARS")
+fi
 if [[ -n ${DWD_HARD_DT:-} ]]; then
     common+=("--hard_dt=$DWD_HARD_DT")
 fi

@@ -131,6 +131,8 @@ bool options::process_options(int argc, char *argv[]) {
 	("correct_am_hydro", po::value<bool>(&(opts().correct_am_hydro))->default_value(false), "Obsolete compatibility option (ignored)")    //
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
+	("rad_pd_ars", po::value<bool>(&(opts().rad_pd_ars))->default_value(true), "PD-ARS IMEX radiation integration with thick-cell flux correction")
+	("rad_cfl", po::value<real>(&(opts().rad_cfl))->default_value(0.2), "radiation Courant number per direction (0, 1/3]")
 	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
 	("gravity", po::value<bool>(&(opts().gravity))->default_value(true), "gravity on/off")    //
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
@@ -210,6 +212,9 @@ bool options::process_options(int argc, char *argv[]) {
 		}
 	}
 	po::notify(vm);
+	if (!(rad_cfl > 0.0 && rad_cfl <= 1.0 / 3.0)) {
+		throw std::invalid_argument("rad_cfl must be in (0, 1/3]");
+	}
 	if (data_dir.empty()) {
 		data_dir = "./";
 	} else if (data_dir.back() != '/') {
@@ -331,6 +336,8 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(output_filename);
 		SHOW(problem);
 		SHOW(rad_implicit);
+		SHOW(rad_pd_ars);
+		SHOW(rad_cfl);
 		SHOW(radiation);
 		SHOW(refinement_floor);
 		SHOW(reflect_bc);

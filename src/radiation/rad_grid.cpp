@@ -155,14 +155,14 @@ void node_client::send_rad_children(std::vector<real> &&data, const geo::octant 
 }
 
 void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vector<real> &sx, std::vector<real> &sy,
-		std::vector<real> &sz, std::vector<real> const &rho, real dt) {
+		std::vector<real> &sz, std::vector<real> const &rho, real dt, bool predictor, bool use_tracer) {
 	PROFILE();
 	integer const d = H_BW - RAD_BW;
 	// Retardation affects transport only. The implicit solve exchanges F/c^2.
 	real const clightinv = INVERSE(physcon().c);
 	real const fgamma = grid::get_fgamma();
 	octotiger::radiation::radiation_kernel<er_i, fx_i, fy_i, fz_i>(
-		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv);
+		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
 }
 
 void rad_grid::set_dx(real _dx) {
@@ -249,29 +249,41 @@ void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
 
 }
 
-void node_server::compute_radiation(real dt, real omega) {
-//	physcon().c = 1.0;
-	if (my_location.level() == 0) {
-//		printf("c = %e\n", physcon().c);
+real* rad_grid::begin_tau_exchange(bool covered) {
+	if (!cell_tau) {
+		cell_tau.reset(new real[RAD_N3]);
+#ifndef NDEBUG
+		std::fill_n(cell_tau.get(), RAD_N3, std::numeric_limits<real>::signaling_NaN());
+#endif
 	}
+	is_covered = covered;
+	exchange_tau = true;
+	return cell_tau.get();
+}
 
-	rad_grid_ptr->set_dx(grid_ptr->get_dx());
-	auto rgrid = rad_grid_ptr;
+void node_server::compute_radiation(real dt, real omega) {
+	auto& rgrid = *rad_grid_ptr;
+	rgrid.set_dx(grid_ptr->get_dx());
+	rgrid.set_X(grid_ptr->get_X());
+	const bool pd = opts().rad_pd_ars;
 	// Covered cells receive restricted moments at every stage. Their
 	// averaged gas energies do not represent a local material temperature.
 	const bool couple = opts().rad_implicit && !is_refined;
+	const bool variable_depth = pd && opts().rad_implicit && opts().problem != MARSHAK;
+	const real uniform_chi = pd && couple && !variable_depth ? MARSHAK_OPAC : 0.0;
 	if (couple) {
-		rad_grid_ptr->compute_mmw(grid_ptr->U);
+		rgrid.compute_mmw(grid_ptr->U);
 	}
-	const real min_dx = TWO * grid::get_scaling_factor() / real(INX << opts().max_level);
+	const real half_width = grid::get_scaling_factor();
+	const real min_dx = TWO * half_width / real(INX << opts().max_level);
 	const real clight = physcon().c / opts().clight_retard;
-	real const max_dt = min_dx / clight * 0.2;
+	const real speed = pd ? clight + std::abs(omega) * half_width : clight;
+	const real max_dt = min_dx / speed * opts().rad_cfl;
 	const real ns = std::ceil(dt * INVERSE(max_dt));
-	if (ns > std::numeric_limits<int>::max()) {
-		printf("Number of substeps greater than %i. dt = %e max_dt = %e\n", std::numeric_limits<int>::max(), dt, max_dt);
+	if (!(ns >= 0.0 && ns <= std::numeric_limits<int>::max())) {
+		throw std::runtime_error("Invalid number of radiation substeps");
 	}
-	integer nsteps = std::max(int(ns), 1);
-
+	const integer nsteps = std::max(int(ns), 1);
 	const real this_dt = dt * INVERSE(real(nsteps));
 	auto &egas = grid_ptr->get_field(egas_i);
 	const auto &rho = grid_ptr->get_field(rho_i);
@@ -279,36 +291,78 @@ void node_server::compute_radiation(real dt, real omega) {
 	auto &sx = grid_ptr->get_field(sx_i);
 	auto &sy = grid_ptr->get_field(sy_i);
 	auto &sz = grid_ptr->get_field(sz_i);
-	rad_grid_ptr->set_X(grid_ptr->get_X());
 
-	if (couple) {
-		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
+	if (couple && !pd) {
+		rgrid.rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
-	for (integer i = 0; i != nsteps; ++i) {
+	for (integer step = 0; step != nsteps; ++step) {
 		if (my_location.level() == 0) {
-			printf("radiation sub-step %i of %i\r", int(i + 1), int(nsteps));
+			printf("radiation sub-step %i of %i\r", int(step + 1), int(nsteps));
 			fflush(stdout);
 		}
 
-		rgrid->store();
-		double const beta[3] = { 1.0, 0.25, 2.0 / 3.0 };
-		for (int rk = 0; rk < 3; rk++) {
-			all_rad_bounds(rad_grid::stage_time(current_time - dt, this_dt, i, rk));
-			rgrid->compute_flux(omega);
-//			if( my_location.level() == 0 ) printf( "\nbounds 10\n");
+		// Freeze the face dissipation for this substep. Exchange only the
+		// single adjacent opacity layer in the first moment exchange.
+		real* depths = nullptr;
+		if (variable_depth) {
+			auto* t = rgrid.begin_tau_exchange(is_refined);
+			if (couple) {
+				depths = t;
+				const real gamma = grid::get_fgamma();
+				constexpr integer lo = RAD_BW, hi = RAD_BW + INX;
+				for (integer i = lo; i < hi; ++i) {
+					for (integer j = lo; j < hi; ++j) {
+						for (integer k = lo; k < hi; ++k) {
+							constexpr integer d = H_BW - RAD_BW;
+							const auto h = hindex(i + d, j + d, k + d);
+							const auto r = rindex(i, j, k);
+							const real inv = INVERSE(rho[h]);
+							const real heat = octotiger::radiation::detail::thermal_energy(rho[h],
+								sx[h] * inv, sy[h] * inv, sz[h] * inv, egas[h], tau[h], gamma, step != 0);
+							t[r] = rgrid.dx * kappa_R(rho[h], heat, rgrid.mmw[r], rgrid.X_spc[r], rgrid.Z_spc[r]);
+						}
+					}
+				}
+				// Constant extrapolation at physical boundaries and on the coarse
+				// side of reflux. Neighbor packets overwrite the other faces.
+				for (integer i = lo; i < hi; ++i) {
+					for (integer j = lo; j < hi; ++j) {
+						t[rindex(lo-1,i,j)] = t[rindex(lo,i,j)];
+						t[rindex(hi,i,j)] = t[rindex(hi-1,i,j)];
+						t[rindex(i,lo-1,j)] = t[rindex(i,lo,j)];
+						t[rindex(i,hi,j)] = t[rindex(i,hi-1,j)];
+						t[rindex(i,j,lo-1)] = t[rindex(i,j,lo)];
+						t[rindex(i,j,hi)] = t[rindex(i,j,hi-1)];
+					}
+				}
+			}
+		}
+
+		// PD-ARS (epsilon=0), He et al. 2024, eqs. 28-29. I_h denotes
+		// a local backward Euler solve. T includes AMR flux correction.
+		// Y = I_h(U + h T(U)), U' = I_{h/2}((U + Y + h T(Y))/2).
+		constexpr real ssprk3[] = {1.0, 0.25, 2.0 / 3.0};
+		for (int rk = 0; rk < (pd ? 2 : 3); ++rk) {
+			const real beta = pd ? (rk == 0 ? 1.0 : 0.5) : ssprk3[rk];
+			all_rad_bounds(rad_grid::stage_time(current_time - dt, this_dt, step, rk));
+			if (rk == 0) {
+				rgrid.end_tau_exchange();
+				rgrid.store();
+			}
+			rgrid.compute_flux(omega, uniform_chi, depths);
 			GET(exchange_rad_flux_corrections());
-//			if( my_location.level() == 0 ) printf( "\nbounds 11\n");
-			rgrid->advance(this_dt, beta[rk]);
+			rgrid.advance(this_dt, beta);
+			if (pd && couple) {
+				rgrid.rad_imp(egas, tau, sx, sy, sz, rho, beta * this_dt, rk == 0, rk != 0 || step != 0);
+			}
 		}
 	}
-	if (couple) {
-		rgrid->rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
+	if (couple && !pd) {
+		rgrid.rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
 	}
-//	rgrid->sanity_check();
 	all_rad_bounds(current_time);
 	if (my_location.level() == 0) {
 		printf("\n");
-//		printf("Rad done\n");
 	}
 }
 
@@ -318,14 +372,16 @@ T minmod(T a, T b) {
 }
 
 void rad_grid::allocate() {
-	rad_grid::dx = dx;
+	U0.reset(new interior_field[NRF]);
 	U.resize(NRF);
 	flux.resize(NDIM);
 	for (int d = 0; d < NDIM; d++) {
 		flux[d].resize(NRF);
 	}
 	for (integer f = 0; f != NRF; ++f) {
-		U0[f].resize(RAD_N3);
+#ifndef NDEBUG
+		U0[f].fill(std::numeric_limits<real>::signaling_NaN());
+#endif
 		U[f].resize(RAD_N3);
 		for (integer d = 0; d != NDIM; ++d) {
 			flux[d][f].resize(RAD_N3);
@@ -335,16 +391,22 @@ void rad_grid::allocate() {
 
 void rad_grid::store() {
 	for (integer f = 0; f != NRF; ++f) {
-		for (integer i = 0; i != RAD_N3; ++i) {
-			U0[f][i] = U[f][i];
+		for (integer i = 0; i < INX; ++i) {
+			for (integer j = 0; j < INX; ++j) {
+				std::copy_n(U[f].data() + rindex(i + RAD_BW, j + RAD_BW, RAD_BW), INX,
+					U0[f].data() + gindex(i, j, 0));
+			}
 		}
 	}
 }
 
 void rad_grid::restore() {
 	for (integer f = 0; f != NRF; ++f) {
-		for (integer i = 0; i != RAD_N3; ++i) {
-			U[f][i] = U0[f][i];
+		for (integer i = 0; i < INX; ++i) {
+			for (integer j = 0; j < INX; ++j) {
+				std::copy_n(U0[f].data() + gindex(i, j, 0), INX,
+					U[f].data() + rindex(i + RAD_BW, j + RAD_BW, RAD_BW));
+			}
 		}
 	}
 }
@@ -364,12 +426,12 @@ void rad_grid::sanity_check() {
 	}
 }
 
-void rad_grid::compute_flux(real omega) {
+void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
 	PROFILE()
 	;
 	radiation_physics < NDIM > ::set_clight(physcon().c / opts().clight_retard);
 	const auto &q = hydro.reconstruct(U, X, omega);
-	hydro.flux(U, q, flux, X, omega);
+	hydro.flux(U, q, flux, X, omega, depths, uniform_chi * dx);
 }
 
 void rad_grid::change_units(real m, real l, real t, real k) {
@@ -395,7 +457,7 @@ void rad_grid::advance(real dt, real beta) {
 			for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
 				for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
 					const integer iii = rindex(xi, yi, zi);
-					const real &u0 = U0[f][iii];
+					const real &u0 = U0[f][gindex(xi - RAD_BW, yi - RAD_BW, zi - RAD_BW)];
 					real u1 = U[f][iii];
 					for (integer d = 0; d != NDIM; ++d) {
 						u1 -= l * (flux[d][f][iii + D[d]] - flux[d][f][iii]);
@@ -710,11 +772,18 @@ rad_grid::rad_grid() {
 void rad_grid::set_boundary(const std::vector<real> &data, const geo::direction &dir) {
 
 	std::array<integer, NDIM> lb, ub;
-	get_boundary_size(lb, ub, dir, OUTER, INX, RAD_BW);
+	const auto count = NRF * get_boundary_size(lb, ub, dir, OUTER, INX, RAD_BW);
+	// A covered neighbor sends only moments. Fine-grid reflux replaces
+	// the coarse flux on that face, so it needs no covered optical depth.
+	const bool has_tau = exchange_tau && data.size() > count;
+	assert(!has_tau || (dir.is_face() && data.size() == count + INX * INX));
 	integer iter = 0;
 
-	for (integer field = 0; field != NRF; ++field) {
-		auto &Ufield = U[field];
+	for (integer field = 0; field != NRF + has_tau; ++field) {
+		if (field == NRF) {
+			get_boundary_size(lb, ub, dir, OUTER, INX, RAD_BW, 1);
+		}
+		auto *Ufield = field == NRF ? cell_tau.get() : U[field].data();
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
 				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
@@ -724,6 +793,7 @@ void rad_grid::set_boundary(const std::vector<real> &data, const geo::direction 
 			}
 		}
 	}
+	assert(iter == data.size());
 }
 
 std::vector<real> rad_grid::get_boundary(const geo::direction &dir) {
@@ -731,11 +801,15 @@ std::vector<real> rad_grid::get_boundary(const geo::direction &dir) {
 	std::array<integer, NDIM> lb, ub;
 	std::vector < real > data;
 	integer size = NRF * get_boundary_size(lb, ub, dir, INNER, INX, RAD_BW);
-	data.resize(size);
+	const bool send_tau = exchange_tau && !is_covered && dir.is_face();
+	data.resize(size + (send_tau ? INX * INX : 0));
 	integer iter = 0;
 
-	for (integer field = 0; field != NRF; ++field) {
-		auto &Ufield = U[field];
+	for (integer field = 0; field != NRF + send_tau; ++field) {
+		if (field == NRF) {
+			get_boundary_size(lb, ub, dir, INNER, INX, RAD_BW, 1);
+		}
+		const auto *Ufield = field == NRF ? cell_tau.get() : U[field].data();
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
 				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
@@ -746,6 +820,7 @@ std::vector<real> rad_grid::get_boundary(const geo::direction &dir) {
 		}
 	}
 
+	assert(iter == data.size());
 	return data;
 }
 
@@ -864,6 +939,20 @@ void node_server::send_rad_amr_bounds() {
 						ub[dim] = ub[dim] + ci.get_side(dim) * (INX / 2);
 					}
 					data = rad_grid_ptr->get_subset(lb, ub);
+					// A missing child neighbor with an existing parent neighbor
+					// identifies a coarse leaf. Forward just its face quadrant.
+					if (rad_grid_ptr->exchange_tau && dir.is_face() && !neighbors[dir].empty()) {
+						constexpr integer half = INX / 2;
+						get_boundary_size(lb, ub, dir, OUTER, half, RAD_BW, 1);
+						const integer offset = rindex(ci[XDIM] * half, ci[YDIM] * half, ci[ZDIM] * half);
+						for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
+							for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
+								for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
+									data.push_back(rad_grid_ptr->cell_tau[offset + rindex(i, j, k)]);
+								}
+							}
+						}
+					}
 					children[ci].send_rad_amr_boundary(std::move(data), dir, rcycle);
 				}
 			}
@@ -924,6 +1013,24 @@ void rad_grid::set_rad_amr_boundary(const std::vector<real> &data, const geo::di
 				for (int k = lb[2]; k < ub[2]; k++) {
 					Ushad[f][hSindex(i, j, k)] = data[l++];
 				}
+			}
+		}
+	}
+	if (exchange_tau && l < data.size()) {
+		assert(dir.is_face() && data.size() == l + (INX / 2) * (INX / 2));
+		get_boundary_size(lb, ub, dir, OUTER, INX, RAD_BW, 1);
+		const auto dim = dir.to_face().get_dimension();
+		const auto stride1 = dim == XDIM ? DY : DX;
+		const auto stride2 = dim == ZDIM ? DY : DZ;
+		const auto start = rindex(lb[XDIM], lb[YDIM], lb[ZDIM]);
+		// Each coarse extinction covers a 2x2 patch. Optical depth
+		// scales with the local cell width, which halves on refinement.
+		for (integer i = 0; i < INX; i += 2) {
+			for (integer j = 0; j < INX; j += 2) {
+				const auto q = start + i * stride1 + j * stride2;
+				const auto tau = 0.5 * data[l++];
+				cell_tau[q] = cell_tau[q + stride1] = tau;
+				cell_tau[q + stride2] = cell_tau[q + stride1 + stride2] = tau;
 			}
 		}
 	}

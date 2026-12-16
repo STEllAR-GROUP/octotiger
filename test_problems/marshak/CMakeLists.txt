@@ -8,10 +8,16 @@
 ##############################################################################
 
 separate_arguments(marshak_arch_options NATIVE_COMMAND "${OCTOTIGER_ARCH_FLAG}")
-foreach(case boundary transport implicit units)
+set(marshak_cases boundary transport implicit units)
+# The two-stage local stencil test samples a cell with three interior neighbors on each side.
+if (OCTOTIGER_WITH_GRIDDIM GREATER_EQUAL 8)
+  list(APPEND marshak_cases imex)
+endif()
+foreach(case IN LISTS marshak_cases)
   add_hpx_executable(marshak_${case}_test
     DEPENDENCIES optionslib hydrolib octolib
     SOURCES ${case}.cpp)
+  list(APPEND marshak_targets marshak_${case}_test)
   target_compile_options(marshak_${case}_test PRIVATE ${marshak_arch_options})
   add_test(NAME test_problems.cpu.marshak.${case}
     COMMAND marshak_${case}_test --hpx:threads=1)
@@ -22,7 +28,7 @@ endforeach()
 add_executable(radiation_fields_check check_fields.cpp)
 target_link_libraries(radiation_fields_check PRIVATE Silo::silo)
 add_custom_target(radiation_tests DEPENDS octotiger radiation_fields_check
-  marshak_boundary_test marshak_transport_test marshak_units_test marshak_implicit_test)
+  ${marshak_targets})
 
 function(check_radiation_fields case level)
   set(directory "${CMAKE_CURRENT_BINARY_DIR}/${case}_${level}")
@@ -69,7 +75,7 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
     PROCESSORS 2 TIMEOUT 120 LABELS "cpu;radiation")
 
   add_test(NAME test_problems.cpu.marshak
-    COMMAND octotiger
+    COMMAND octotiger --hpx:threads=4 --hpx:bind=none
       --config_file=${PROJECT_SOURCE_DIR}/test_problems/marshak/marshak.ini)
   # The external SILO predates the corrected M1 speeds, stage times and
   # initialization. Check the four evolved profiles separately at the same tolerance.
@@ -87,7 +93,7 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
        "${OCTOTIGER_TESTDATA_DIR}/marshak.silo" ${PROJECT_BINARY_DIR}/test_problems/marshak/final.silo.data/0.silo)
 
   set_tests_properties(test_problems.cpu.marshak PROPERTIES
-    FIXTURES_SETUP test_problems.cpu.marshak)
+    PROCESSORS 4 FIXTURES_SETUP test_problems.cpu.marshak)
   set_tests_properties(test_problems.cpu.marshak.diff PROPERTIES
     FIXTURES_REQUIRED "test_problems.cpu.marshak;test_problems.cpu.marshak.profile"
     FAIL_REGULAR_EXPRESSION ${OCTOTIGER_SILODIFF_FAIL_PATTERN})

@@ -27,6 +27,19 @@
 
 namespace octotiger { namespace radiation {
     namespace detail {
+        inline real thermal_energy(real den, real vx, real vy, real vz,
+            real gas, real tracer, real fgamma, bool use_tracer)
+        {
+            if (use_tracer) {
+                return std::pow(tracer, fgamma);
+            }
+            real heat = gas - 0.5 * vx * vx * den - 0.5 * vy * vy * den - 0.5 * vz * vz * den;
+            if (opts().eos == WD) {
+                heat -= ztwd_energy(den);
+            }
+            return heat < gas * de_switch2 ? std::pow(tracer, fgamma) : heat;
+        }
+
         // Evaluating the residual also updates the trial gas and radiation
         // state. On return the most recent evaluation must be the accepted one.
         template <typename F>
@@ -195,7 +208,7 @@ namespace octotiger { namespace radiation {
         std::vector<real> const& X_spc,
         std::vector<real> const& Z_spc,
         real dt,
-        real const clightinv)
+        real const clightinv, bool predictor = false, bool use_tracer = false)
     {
         for (integer i = RAD_BW; i != RAD_NX - RAD_BW; ++i)
         {
@@ -211,19 +224,8 @@ namespace octotiger { namespace radiation {
                     real vy = sy[iiih] * deninv;
                     real vz = sz[iiih] * deninv;
 
-                    // Compute e0 from dual energy formalism
-                    real e0 = egas[iiih]         //
-                        - 0.5 * vx * vx * den    //
-                        - 0.5 * vy * vy * den    //
-                        - 0.5 * vz * vz * den;
-                    if (opts().eos == WD)
-                    {
-                        e0 -= ztwd_energy(den);
-                    }
-                    if (e0 < egas[iiih] * de_switch2)
-                    {
-                        e0 = std::pow(tau[iiih], fgamma);
-                    }
+                    const real e0 = detail::thermal_energy(
+                        den, vx, vy, vz, egas[iiih], tau[iiih], fgamma, use_tracer);
                     real E0 = U[er_i][iiir];
                     space_vector F0;
                     space_vector u0;
@@ -247,13 +249,24 @@ namespace octotiger { namespace radiation {
                     U[fy_i][iiir] = F[1];
                     U[fz_i][iiir] = F[2];
 
-                    egas[iiih] -= E - E0;
-                    sx[iiih] -= (F[0] - F0[0]) * clightinv * clightinv;
-                    sy[iiih] -= (F[1] - F0[1]) * clightinv * clightinv;
-                    sz[iiih] -= (F[2] - F0[2]) * clightinv * clightinv;
-
-                    // Hydro already synchronized the tracer. Keep the same
-                    // heat selection through the implicit exchange.
+                    // PD-ARS needs the full predictor moments for transport, but
+                    // only the mean of old and predicted gas for the second solve.
+                    // Form that mean in place, without saving another gas state.
+                    const real weight = predictor ? 0.5 : 1.0;
+                    const real mx = weight * (F0[0] - F[0]) * clightinv * clightinv;
+                    const real my = weight * (F0[1] - F[1]) * clightinv * clightinv;
+                    const real mz = weight * (F0[2] - F[2]) * clightinv * clightinv;
+                    egas[iiih] -= weight * (E - E0);
+                    sx[iiih] += mx;
+                    sy[iiih] += my;
+                    sz[iiih] += mz;
+                    if (predictor) {
+                        heat = 0.5 * (e0 + heat);
+                        if (opts().problem != MARSHAK) {
+                            // Mean kinetic energy minus kinetic energy of mean momentum.
+                            heat += 0.5 * deninv * (mx * mx + my * my + mz * mz);
+                        }
+                    }
                     tau[iiih] = std::pow(heat, INVERSE(fgamma));
                     // Frozen in case of Marshak
                     if (opts().problem == MARSHAK)

@@ -12,10 +12,13 @@
 #include "octotiger/unitiger/physics_impl.hpp"
 #include "octotiger/common_kernel/struct_of_array_data.hpp"
 
+template<int NDIM> struct radiation_physics;
+
 //#define FACE_ONLY_HYDRO
 
 template<int NDIM, int INX, class PHYS>
-timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega) {
+timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, const hydro::recon_type<NDIM> &Q, hydro::flux_type &F, hydro::x_type &X,	safe_real omega,
+		const safe_real* cell_tau, safe_real uniform_tau) {
 
 	PROFILE();
 	// input Q, X
@@ -49,6 +52,17 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 		}
 
 		for (const auto &i : indices) {
+			// The HLL energy jump at a flattened PPM extremum otherwise
+			// diffuses at O(c dx) even for arbitrarily short mean free paths.
+			// Suppress only that term, faster than 1/tau, on thick faces.
+			safe_real viscosity = 1.0;
+			if constexpr (std::is_same_v<PHYS, radiation_physics<NDIM>>) {
+				const auto tau = cell_tau ? std::min(cell_tau[i], cell_tau[i - geo.H_DN[dim]]) : uniform_tau;
+				if (tau > 1.0 && PHYS::resolved_face(U, i - geo.H_DN[dim], i)) {
+					const auto inv = 1.0 / tau;
+					viscosity = inv * inv;
+				}
+			}
 			safe_real ap = 0.0, am = 0.0;
 			safe_real this_ap, this_am;
 			for (int fi = 0; fi < geo.NFACEDIR; fi++) {
@@ -89,11 +103,32 @@ timestep_t hydro_computer<NDIM, INX, PHYS>::flux(const hydro::state_type &U, con
 				for (int f = 0; f < nf_; f++) {
 					// this isn't vectorized
 					if (this_ap - this_am != 0.0) { 
-						this_flux[f] = (this_ap * FL[f] - this_am * FR[f] + this_ap * this_am * (UR[f] - UL[f])) / (this_ap - this_am);
+						auto jump = UR[f] - UL[f];
+						if constexpr (std::is_same_v<PHYS, radiation_physics<NDIM>>) {
+							if (f == PHYS::er_i) jump *= viscosity;
+						}
+						this_flux[f] = (this_ap * FL[f] - this_am * FR[f] + this_ap * this_am * jump) / (this_ap - this_am);
 						//const auto a = std::max(this_ap, -this_am);
 				//		this_flux[f] = 0.5 * (FL[f] + FR[f] - a * (UR[f] - UL[f]));
 					} else {
 						this_flux[f] = (FL[f] + FR[f]) / 2.0;
+					}
+				}
+				if constexpr (std::is_same_v<PHYS, radiation_physics<NDIM>>) {
+					if (viscosity < 1.0 && this_am < 0.0 && this_ap > 0.0) {
+						// At a sharp transition the central flux can drain a faint
+						// cell into a bright one. Limit the change from HLL using
+						// the donor cell average and the six-face CFL budget.
+						constexpr auto e = PHYS::er_i;
+						const auto budget = 0.5 * std::max(this_ap, -this_am);
+						const auto lo = -budget * U[e][i];
+						const auto hi = budget * U[e][i - geo.H_DN[dim]];
+						auto& flux = this_flux[e];
+						if (flux < lo || flux > hi) {
+							const auto hll = (this_ap * FL[e] - this_am * FR[e] + this_ap * this_am * (UR[e] - UL[e]))
+								/ (this_ap - this_am);
+							flux = std::clamp(flux, std::min(lo, hll), std::max(hi, hll));
+						}
 					}
 				}
 				if constexpr (std::is_base_of_v<physics<NDIM>, PHYS>) {

@@ -3,7 +3,9 @@
 
 #include <silo.h>
 
+#include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -32,6 +34,8 @@ int main(int argc, char** argv) {
     if (!db) {
         return 1;
     }
+    int count[4] = {};
+    double largest[4] = {};
     for (int id = 64; id < 128; ++id) {
         std::ostringstream prefix;
         prefix << '/' << std::oct << id << '/';
@@ -50,14 +54,25 @@ int main(int argc, char** argv) {
             for (int i = 0; i < var->nels; ++i) {
                 const double ref = profile[first + i % nx][f];
                 const double value = values[i];
-                if (!std::isfinite(value) || (f != 3 && value <= 0.) ||
-                    std::abs(value - ref) > 1.e-12 * (1. + std::abs(value) + std::abs(ref))) {
-                    std::cerr << path << '[' << i << "] expected " << ref
-                              << ", got " << value << '\n';
+                if (!std::isfinite(value) || (f != 3 && value <= 0.)) {
+                    std::cerr << path << '[' << i << "] invalid value " << value << '\n';
                     return 1;
+                }
+                const double error = std::abs(value - ref);
+                if (error > 1.e-12 * (1. + std::abs(value) + std::abs(ref))) {
+                    ++count[f];
+                    largest[f] = std::max(largest[f], error);
                 }
             }
         }
     }
-    return 0;
+    bool ok = true;
+    for (int f = 0; f < 4; ++f) {
+        if (count[f]) {
+            std::cerr << fields[f] << " mismatches " << count[f]
+                      << " max absolute error " << std::setprecision(17) << largest[f] << '\n';
+            ok = false;
+        }
+    }
+    return ok ? 0 : 1;
 }
