@@ -97,6 +97,27 @@ curve would also need to distinguish the artificial filler from stellar
 material. The checker splits cells by which supplies at least half the
 mass, assigning ties to filler.
 
+### Open physics review — recoil from the M1 flux limiter
+
+**The elastic treatment of the limiter impulse remains unvalidated.**
+When an implicit trial exceeds `|F| = c E`, the
+[CPU source solver](../../octotiger/radiation/cpu_kernel.hpp) reduces the
+flux magnitude and transfers the corresponding momentum to the gas.
+Commit `589c35bb2` assigns the extra kinetic work to radiation. This
+changes the source equations whenever the limiter activates.
+
+The original level-3 carbon run failed at step 28. At a density of
+1.19e-12 g/cm³, the impulse drove the selected gas heat from 27.69 to
+−12.58 erg/cm³. The [elastic recoil test](../marshak/implicit.cpp)
+checks the accounting under the chosen assumption. Whether a numerical
+flux correction should impart that impulse to the gas is still open.
+
+Before interpreting atmospheric acceleration or luminosity, trace the
+first violation through the transport stages and the unconstrained source
+update. Measure the momentum and work due solely to limiting, separately
+for stellar material and filler, and compare with a discretization that
+preserves the flux bound without this correction.
+
 ## Level 4 with carbon–oxygen cores and helium envelopes
 
 Use `run-level4.sh` in place of `run.sh` for a new SCF model at level 4

@@ -143,8 +143,9 @@ namespace octotiger { namespace radiation {
                 if (flux2 > E * E) {
                     constexpr real margin = 1.0 - 8.0 * std::numeric_limits<real>::epsilon();
                     flux_scale = margin * E / std::sqrt(flux2);
-                    // Treat the extra impulse as elastic. Its kinetic work
-                    // comes from radiation, not the cold gas heat reservoir.
+                    // TODO: Review whether the limiter impulse should be elastic.
+                    // Radiation supplies its kinetic work here. See the open
+                    // physics review in test_problems/dwd_m1/README.md.
                     for (int d = 0; d < NDIM; ++d) {
                         const real before = u0[d] + (F0[d] - F[d]);
                         const real kick = (1.0 - flux_scale) * F[d];
