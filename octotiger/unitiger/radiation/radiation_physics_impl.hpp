@@ -12,6 +12,8 @@
 #ifndef OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 #define OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 
+#include <limits>
+
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
@@ -146,6 +148,18 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 					for (int l = 0; l < geo.H_NX_ZM4; l++) {
 						const int i = geo.to_index(j + 2, k + 2, l + 2);
 						const auto er = Q[er_i][d][i];
+						// Componentwise reconstruction can give |F/E| > c even for valid cells.
+						double speed2 = 0.0;
+						for (int dim = 0; dim < NDIM; dim++) {
+							const auto v = Q[fx_i + dim][d][i];
+							speed2 += v * v;
+						}
+						if (speed2 > clight * clight) {
+							const auto scale = (1.0 - 4.0 * std::numeric_limits<double>::epsilon()) * clight / std::sqrt(speed2);
+							for (int dim = 0; dim < NDIM; dim++) {
+								Q[fx_i + dim][d][i] *= scale;
+							}
+						}
 						static constexpr auto lc = geo.levi_civita();
 						for (int n = 0; n < geo.NANGMOM; n++) {
 							for (int m = 0; m < NDIM; m++) {

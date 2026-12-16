@@ -5,6 +5,7 @@
 
 #include "octotiger/grid.hpp"
 #include "octotiger/test_problems/amr/amr.hpp"
+#include "octotiger/unitiger/hydro_impl/amr_positivity.hpp"
 #include "octotiger/unitiger/util.hpp"
 
 std::vector<real> grid::get_subset(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub, bool energy_only) {
@@ -29,7 +30,7 @@ void grid::set_hydro_amr_boundary(const std::vector<real> &data, const geo::dire
 
 	std::array<integer, NDIM> lb, ub;
 	int l = 0;
-	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
+	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW, energy_only ? 1 : H_BW);
 	for (int i = lb[0]; i < ub[0]; i++) {
 		for (int j = lb[1]; j < ub[1]; j++) {
 			for (int k = lb[2]; k < ub[2]; k++) {
@@ -62,8 +63,9 @@ void grid::set_hydro_amr_boundary(const std::vector<real> &data, const geo::dire
 void grid::complete_hydro_amr_boundary(bool energy_only) {
 	PROFILE();
 
+	const int nfields = opts().n_fields;
 	using oct_array = std::array<std::array<std::array<double, 2>, 2>, 2>;
-	static thread_local std::vector<std::vector<oct_array>> Uf(opts().n_fields, std::vector<oct_array>(HS_N3));
+	static thread_local std::vector<std::vector<oct_array>> Uf(nfields, std::vector<oct_array>(HS_N3));
 
 	std::array<double, NDIM> xmin;
 	for (int dim = 0; dim < NDIM; dim++) {
@@ -74,7 +76,7 @@ void grid::complete_hydro_amr_boundary(bool energy_only) {
 		return minmod_theta(a, b, 64./37.);
 	};
 
-	for (int f = 0; f < opts().n_fields; f++) {
+	for (int f = 0; f < nfields; f++) {
 		if (!energy_only || f == egas_i) {
 
 			for (int i0 = 1; i0 < HS_NX - 1; i0++) {
@@ -119,6 +121,10 @@ void grid::complete_hydro_amr_boundary(bool energy_only) {
 				for (int k0 = 1; k0 < HS_NX - 1; k0++) {
 					const int iii0 = hSindex(i0, j0, k0);
 					if (is_coarse[iii0]) {
+						limit_amr_hydro_pairs<double>(true, nfields,
+							[&](int f) { return Ushad[f][iii0]; },
+							[&](int f, int o) -> double& { return Uf[f][iii0][o >> 2][(o >> 1) & 1][o & 1]; });
+
 						for (int ir = 0; ir < 2; ir++) {
 							for (int jr = 0; jr < 2; jr++) {
 								for (int kr = 0; kr < 2; kr++) {
@@ -176,7 +182,7 @@ void grid::complete_hydro_amr_boundary(bool energy_only) {
 			}
 		}
 	}
-	for (int f = 0; f < opts().n_fields; f++) {
+	for (int f = 0; f < nfields; f++) {
 		if (!energy_only || f == egas_i) {
 			for (int i = 0; i < H_NX; i++) {
 				for (int j = 0; j < H_NX; j++) {

@@ -7,10 +7,7 @@
 # Star
 ##############################################################################
 
-# Reference output to compare againsts:
-# Collected with scenario:
-#./build/octotiger/build/octotiger -t4 --config_file=src/octotiger/test_problems/star/star.ini --monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY --monopole_device_kernel_type=OFF --multipole_device_kernel_type=OFF --hydro_device_kernel_type=OFF --hydro_host_kernel_type=LEGACY --amr_boundary_kernel_type=AMR_LEGACY
-# Adapt in case of physic changes (note, replace special symbols like + with .)
+# The legacy IPR fixture supplies the step-11 expectations and final SILO reference.
 
 function(test_star_scenario test_name test_log_file kernel_parameters)
   # Run test
@@ -23,37 +20,39 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_dt_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_dt_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.352407e.00, dt: 6.715320e-01")
+  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.386711e.00, dt: 6.749855e-01")
 
   add_test(NAME ${test_name}.TS11_a_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_a_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "a: 9.307077e-01")
+  PASS_REGULAR_EXPRESSION "a: 9.259458e-01")
 
   add_test(NAME ${test_name}.TS11_ur_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ur_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ur: 1.680619e-02")
+  PASS_REGULAR_EXPRESSION "ur: 1.705184e-02")
 
   add_test(NAME ${test_name}.TS11_ul_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ul_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ul: 1.680619e-02")
+  PASS_REGULAR_EXPRESSION "ul: 1.705184e-02")
 
   add_test(NAME ${test_name}.TS11_vr_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vr_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vr: 6.075094e-02")
+  PASS_REGULAR_EXPRESSION "vr: 6.542483e-02")
 
   add_test(NAME ${test_name}.TS11_vl_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vl_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vl: 6.075094e-02")
+  PASS_REGULAR_EXPRESSION "vl: 6.542483e-02")
 
+  # The two nested refinement regions each have six faces with 4 x 4
+  # fine blocks per face. The physical domain boundary is excluded.
   add_test(NAME ${test_name}.TS11_boundaries_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_boundaries_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "amr_boundaries: 312")
+  PASS_REGULAR_EXPRESSION "TS 11:: [^\r\n]*amr_boundaries: 192([^0-9]|$)")
 
   # Analyze test log file: silodiff 
   add_test(NAME ${test_name}.diff

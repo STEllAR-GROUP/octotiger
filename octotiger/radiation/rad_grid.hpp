@@ -19,7 +19,10 @@
 //#include "octotiger/sphere_points.hpp"
 
 #include <array>
+#include <bitset>
 #include <cstddef>
+#include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -40,9 +43,9 @@ private:
 	static std::unordered_map<std::string, int> str_to_index;
 	static std::unordered_map<int, std::string> index_to_str;
 	real dx;
-	std::vector<std::atomic<int>> is_coarse;
-	std::vector<std::atomic<int>> has_coarse;
-	std::vector<std::vector<real>> Ushad;
+	std::bitset<HS_N3> is_coarse;
+	using shadow_field = std::array<real, HS_N3>;
+	std::unique_ptr<shadow_field[]> Ushad;
 	std::vector<std::vector<real>> U;
 	std::array<std::vector<real>, NRF> U0;
 	std::vector<std::vector<std::vector<real>>> flux;
@@ -50,6 +53,20 @@ private:
 	std::vector<std::vector<real>> X;
 	std::vector<real> mmw, X_spc, Z_spc;
 	hydro_computer<NDIM,INX,radiation_physics<NDIM>> hydro;
+
+	// Only allocate the shadow grid when the first coarse packet arrives.
+	void ensure_shadow_grid() {
+		if (Ushad) {
+			return;
+		}
+		Ushad.reset(new shadow_field[NRF]);
+#ifndef NDEBUG
+		for (int f = 0; f < NRF; ++f) {
+			Ushad[f].fill(std::numeric_limits<real>::signaling_NaN());
+		}
+#endif
+	}
+
 public:
 	static void static_init();
 	static std::vector<std::string> get_field_names();
@@ -97,7 +114,9 @@ public:
 	real hydro_signal_speed(const std::vector<real>& egas, const std::vector<real>& tau, const std::vector<real>& sx, const std::vector<real>& sy, const std::vector<real>& sz,
 			const std::vector<real>& rho);
 
-	void clear_amr();
+	void clear_amr() {
+		is_coarse.reset();
+	}
 	void set_rad_amr_boundary(const std::vector<real>&, const geo::direction&);
 	void complete_rad_amr_boundary();
 	std::vector<real> get_subset(const std::array<integer, NDIM>& lb, const std::array<integer, NDIM>& ub);

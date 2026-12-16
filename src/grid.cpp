@@ -38,7 +38,6 @@
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
 std::vector<int> grid::field_bw;
-std::vector<int> grid::energy_bw;
 std::unordered_map<std::string, int> grid::str_to_index_hydro;
 std::unordered_map<std::string, int> grid::str_to_index_gravity;
 std::unordered_map<int, std::string> grid::index_to_str_hydro;
@@ -74,8 +73,6 @@ void grid::set_outflow(std::pair<std::string, real> &&p) {
 
 void grid::static_init() {
 	field_bw.resize(opts().n_fields, 3);
-	energy_bw.resize(opts().n_fields, 0);
-	energy_bw[egas_i] = 1;
 	for (int dim = 0; dim < NDIM; dim++) {
 		field_bw[lx_i + dim] = 2;
 	}
@@ -908,14 +905,13 @@ void grid::set_restrict(const std::vector<real> &data, const geo::octant &octant
 	}
 }
 
-void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
+void grid::set_hydro_boundary(const std::vector<real> &data, const geo::direction &dir, hydro_boundary fields) {
 	PROFILE();
 	std::array<integer, NDIM> lb, ub;
 	integer iter = 0;
-	const auto &bw = energy_only ? energy_bw : field_bw;
 
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, bw[field]);
+	for (int field = fields.first; field != fields.end; ++field) {
+		get_boundary_size(lb, ub, dir, OUTER, INX, H_BW, fields.width(field));
 		auto &Ufield = U[field];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
@@ -926,23 +922,23 @@ void grid::set_hydro_boundary(const std::vector<real> &data, const geo::directio
 			}
 		}
 	}
+	assert(iter == data.size());
 }
 
-std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, bool energy_only) {
+std::vector<real> grid::get_hydro_boundary(const geo::direction &dir, hydro_boundary fields) {
 	PROFILE();
 
-	const auto &bw = energy_only ? energy_bw : field_bw;
 	std::array<integer, NDIM> lb, ub;
 	std::vector<real> data;
 	integer size = 0;
 
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
+	for (int field = fields.first; field != fields.end; ++field) {
+		size += get_boundary_size(lb, ub, dir, INNER, INX, H_BW, fields.width(field));
 	}
 	data.resize(size);
 	integer iter = 0;
-	for (integer field = 0; field != opts().n_fields; ++field) {
-		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, bw[field]);
+	for (int field = fields.first; field != fields.end; ++field) {
+		get_boundary_size(lb, ub, dir, INNER, INX, H_BW, fields.width(field));
 		auto &Ufield = U[field];
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
@@ -2067,7 +2063,7 @@ void grid::set_physical_boundaries(const geo::face &face, real t) {
 		for (integer k = klb; k != kub; ++k) {
 			for (integer j = jlb; j != jub; ++j) {
 				for (integer i = ilb; i != iub; ++i) {
-					const auto iii = hindex(i, j, k);
+					const auto iii = i * dni + j * dnj + k * dnk;
 					const auto u = amr_test(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (int f = 0; f < opts().n_fields; f++) {
 						U[f][iii] = u[f];
