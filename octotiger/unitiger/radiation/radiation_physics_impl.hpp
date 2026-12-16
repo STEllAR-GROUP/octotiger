@@ -12,6 +12,8 @@
 #ifndef OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 #define OCTOTIGER_UNITIGER_radiation_physics_HPP12443_
 
+#include <limits>
+
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
@@ -139,6 +141,7 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 	static const cell_geometry<NDIM, INX> geo;
 	const auto dx = X[0][geo.H_DNX] - X[0][0];
 	const auto xloc = geo.xloc();
+	const auto c2 = clight * clight;
 	for (int d = 0; d < geo.NDIR; d++) {
 		if (d != geo.NDIR / 2) {
 			for (int j = 0; j < geo.H_NX_XM4; j++) {
@@ -146,6 +149,19 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 					for (int l = 0; l < geo.H_NX_ZM4; l++) {
 						const int i = geo.to_index(j + 2, k + 2, l + 2);
 						const auto er = Q[er_i][d][i];
+						// Componentwise PPM can rotate F/E outside the M1 cone.
+						// Limit its magnitude before converting back to conserved fields.
+						safe_real f2 = 0.;
+						for (int dim = 0; dim < NDIM; ++dim) {
+							const auto f = Q[fx_i + dim][d][i];
+							f2 += f * f;
+						}
+						if (f2 > c2) {
+							const auto scale = (1. - 8 * std::numeric_limits<safe_real>::epsilon()) * clight / std::sqrt(f2);
+							for (int dim = 0; dim < NDIM; ++dim) {
+								Q[fx_i + dim][d][i] *= scale;
+							}
+						}
 						static constexpr auto lc = geo.levi_civita();
 						for (int n = 0; n < geo.NANGMOM; n++) {
 							for (int m = 0; m < NDIM; m++) {

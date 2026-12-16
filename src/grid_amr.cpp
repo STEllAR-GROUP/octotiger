@@ -10,49 +10,48 @@
 std::vector<real> grid::get_subset(const std::array<integer, NDIM> &lb, const std::array<integer, NDIM> &ub, bool energy_only) {
 	PROFILE();
 	std::vector<real> data;
-	for (int f = 0; f < opts().n_fields; f++) {
-		if (!energy_only || f == egas_i) {
-			for (int i = lb[0]; i < ub[0]; i++) {
-				for (int j = lb[1]; j < ub[1]; j++) {
-					for (int k = lb[2]; k < ub[2]; k++) {
-						data.push_back(U[f][hindex(i, j, k)]);
-					}
-				}
+	data.reserve((energy_only ? 1 : opts().n_fields) * (ub[0] - lb[0]) * (ub[1] - lb[1]) * (ub[2] - lb[2]));
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	for (int f = energy_only ? egas_i : 0; f < end; ++f) {
+		for (int i = lb[0]; i < ub[0]; ++i) {
+			for (int j = lb[1]; j < ub[1]; ++j) {
+				const auto row = U[f].begin() + hindex(i, j, lb[2]);
+				data.insert(data.end(), row, row + (ub[2] - lb[2]));
 			}
 		}
 	}
-	return std::move(data);
+	return data;
+}
+
+void grid::hydro_amr_bounds(std::array<integer, NDIM> &lb, std::array<integer, NDIM> &ub,
+		const geo::direction &dir, bool energy_only, int *centers) {
+	// One coarse center produces the two nearest fine ghosts. Include
+	// one more cell on each side of the centers for the slope stencil.
+	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW, energy_only ? 1 : H_BW);
+	if (centers) {
+		for (int i = lb[0]; i < ub[0]; ++i) {
+			for (int j = lb[1]; j < ub[1]; ++j) {
+				std::fill_n(centers + hSindex(i, j, lb[2]), ub[2] - lb[2], 1);
+			}
+		}
+	}
+	for (int dim = 0; dim < NDIM; ++dim) {
+		lb[dim] = std::max(lb[dim] - 1, integer(0));
+		ub[dim] = std::min(ub[dim] + 1, integer(HS_NX));
+	}
 }
 
 void grid::set_hydro_amr_boundary(const std::vector<real> &data, const geo::direction &dir, bool energy_only) {
 	PROFILE();
-
 	std::array<integer, NDIM> lb, ub;
-	int l = 0;
-	get_boundary_size(lb, ub, dir, OUTER, INX / 2, H_BW);
-	for (int i = lb[0]; i < ub[0]; i++) {
-		for (int j = lb[1]; j < ub[1]; j++) {
-			for (int k = lb[2]; k < ub[2]; k++) {
-				is_coarse[hSindex(i, j, k)]++;
-				assert(i < H_BW || i >= HS_NX - H_BW || j < H_BW || j >= HS_NX - H_BW || k < H_BW || k >= HS_NX - H_BW);
-			}
-		}
-	}
-
-	for (int dim = 0; dim < NDIM; dim++) {
-		lb[dim] = std::max(lb[dim] - 1, integer(0));
-		ub[dim] = std::min(ub[dim] + 1, integer(HS_NX));
-	}
-
-	for (int f = 0; f < opts().n_fields; f++) {
-		if (!energy_only || f == egas_i) {
-			for (int i = lb[0]; i < ub[0]; i++) {
-				for (int j = lb[1]; j < ub[1]; j++) {
-					for (int k = lb[2]; k < ub[2]; k++) {
-						has_coarse[hSindex(i, j, k)]++;
-						Ushad[f][hSindex(i, j, k)] = data[l++];
-					}
-				}
+	hydro_amr_bounds(lb, ub, dir, energy_only, is_coarse.data());
+	const int end = energy_only ? egas_i + 1 : opts().n_fields;
+	std::size_t l = 0;
+	for (int f = energy_only ? egas_i : 0; f < end; ++f) {
+		for (int i = lb[0]; i < ub[0]; ++i) {
+			for (int j = lb[1]; j < ub[1]; ++j) {
+				std::copy_n(data.begin() + l, ub[2] - lb[2], Ushad[f].begin() + hSindex(i, j, lb[2]));
+				l += ub[2] - lb[2];
 			}
 		}
 	}
@@ -258,5 +257,4 @@ std::pair<real, real> grid::amr_error() const {
 void grid::clear_amr() {
 	PROFILE();
 	std::fill(is_coarse.begin(), is_coarse.end(), 0);
-	std::fill(has_coarse.begin(), has_coarse.end(), 0);
 }

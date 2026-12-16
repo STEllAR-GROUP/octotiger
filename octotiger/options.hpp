@@ -235,6 +235,7 @@ public:
 		arc & monopole_device_kernel_type;
 		arc & hydro_host_kernel_type;
 		arc & hydro_device_kernel_type;
+		arc & amr_boundary_kernel_type;
 		arc & entropy_driving_rate;
 		arc & entropy_driving_time;
 		arc & driving_rate;
