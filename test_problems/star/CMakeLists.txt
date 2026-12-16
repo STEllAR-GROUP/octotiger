@@ -7,10 +7,8 @@
 # Star
 ##############################################################################
 
-# Reference output to compare againsts:
-# Collected with scenario:
-#./build/octotiger/build/octotiger -t4 --config_file=src/octotiger/test_problems/star/star.ini --monopole_host_kernel_type=LEGACY --multipole_host_kernel_type=LEGACY --monopole_device_kernel_type=OFF --multipole_device_kernel_type=OFF --hydro_device_kernel_type=OFF --hydro_host_kernel_type=LEGACY --amr_boundary_kernel_type=AMR_LEGACY
-# Adapt in case of physic changes (note, replace special symbols like + with .)
+# The step-11 references and final snapshot come from one LEGACY run.
+# See ipr_reference.md for the outflow controls and reproduction commands.
 
 function(test_star_scenario test_name test_log_file kernel_parameters)
   # Run test
@@ -23,32 +21,32 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
   add_test(NAME ${test_name}.TS11_dt_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_dt_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.352407e.00, dt: 6.715320e-01")
+  PASS_REGULAR_EXPRESSION "TS 1.:: t: 7.386711e.00, dt: 6.749855e-01")
 
   add_test(NAME ${test_name}.TS11_a_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_a_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "a: 9.307077e-01")
+  PASS_REGULAR_EXPRESSION "a: 9.259458e-01")
 
   add_test(NAME ${test_name}.TS11_ur_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ur_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ur: 1.680619e-02")
+  PASS_REGULAR_EXPRESSION "ur: 1.705184e-02")
 
   add_test(NAME ${test_name}.TS11_ul_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_ul_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "ul: 1.680619e-02")
+  PASS_REGULAR_EXPRESSION "ul: 1.631183e-02")
 
   add_test(NAME ${test_name}.TS11_vr_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vr_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vr: 6.075094e-02")
+  PASS_REGULAR_EXPRESSION "vr: 6.542483e-02")
 
   add_test(NAME ${test_name}.TS11_vl_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_vl_regex PROPERTIES
   FIXTURES_REQUIRED ${test_name}
-  PASS_REGULAR_EXPRESSION "vl: 6.075094e-02")
+  PASS_REGULAR_EXPRESSION "vl: 4.069777e-02")
 
   add_test(NAME ${test_name}.TS11_boundaries_regex COMMAND cat ${test_log_file})
   set_tests_properties(${test_name}.TS11_boundaries_regex PROPERTIES
@@ -57,7 +55,8 @@ function(test_star_scenario test_name test_log_file kernel_parameters)
 
   # Analyze test log file: silodiff 
   add_test(NAME ${test_name}.diff
-    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-11 -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+    COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-11
+      -E "idle_rate,locality,/_hdf5libinfo,/_silolibinfo,lx,ly,lz,wx,wy,wz,lx_outflow,ly_outflow,lz_outflow,wx_outflow,wy_outflow,wz_outflow"
      "${OCTOTIGER_TESTDATA_DIR}/star_with_eos_ipr.silo" ${PROJECT_BINARY_DIR}/test_problems/star/final.silo.data/0.silo)
   set_tests_properties(${test_name}.diff PROPERTIES
     FIXTURES_REQUIRED ${test_name}

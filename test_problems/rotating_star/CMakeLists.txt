@@ -91,13 +91,16 @@ endfunction()
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   set(rho_regex "rho 3.173837e-05 2.000561e-04")
   set(egas_regex "egas 5.814051e-06 4.740748e-05")
-  set(tau_regex "tau 1.377745e-05 8.245744e-05")
+  # Shared gravitational potential (#521) and the outflow fix (09daf86fb)
+  # both changed the ideal-gas tau error. See README.md for the controls.
+  set(tau_regex "tau 1.403770e-05 8.648224e-05")
   set(pot_regex "pot 5.264233e-03 3.940785e-02")
   set(sx_regex "sx 7.395988e-06 6.126461e-05")
   set(sy_regex "sy 7.395988e-06 6.126461e-05")
   set(sz_regex "sz 5.153529e-06 6.025423e-05")
   set(spc1_regex "spc_1 3.173837e-05 2.000561e-04")
-  set(spc2_regex "spc_2 7.825168e-13 3.102090e-12")
+  # Species 2 tracks the atmosphere. See README.md for the flux controls.
+  set(spc2_regex "spc_2 7.996159e-13 3.103830e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")
@@ -190,15 +193,16 @@ if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
   # Refreshed after correcting the WD sound speed and DRHODT dipole contractions.
   set(rho_regex "rho 1.394994e-03 1.033916e-02")
   set(egas_regex "egas 1.282294e-03 1.179187e-02")
-  set(tau_regex "tau 6.103896e-04 4.523953e-03")
+  # Blocking inward mass flux also removes spurious tau inflow (09daf86fb).
+  # See README.md for the matched LEGACY and VC runs.
+  set(tau_regex "tau 6.103898e-04 4.523953e-03")
   set(pot_regex "pot 4.917759e-03 3.234269e-02")
   set(sx_regex "sx 2.162751e-03 1.434610e-02")
   set(sy_regex "sy 2.162751e-03 1.434610e-02")
   set(sz_regex "sz 2.533092e-03 1.679967e-02")
   set(spc1_regex "spc_1 1.394994e-03 1.033916e-02")
-  # Around 1e-18 we neglet differences as we are hitting the limits of double accuracy 
-  # see the wildcard . to check where we beginn to neglet differences
-  set(spc2_regex "spc_2 7.1545..e-13 2.96092.e-12")
+  # Keep the WD atmosphere check's existing wildcard precision (see README.md).
+  set(spc2_regex "spc_2 7.3261..e-13 2.96339.e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")
