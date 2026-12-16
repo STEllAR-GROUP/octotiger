@@ -53,8 +53,9 @@ bool check_elastic_recoil() {
     // Isolate the projection of a slightly super-streaming transport
     // state. With zero source interval, only kinetic energy should change
     // in the gas, even when that change exceeds the available heat.
+    // E0 > 2 rho c^2 also makes the zero-energy endpoint inadmissible.
     const real c = physcon().c;
-    const real rho = 1.18e-12, E0 = 1.61e8, heat = 27.7;
+    const real rho = 6.e-14, E0 = 1.61e8, heat = 27.7;
     real gas = heat;
     space_vector beam(0.);
     beam[0] = 1.002 * c * E0;

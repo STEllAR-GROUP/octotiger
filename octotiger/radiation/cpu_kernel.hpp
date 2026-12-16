@@ -55,6 +55,18 @@ namespace octotiger { namespace radiation {
             real hi = initial > 0 ? radiation : radiation + gas;
             real flo = initial > 0 ? evaluate(lo) : initial;
             real fhi = initial > 0 ? initial : evaluate(hi);
+            // A trial absorbing the entire beam can require more kinetic
+            // energy than is available in very dilute gas. The recoil makes
+            // the residual nonmonotone there. Move toward the incident
+            // state until we bracket the small, continuous exchange.
+            while (flo > 0 && initial > 0) {
+                const real next = lo + 0.5 * (hi - lo);
+                if (next == lo || next == hi) {
+                    break;
+                }
+                lo = next;
+                flo = evaluate(lo);
+            }
             if (flo == 0 || fhi == 0) {
                 return;
             }
