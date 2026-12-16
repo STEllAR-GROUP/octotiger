@@ -26,13 +26,18 @@ template<class Energy, class Flux>
 void initialize(rad_grid& block, double dx, Energy energy, Flux flux) {
     hydro::x_type x(NDIM);
     for (auto& axis : x) axis.reserve(H_N3);
+    constexpr int hc = H_BW + INX / 2;
+    for (int i = 0; i < H_NX; ++i)
+        for (int j = 0; j < H_NX; ++j)
+            for (int k = 0; k < H_NX; ++k) {
+                x[0].push_back((i - hc) * dx);
+                x[1].push_back((j - hc) * dx);
+                x[2].push_back((k - hc) * dx);
+            }
     for (int i = 0; i < RAD_NX; ++i) {
         const double e = energy(i - mid), f = flux(i - mid);
         for (int j = 0; j < RAD_NX; ++j)
             for (int k = 0; k < RAD_NX; ++k) {
-                x[0].push_back((i - mid) * dx);
-                x[1].push_back((j - mid) * dx);
-                x[2].push_back((k - mid) * dx);
                 block.set_field(e, rad_grid::er_i, i, j, k);
                 block.set_field(f, rad_grid::fx_i, i, j, k);
                 block.set_field(0., rad_grid::fy_i, i, j, k);
@@ -147,9 +152,12 @@ bool thick_limit() {
         const double peak = diffusion(depth, 0.);
         std::cout << "Cell optical depth " << depth << " D / (c / 3 chi) on slope "
                   << smooth << ", at extremum " << peak << '\n';
-        // At a smooth maximum PPM flattens the central cell, so allow
-        // a larger local spatial error. It must stay bounded as chi dx grows.
-        ok &= std::abs(smooth - 1.) < 0.01 && std::abs(peak - 1.) < 0.05;
+        // A slope of 0.001 puts the maximum halfway between two centers.
+        // Both alignments should recover the same local diffusivity.
+        const double between = diffusion(depth, 0.001);
+        std::cout << "At a face-centered maximum " << between << '\n';
+        ok &= std::abs(smooth - 1.) < 0.01 && std::abs(peak - 1.) < 0.01
+            && std::abs(between - 1.) < 0.01;
         if (depth == 1.e4) {
             const double local = diffusion(depth, 0., Transport::local);
             if (!(std::abs(local - peak) < 1.e-8)) {
@@ -167,25 +175,28 @@ bool thick_limit() {
               && std::isfinite(split) && split > 10.;
 }
 
-// In vacuum F=cE is pure advection. Unrestricted PPM is exact on these
-// monotone cubic cell averages. Halving dt should divide the RK2 local
-// truncation error by eight, without changing the spatial discretization.
+// For a right-going beam E_i = 2^i, van Leer gives E_{i+1/2} = 4 E_i/3.
+// The semidiscrete eigenvalue is therefore -2/3 on a unit grid. Compare
+// to that evolution to isolate the time error from spatial truncation.
 double streaming_error(double dt) {
-    const auto energy = [](double x) { return 2. + x * (0.03 + 0.0001 * x * x); };
+    const auto energy = [](int i) { return std::ldexp(1., i); };
     rad_grid block(1.);
     initialize(block, 1., energy, energy);
     for (double beta : {1., 0.5}) {
         block.compute_flux(0.);
         block.advance(dt, beta);
     }
-    return std::abs(block.get_field(rad_grid::er_i, mid, mid, mid) - energy(-dt));
+    const double z = -dt * (2. / 3.);
+    const double value = block.get_field(rad_grid::er_i, mid, mid, mid);
+    if (std::abs(value - (1. + z + 0.5 * z * z)) > 1.e-13) return 0.;
+    return std::abs(value - std::exp(z));
 }
 
 bool thin_limit() {
     physcon().c = 1.;
-    const double coarse = streaming_error(courant), fine = streaming_error(courant / 2.);
-    std::cout << "Vacuum cubic beam local errors " << coarse << ", " << fine << '\n';
-    return std::abs(coarse / fine - 8.) < 0.01 && std::abs(coarse - 8.e-7) < 1.e-12;
+    const double coarse = streaming_error(3./64.), fine = streaming_error(3./128.);
+    std::cout << "Vacuum exponential beam local errors " << coarse << ", " << fine << '\n';
+    return std::abs(coarse / fine - 8.) < 0.05;
 }
 
 // The beam is exactly admissible at the fainter neighbor's energy.

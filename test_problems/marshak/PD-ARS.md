@@ -1,6 +1,6 @@
 # Full-speed M1 with PD-ARS
 
-The CPU solver uses the two-stage update of [He, Wibking & Krumholz
+The solver uses the two-stage update of [He, Wibking & Krumholz
 (2024), equations 27–29](https://arxiv.org/html/2404.08247v1#S3.SS2)
 with epsilon zero. Set `rad_pd_ars=on` (default), `rad_implicit=on` and
 `clight_retard=1` for coupled transport at physical light speed.
@@ -42,17 +42,27 @@ explicit pressure gradient at each stage. Keeping the full pressure flux
 is essential to obtain the factor 1/3.
 
 There is also a spatial error specific to this implementation. Near a
-smooth maximum PPM flattens the central cell. Even when F scales as
+smooth maximum van Leer flattens the central cell. Even when F scales as
 1/χ_R, a jump in reconstructed energy can leave an HLL viscosity term
 of order c Δx. The spatial correction here is an addition to the PD-ARS
 time integrator. He et al. use unmodified HLL.
 
 For each face, set τ = min(χ_R,left, χ_R,right) Δx. For τ > 1 multiply
-only the HLL jump in radiation energy by 1/τ². Its residual viscosity
-then vanishes relative to c/(3 χ_R) as τ increases. This keeps the M1
-wave speeds, pressure flux and optically thin interfaces unchanged.
-At an unresolved front, if the brighter cell's flux magnitude exceeds c
-times the fainter cell's energy, retain the original HLL flux. Apply the
+the HLL jump in radiation energy by w = 1/τ². Its residual viscosity
+then vanishes relative to c/(3 χ_R) as τ increases. In the isotropic
+part of the normal pressure flux, use the energy
+
+    E_pressure = w E_trace + (1 − w) (E_left_cell + E_right_cell)/2
+
+on each side. As τ grows, the pressure gradient driving the implicit
+drag approaches the centered difference. Averaging the two limited
+traces instead leaves a local error at a smooth extremum. For the
+quadratic test below at τ = 10,000, the measured ratio D / (c / 3χ)
+changes from 0.929551 to 0.999709. This spatial correction leaves the
+M1 eigenvalues, anisotropic pressure and optically thin faces unchanged.
+
+Use w = 1 for τ ≤ 1 or if the brighter cell's flux magnitude exceeds c
+times the fainter cell's energy. Apply the
 same safeguard if |ΔE|/18 exceeds the fainter cell's energy. That is the
 pressure impulse divided by c for an initially isotropic planar step
 at CFL 1/3. This limits the correction to resolved profiles. The
@@ -62,7 +72,7 @@ still drain a much dimmer neighbor. In that case
 the change from HLL is limited by half the maximum normal signal speed
 times the donor cell energy, allowing the original upwind flux when it
 already exceeds that budget. This is a local safeguard. It does not
-constitute a cell-average realizability proof for PPM.
+constitute a cell-average realizability proof for PLM.
 
 For variable opacity, the first boundary exchange of each substep carries
 one additional optical depth per face cell. The fine block uses its own
@@ -104,6 +114,6 @@ split SSPRK3. The moving-gas test checks diffusion along the gradient
 and advection perpendicular to it. A uniform gas tests backward Euler
 relaxation without transport. A separate initially zero flux
 test checks the relaxation toward the diffusive flux after each stage.
-A cubic streaming profile measures time order without a leading spatial
-error. The exchange test checks gas heat, energy and impulse. The boundary
+A streaming beam with Eᵢ = 2ⁱ has a known semidiscrete eigenvalue.
+Its local error checks the time order independently of spatial error. The exchange test checks gas heat, energy and impulse. The boundary
 tests check face depths including a coarse–fine interface.

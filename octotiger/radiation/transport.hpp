@@ -10,12 +10,13 @@ namespace octotiger { namespace radiation {
 // extinction only the interior and one adjacent face layer of tau are valid.
 struct transport_block {
     const double* u[4];
-    const double* x[3];
+    const double* x[2]; // Interior x and y coordinates, INX entries per axis.
     const double* tau;
     double* flux[3][4];
-    double dx, omega, c, uniform_tau;
+    double omega, c, uniform_tau;
 };
 
+void scalar_transport(const transport_block&);
 void simd_transport(const transport_block& b);
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
 void cuda_transport(const transport_block& b);

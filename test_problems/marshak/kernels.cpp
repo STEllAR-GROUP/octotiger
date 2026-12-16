@@ -5,7 +5,6 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/radiation/opacities.hpp"
 #include "octotiger/radiation/transport.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,19 +52,18 @@ void compare(double got, double ref, double& max_scaled, const char* field,
 // Compare every active face, including those replaced by reflux in an
 // AMR run. Poison unused outputs and unreadable depth halos deliberately.
 void faces(const std::string& mode, int iterations) {
-    using physics_type = radiation_physics<NDIM>;
-    hydro_computer<NDIM, INX, physics_type> reference;
     hydro::state_type u(NRF);
-    hydro::x_type x(NDIM);
+    double x[2][INX];
     for (auto& field : u) field.reserve(RAD_N3);
-    for (auto& axis : x) axis.reserve(RAD_N3);
+    for (int i = 0; i < INX; ++i) {
+        x[0][i] = (i + 0.5) * dx;
+        x[1][i] = (i - 2.5) * dx;
+    }
     std::vector<double> tau;
     tau.reserve(RAD_N3);
     hydro::flux_type scalar(NDIM), actual(NDIM);
     transport_block b;
-    b.dx = dx;
     b.c = c;
-    physics_type::set_clight(c);
     for (int d = 0; d < NDIM; ++d) {
         scalar[d].resize(NRF);
         actual[d].resize(NRF);
@@ -78,9 +76,6 @@ void faces(const std::string& mode, int iterations) {
     for (int i = 0; i < RAD_NX; ++i)
         for (int j = 0; j < RAD_NX; ++j)
             for (int k = 0; k < RAD_NX; ++k) {
-                x[0].push_back((i - low + 0.5) * dx);
-                x[1].push_back((j - low - 2.5) * dx);
-                x[2].push_back((k - low + 3.5) * dx);
                 int ghosts = 0;
                 bool far = false;
                 for (auto n : {i, j, k}) {
@@ -90,11 +85,14 @@ void faces(const std::string& mode, int iterations) {
                 tau.push_back(ghosts > 1 || far ? poison :
                     ((i + j + k) % 3 == 0 ? 0.2 : 2. + i * j + k));
             }
-    for (int d = 0; d < NDIM; ++d) b.x[d] = x[d].data();
+    for (int d = 0; d < 2; ++d) b.x[d] = x[d];
     auto transport = simd_transport;
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
     if (mode == "cuda") transport = cuda_transport;
 #endif
+    transport_block ref;
+    for (int d = 0; d < NDIM; ++d)
+        for (int f = 0; f < NRF; ++f) ref.flux[d][f] = scalar[d][f].data();
     double err = 0;
     for (int test = 0; test < 6; ++test) {
         for (auto& field : u) field.clear();
@@ -125,22 +123,25 @@ void faces(const std::string& mode, int iterations) {
         b.omega = test >= 3 ? 0.17 : 0.;
         b.uniform_tau = test == 4 ? 1.e5 : 0.;
         b.tau = test == 5 ? tau.data() : nullptr;
-        const auto baseline = [&] {
-            const auto& q = reference.reconstruct(u, x, b.omega);
-            reference.flux(u, q, scalar, x, b.omega, b.tau, b.uniform_tau);
-        };
+        for (int d = 0; d < 2; ++d) ref.x[d] = b.x[d];
+        for (int f = 0; f < NRF; ++f) ref.u[f] = b.u[f];
+        ref.omega = b.omega;
+        ref.c = b.c;
+        ref.uniform_tau = b.uniform_tau;
+        ref.tau = b.tau;
+        const auto baseline = [&] { scalar_transport(ref); };
         baseline();
         for (auto& dir : actual)
             for (auto& field : dir) std::fill(field.begin(), field.end(), poison);
         transport(b);
 #if !defined(OCTOTIGER_HAVE_FAST_FP) && !defined(__FAST_MATH__)
         // E = 39/32 distinguishes division from reciprocal multiplication
-        // by one ulp even after the nine-point sum. Match the scalar
-        // quadrature exactly here to catch drift in the DWD atmosphere.
+        // by one ulp. Require the exact isotropic pressure flux here
+        // to catch drift in the DWD atmosphere.
         if (test == 0) {
             const auto r = rindex(low, low, low);
             for (int d = 0; d < NDIM; ++d)
-                if (actual[d][d + 1][r] != scalar[d][d + 1][r])
+                if (actual[d][d + 1][r] != 13. / 8. || scalar[d][d + 1][r] != 13. / 8.)
                     throw std::runtime_error("Isotropic HLL pressure lost exact division");
         }
 #endif
@@ -155,7 +156,7 @@ void faces(const std::string& mode, int iterations) {
         if (test == 5 && iterations > 0) {
             const double old_time = timed(iterations, baseline);
             const double new_time = timed(iterations, [&] { transport(b); });
-            std::cout << "PPM + HLL us/block scalar " << old_time << " " << mode
+            std::cout << "PLM + HLL us/block scalar " << old_time << " " << mode
                       << " " << new_time << " speedup " << old_time / new_time << '\n';
         }
     }

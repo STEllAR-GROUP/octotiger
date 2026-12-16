@@ -53,55 +53,47 @@ bool check_flux(double fn, double ft, double pnn, double pnt, double lower, doub
     return true;
 }
 
-bool check_reconstruction() {
-    physcon().c = 1.;
-    opts().clight_retard = 2.;
-    radiation::set_clight(0.5);
-    hydro_computer<NDIM, INX, radiation> solver;
-    hydro::state_type u(NRF, std::vector<safe_real>(RAD_N3, 0.));
-    hydro::x_type x(NDIM, std::vector<safe_real>(H_N3));
-    rad_grid block(1.);
-    const int mid = H_BW + INX / 2;
-    // Each plane has |F|/(cE) = 0.99. Scalar PPM alone reconstructs
-    // (Fx,Fy) = (0.99,-0.66) at the center cell's left face.
-    for (int i = 0; i < H_NX; ++i) {
-        for (int j = 0; j < H_NX; ++j) {
+hydro::x_type coordinates() {
+    hydro::x_type x(NDIM);
+    for (auto& axis : x) axis.reserve(H_N3);
+    for (int i = 0; i < H_NX; ++i)
+        for (int j = 0; j < H_NX; ++j)
             for (int k = 0; k < H_NX; ++k) {
-                const auto q = hindex(i, j, k);
-                x[0][q] = i;
-                x[1][q] = j;
-                x[2][q] = k;
-                u[radiation::er_i][q] = 2.;
-                u[radiation::fx_i][q] = i == mid ? 0.99 : 0.;
-                u[radiation::fy_i][q] = i < mid ? -0.99 : (i > mid ? 0.99 : 0.);
-                for (int f = 0; f < NRF; ++f) {
-                    block.set_field(u[f][q], f, i, j, k);
-                }
+                x[0].push_back(i);
+                x[1].push_back(j);
+                x[2].push_back(k);
             }
-        }
-    }
+    return x;
+}
 
-    const auto& faces = solver.reconstruct(u, x, 0.);
-    const auto d = solver.face_pts()[0][0];
-    const auto q = hindex(mid, mid, mid);
-    const double fx = faces[radiation::fx_i][d][q];
-    const double fy = faces[radiation::fy_i][d][q];
-    const double mag = std::hypot(fx, fy);
-    if (faces[radiation::er_i][d][q] != 2. || mag > 1. || !near(mag, 1.) ||
-        !near(2. * fx + 3. * fy, 0.) || fx <= 0.) {
-        std::cerr << "Invalid reconstructed radiation flux (" << fx << ", " << fy << ")\n";
-        return false;
-    }
-
-    block.set_X(x);
+bool check_reconstruction() {
+    // A beam with all wave speeds positive isolates the upwind state.
+    // Left cell E=2, neighbors 1,4. Its right trace is 2+2/3. For
+    // Fx/E = .8,.9,.95 the trace is .9+1/30. The opposite face has
+    // zero slope on the upstream plateau. Check the energy divergence.
+    physcon().c = 2.;
+    opts().clight_retard = 2.;
+    constexpr int mid = RAD_BW + INX / 2;
+    rad_grid block(1.);
+    block.set_X(coordinates());
+    for (int i = 0; i < RAD_NX; ++i)
+        for (int j = 0; j < RAD_NX; ++j)
+            for (int k = 0; k < RAD_NX; ++k) {
+                const double e = i < mid ? 1. : (i == mid ? 2. : 4.);
+                const double fn = i < mid ? 0.8 : (i == mid ? 0.9 : 0.95);
+                block.set_field(e, rad_grid::er_i, i, j, k);
+                block.set_field(e * fn, rad_grid::fx_i, i, j, k);
+                block.set_field(0., rad_grid::fy_i, i, j, k);
+                block.set_field(0., rad_grid::fz_i, i, j, k);
+            }
     block.store();
     block.compute_flux(0.);
-    block.advance(0.01, 1.);
-    for (int f = radiation::er_i; f <= radiation::fz_i; ++f) {
-        if (!std::isfinite(block.get_field(f, mid, mid, mid))) {
-            std::cerr << "Non-finite radiation field " << f << " after transport\n";
-            return false;
-        }
+    block.advance(0.125, 1.);
+    const double actual = block.get_field(rad_grid::er_i, mid, mid, mid);
+    const double expected = 2. - 0.125 * ((2. + 2./3.) * (0.9 + 1./30.) - 0.8);
+    if (!near(actual, expected)) {
+        std::cerr << "van Leer E and F/E reconstruction gave " << actual << " instead of " << expected << '\n';
+        return false;
     }
     return true;
 }
@@ -112,15 +104,10 @@ bool check_amr() {
     physcon().c = 1.;
     opts().clight_retard = 1.;
     rad_grid fine(1.), coarse(2.);
-    hydro::x_type x(NDIM, std::vector<safe_real>(H_N3));
     constexpr int edge = RAD_BW + INX;
     for (int i = 0; i < RAD_NX; ++i)
         for (int j = 0; j < RAD_NX; ++j)
             for (int k = 0; k < RAD_NX; ++k) {
-                const auto q = rindex(i, j, k);
-                x[0][q] = i;
-                x[1][q] = j;
-                x[2][q] = k;
                 for (int f = 0; f < NRF; ++f) {
                     const auto e = i < edge ? 1. : (i == edge ? 2. : 4.);
                     const auto fx = i < edge ? 0.9 : 1.95;
@@ -129,12 +116,12 @@ bool check_amr() {
                 }
             }
 
-    fine.set_X(x);
+    fine.set_X(coordinates());
     fine.clear_amr();
     geo::direction dir;
     dir.set(1, 0, 0);
     constexpr int upper = RAD_BW + INX / 2 + 1;
-    fine.set_rad_amr_boundary(coarse.get_subset({edge - 1, 2, 2}, {RAD_NX, upper, upper}), dir);
+    fine.set_rad_amr_boundary(coarse.get_subset({edge - 1, RAD_BW - 1, RAD_BW - 1}, {edge + 2, upper, upper}), dir);
     fine.complete_rad_amr_boundary();
     const int mid = RAD_BW + INX / 2;
     const double e = fine.get_field(rad_grid::er_i, edge, mid, mid);

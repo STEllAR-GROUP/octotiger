@@ -40,8 +40,8 @@ private:
 	static std::unordered_map<std::string, int> str_to_index;
 	static std::unordered_map<int, std::string> index_to_str;
 	real dx;
-	std::bitset<HS_N3> is_coarse;
-	using shadow_field = std::array<real, HS_N3>;
+	std::bitset<RS_N3> is_coarse;
+	using shadow_field = std::array<real, RS_N3>;
 	std::unique_ptr<shadow_field[]> Ushad;
 	std::vector<std::vector<real>> U;
 	using interior_field = std::array<real, G_N3>;
@@ -51,9 +51,8 @@ private:
 	bool is_covered = false;
 	std::vector<std::vector<std::vector<real>>> flux;
 	std::array<std::array<std::vector<real>*, NDIM>, NDIM> P;
-	std::vector<std::vector<real>> X;
+	std::array<std::array<real, INX>, 2> X;
 	std::vector<real> mmw, X_spc, Z_spc;
-	hydro_computer<NDIM,INX,radiation_physics<NDIM>> hydro;
 
 	// Only allocate the shadow grid when the first coarse packet arrives.
 	void ensure_shadow_grid() {

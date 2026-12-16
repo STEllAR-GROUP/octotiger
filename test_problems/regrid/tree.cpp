@@ -55,7 +55,7 @@ static void check_radiation(node_server& node) {
     auto sample = [&] { return radiation->get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW); };
     require(sample() == 42, "Migration lost the radiation field");
     // The solver writes through the node's radiation pointer. Output uses the grid's pointer.
-    node.set_rad_grid(std::vector<real>(NRF * G_N3, 7.0));
+    node.set_rad_grid(std::vector<real>(NRF * G_N3 / NCHILD, 7.0));
     require(sample() == 7, "Solver and output use different radiation grids");
 }
 
@@ -83,8 +83,35 @@ static void check_tree(const std::string& test) {
         auto& field = base.get_field(f);
         std::fill(field.begin(), field.end(), f == rho_i || f == spc_i || f == egas_i || f == tau_i ? 1. : 0.);
     }
+    // Encode each field and parent index separately to catch wrong pitches,
+    // octant offsets and stale hydro halo widths during child creation.
+    const auto moment = [](int f, int i, int j, int k) {
+        return double((f == rad_grid::er_i ? 16 : f) * (1 + gindex(i, j, k)));
+    };
+    if (coarsen) {
+        auto rad = base.get_rad_grid();
+        for (int f = 0; f < NRF; ++f)
+            for (int i = 0; i < INX; ++i)
+                for (int j = 0; j < INX; ++j)
+                    for (int k = 0; k < INX; ++k)
+                        rad->set_field(moment(f, i, j, k), f, RAD_BW + i, RAD_BW + j, RAD_BW + k);
+    }
     auto regrid = [&] { return root->regrid(id, 0., -1., false, false); };
     require(regrid().leaf == 8, "Expected eight level-1 leaves");
+    if (coarsen) {
+        for (auto it = node_registry::begin(); it != node_registry::end(); ++it) {
+            const auto& loc = it->first;
+            if (loc.level() != 1) continue;
+            auto rad = it->second.get_ptr().get()->get_hydro_grid().get_rad_grid();
+            for (int f = 0; f < NRF; ++f)
+                for (int i = 0; i < INX; ++i)
+                    for (int j = 0; j < INX; ++j)
+                        for (int k = 0; k < INX; ++k)
+                            require(rad->get_field(f, RAD_BW + i, RAD_BW + j, RAD_BW + k) ==
+                                moment(f, (loc[0] * INX + i) / 2, (loc[1] * INX + j) / 2,
+                                    (loc[2] * INX + k) / 2), "Wrong child radiation moment");
+        }
+    }
     if (distributed) {
         auto node = node_registry::get(node_location{}.get_child(1)).get_ptr().get();
         require(node->get_position() == 2, "Octant 1 must start on locality 0 at position 2");

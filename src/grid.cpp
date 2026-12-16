@@ -1865,14 +1865,14 @@ analytic_t grid::compute_analytic(real t) {
 				// Hydro-only analytic solutions leave the evolved radiation state intact.
 				if (opts().radiation && A.size() >= opts().n_fields + NRF) {
 					for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
-						auto tmp = rad_grid_ptr->get_field(field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
-								k - H_BW + R_BW);
+						auto tmp = rad_grid_ptr->get_field(field - opts().n_fields, i - H_BW + RAD_BW, j - H_BW + RAD_BW,
+								k - H_BW + RAD_BW);
 						real dif = std::abs(A[field] - tmp);
 						a.l1[field] += dif * dv;
 						a.l2[field] += dif * dif * dv;
 						a.linf[field] = std::max(dif, a.linf[field]);
-						rad_grid_ptr->set_field(A[field], field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
-								k - H_BW + R_BW);
+						rad_grid_ptr->set_field(A[field], field - opts().n_fields, i - H_BW + RAD_BW, j - H_BW + RAD_BW,
+								k - H_BW + RAD_BW);
 					}
 				}
 				if (opts().problem == SOLID_SPHERE) {

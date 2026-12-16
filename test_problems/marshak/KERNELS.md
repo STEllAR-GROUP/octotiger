@@ -19,12 +19,11 @@ CPU-only HPX, gravity and hydro builds. For numerical comparisons, set
 
 ## HLL wave speeds
 
-At each of the nine points on a face, evaluate the extreme eigenvalues
+At each face center, evaluate the extreme eigenvalues
 of the M1 flux Jacobian separately for the left and right traces.
 Let `f = F/(cE)`, `fn = f · n` for the face normal n, and `vg` be the
-normal velocity of the rotating grid at that point. The [scalar
-implementation](../../octotiger/unitiger/radiation/radiation_physics_impl.hpp)
-and both accelerated paths use
+normal velocity of the rotating grid at that point. The [scalar and SIMD kernels](../../src/radiation/transport_simd.cpp)
+and [CUDA kernel](../../src/radiation/cuda_kernel.cu) use
 
 ```
 s      = sqrt(4 - 3 min(f · f, 1))
@@ -42,29 +41,33 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
 
 ## Implementation
 
-* Both accelerated paths reconstruct energy and the three flux-to-energy
-  ratios with the scalar PPM limiter, enforce the flux bound and apply M1 HLL
-  at nine points per face. They fuse reconstruction with transport to avoid
-  storing a full set of 27 directional states. The normal radiation pressure
-  and optical-depth correction follow the scalar equations. Divide each HLL flux component separately.
-  A shared reciprocal changed rounding enough to perturb the DWD atmosphere
+* Reconstruct E and each component of F/E along the face normal. For
+  adjacent differences a and b with the same nonzero sign, add or subtract
+  the van Leer half-slope a b / (a + b). Otherwise use the cell value.
+  Bound the vector magnitude by c before recovering F. Use one HLL
+  solve per face and divide each flux component separately. A shared
+  reciprocal changed rounding enough to perturb the DWD atmosphere
   in a 100-step regression run.
-* SIMD packs contiguous z indices. It reuses parabolic endpoints on x and y
-  faces through one face buffer. For the extra z face it packs adjacent
-  y rows and handles incomplete vectors with scalar lanes. With 8³ interiors,
-  the three ratio fields need 65,856 bytes of worker-local scratch. A carried
-  face takes 2,304 bytes with eight double lanes.
-* CUDA integrates a tile of 32 faces with one warp per quadrature point and
-  reduces in the scalar order. Each host worker reuses one nonblocking stream,
+* Each face needs four cells, so radiation exchanges two ghost layers.
+  Fine ghost interpolation remains slope-limited linear with a common
+  realizability correction. New child interiors use piecewise constant
+  injection. Each parent value travels once and fills eight fine cells.
+* CPU sweeps reuse the right trace for the next face. SIMD lanes span
+  adjacent z cells for x and y sweeps and adjacent y rows for the z sweep.
+  The scalar path uses the same code with one lane. A rolling stencil
+  avoids block-sized scratch arrays for F/E. Only two one-dimensional
+  coordinate arrays are needed for grid rotation.
+* CUDA assigns one thread to each face and launches all three axes together.
+  Each host worker reuses one nonblocking stream,
   one device allocation and one pinned host buffer for both kernels.
   Workers take turns choosing among visible devices on first use.
   Use `CUDA_VISIBLE_DEVICES` to restrict this set. The standalone backend
   manages its own streams independently of the HPX GPU executor settings
   `number_gpus` and `executors_per_gpu`. Each transfer pair finishes
   before the caller uses the output. Kernels across workers can overlap.
-  With variable extinction and 8³ interiors, transport copies 94,976 bytes
-  in and 55,296 out per block plus launch arguments. It sends the interior
-  and six planes of optical depth. Uniform extinction saves 7,168 bytes.
+  With variable extinction and 8³ interiors, transport copies 48,128 bytes
+  in and 55,296 out per block plus launch arguments. It sends two face layers of
+  moments and one of optical depth in addition to the interior. Uniform extinction saves 7,168 bytes.
 * Both source paths freeze the opacity at stage entry and solve the same
   normalized energy residual. The SIMD implementation records a separate
   accepted root for each lane. CUDA uses one thread per interior cell.
@@ -94,7 +97,7 @@ with cold absorption and super-streaming recoil cases. The IMEX test
 measures diffusion, advection and time accuracy for each enabled backend.
 
 The optional iteration count selects a benchmark. Each result is the median
-of five batches after warm-up. Transport includes PPM and HLL for a rotating
+of five batches after warm-up. Transport includes PLM and HLL for a rotating
 block with variable extinction. Source timings include restoring identical
 inputs. CUDA timings include packing, transfers, execution, synchronization
 and host writeback. These single-worker timings measure individual operations.

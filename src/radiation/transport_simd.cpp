@@ -4,21 +4,14 @@
 #include "octotiger/radiation/transport.hpp"
 #include "octotiger/defs.hpp"
 #include "octotiger/common_kernel/kokkos_simd.hpp"
-#include "octotiger/unitiger/safe_real.hpp"
 
-#include <algorithm>
 #include <array>
-#include <cstdio>
 #include <limits>
-#include <memory>
-#include <vector>
-#include "octotiger/unitiger/cell_geometry.hpp"
 
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 namespace octotiger { namespace radiation {
 namespace {
-using geometry = cell_geometry<NDIM, INX>;
-static_assert(geometry::H_NX == RAD_NX && NDIM == 3 && NRF == 4);
+static_assert(RAD_BW >= 2 && NDIM == 3 && NRF == 4);
 using SIMD_NAMESPACE::any_of;
 using SIMD_NAMESPACE::choose;
 using SIMD_NAMESPACE::max;
@@ -26,11 +19,10 @@ using SIMD_NAMESPACE::min;
 using SIMD_NAMESPACE::sqrt;
 constexpr SIMD_NAMESPACE::element_aligned_tag unaligned{};
 constexpr int lo = RAD_BW, hi = RAD_BW + INX;
-using primitives = std::array<const double*, NRF>;
 template<class V> using moments = std::array<V, NRF>;
 
-// Only the final partial row of z faces needs strided lanes. Keep the
-// ordinary unit-stride loads and stores on the rest of the block.
+// A packet advances along parallel lines. Lanes are contiguous in z
+// except for the z sweep, where they span adjacent y rows.
 template<int spacing, class V>
 inline V load_lanes(const double* p) {
     if constexpr (spacing == 1) {
@@ -53,37 +45,22 @@ inline void store_lanes(double* p, const V& value) {
     }
 }
 
-// minmod(2a, 2b, (a+b)/2), including stencils with a flat side.
-template<class V>
-inline V slope(V a, V b) {
-    const V mid = 0.5 * (a + b);
-    return max(V(0.), min(2. * min(a, b), mid)) + min(V(0.), max(2. * max(a, b), mid));
+template<int spacing, class V>
+inline moments<V> primitives(const transport_block& b, int i) {
+    moments<V> q;
+    q[0] = load_lanes<spacing, V>(b.u[0] + i);
+    const V inv = V(1.) / q[0];
+    for (int f = 1; f < NRF; ++f) q[f] = load_lanes<spacing, V>(b.u[f] + i) * inv;
+    return q;
 }
 
-// Return both parabolic endpoints. The first is in direction d, the
-// second in direction 26-d. Use the scalar limiter's ordering for ties.
-template<int spacing, class V>
-inline void reconstruct(const primitives& u, int i, int d, moments<V>& near, moments<V>& far) {
-    const int step = geometry::direction()[d];
-    for (int f = 0; f < NRF; ++f) {
-        const auto* p = u[f] + i;
-        const V mm = load_lanes<spacing, V>(p + 2 * step);
-        const V m = load_lanes<spacing, V>(p + step);
-        const V q = load_lanes<spacing, V>(p);
-        const V a = load_lanes<spacing, V>(p - step);
-        const V aa = load_lanes<spacing, V>(p - 2 * step);
-        const V center = slope(m - q, q - a);
-        const V l = 0.5 * (q + m) + (1. / 6.) * (center - slope(mm - m, m - q));
-        const V r = 0.5 * (a + q) + (1. / 6.) * (slope(q - a, a - aa) - center);
-        const auto below = d < 13 ? r < q : l < q;
-        const auto above = d < 13 ? q < l : q < r;
-        const auto flat = (below && !above) || (!below && above);
-        const V delta = r - l;
-        const V limit = delta * delta / 6.;
-        const V curve = delta * (q - 0.5 * (r + l));
-        near[f] = choose(flat, q, choose(limit < curve, 3. * q - 2. * r, l));
-        far[f] = choose(flat, q, choose(curve < -limit, 3. * q - 2. * l, r));
-    }
+// Half of the van Leer harmonic slope. At extrema and flat sides the
+// slope vanishes. Keep the division valid for every inactive SIMD lane.
+template<class V>
+inline V half_slope(V a, V b) {
+    const auto same = ((V(0.) < a) && (V(0.) < b)) || ((a < V(0.)) && (b < V(0.)));
+    if (!any_of(same)) return V(0.);
+    return choose(same, (a * b) / choose(same, a + b, V(1.)), V(0.));
 }
 
 template<class V>
@@ -123,7 +100,7 @@ template<class V> struct physical_flux {
 };
 
 template<int axis, class V>
-inline physical_flux<V> m1(const moments<V>& q, V vg, double c) {
+inline physical_flux<V> m1(const moments<V>& q, V vg, double c, V pressure_energy) {
     const V inv = V(1.) / (c * q[0]);
     V f2 = 0.;
     for (int f = 1; f < NRF; ++f) {
@@ -140,15 +117,20 @@ inline physical_flux<V> m1(const moments<V>& q, V vg, double c) {
     p.plus = speed * (fn + spread) - vg;
     p.flux[0] = q[axis + 1] - vg * q[0];
     for (int f = 1; f < NRF; ++f) p.flux[f] = (c * beta - vg) * q[f];
-    p.flux[axis + 1] += c * c * q[0] * ((s - 1.) / 3.);
+    p.flux[axis + 1] += c * c * pressure_energy * ((s - 1.) / 3.);
     return p;
 }
 
-template<int axis, class V>
-inline void accumulate(moments<V>& sum, const moments<V>& left, const moments<V>& right,
-    V el, V er, V viscosity, V vg, double c, double weight) {
-    const auto l = m1<axis>(left, vg, c);
-    const auto r = m1<axis>(right, vg, c);
+template<int axis, int spacing, class V>
+inline void hll(const transport_block& b, int i, const moments<V>& left, const moments<V>& right,
+    V el, V er, V viscosity, V vg) {
+    const double c = b.c;
+    // Recover the centered pressure gradient as optical depth grows.
+    // Limiting E at a smooth maximum otherwise biases the implicit drag.
+    const V center = 0.5 * (el + er);
+    const V thick = 1. - viscosity;
+    const auto l = m1<axis>(left, vg, c, left[0] + thick * (center - left[0]));
+    const auto r = m1<axis>(right, vg, c, right[0] + thick * (center - right[0]));
     const V plus = max(max(r.plus, l.plus), V(0.));
     const V minus = min(min(r.minus, l.minus), V(0.));
     const V product = plus * minus;
@@ -166,104 +148,90 @@ inline void accumulate(moments<V>& sum, const moments<V>& left, const moments<V>
             const auto cap = (viscosity < V(1.)) && (minus < V(0.)) && (V(0.) < plus)
                 && ((flux < lower) || (upper < flux));
             if (any_of(cap)) {
-                const V hll = (central + product * jump) / denominator;
-                flux = choose(cap, min(max(flux, min(lower, hll)), max(upper, hll)), flux);
+                const V base = (central + product * jump) / denominator;
+                flux = choose(cap, min(max(flux, min(lower, base)), max(upper, base)), flux);
             }
         }
-        sum[f] += weight * flux;
+        store_lanes<spacing>(b.flux[axis][f] + i, flux);
     }
 }
 
-// For x and y, carry each outgoing trace to the next face, reversing
-// its two transverse offsets.
-// For z, the two neighbors are in overlapping packs, so reconstruct
-// directly on each side. Never materialize the 27-direction grid.
-template<int axis, class V, int spacing = 1>
-void sweep(const transport_block& b, const primitives& u, int start) {
-    constexpr int stride = geometry::H_DN[axis];
-    constexpr int points = geometry::NFACEDIR;
-    constexpr int count = axis == 2 ? 1 : INX + 1;
-    std::array<moments<V>, points> carry;
+// Slide along the face normal, converting each cell to (E, F/E) once
+// per line and sharing its two PLM traces between successive faces.
+// Only the two normal ghost layers are touched, never edges or corners.
+template<int axis, class V>
+void sweep(const transport_block& b, int start, int line) {
+    constexpr int stride = axis == 0 ? RAD_NX * RAD_NX : axis == 1 ? RAD_NX : 1;
+    constexpr int spacing = axis == 2 && V::size() > 1 ? RAD_NX : 1;
+    V vg = 0.;
     if constexpr (axis != 2) {
-        for (int p = 0; p < points; ++p) {
-            moments<V> unused;
-            const int d = geometry::face_pts()[axis][p];
-            reconstruct<spacing>(u, start - stride, d, unused, carry[p == 0 ? 0 : points - p]);
-        }
+        // At face center the normal grid velocity is constant on this line.
+        vg = (axis == 0 ? -b.omega : b.omega) * b.x[1 - axis][line];
     }
-    for (int n = 0; n < count; ++n) {
+
+    const auto outer = primitives<spacing, V>(b, start - 2 * stride);
+    const auto inner = primitives<spacing, V>(b, start - stride);
+    auto q = primitives<spacing, V>(b, start);
+    moments<V> backward, left;
+    for (int f = 0; f < NRF; ++f) {
+        backward[f] = q[f] - inner[f];
+        left[f] = inner[f] + half_slope(inner[f] - outer[f], backward[f]);
+    }
+    V el = inner[0];
+    for (int n = 0; n <= INX; ++n) {
         const int i = start + n * stride;
-        const V el = load_lanes<spacing, V>(b.u[0] + i - stride);
-        const V er = load_lanes<spacing, V>(b.u[0] + i);
-        const V viscosity = dissipation<spacing>(b, i - stride, i, el, er);
-        moments<V> sum{V(0.), V(0.), V(0.), V(0.)};
-        for (int p = 0; p < points; ++p) {
-            const int d = geometry::face_pts()[axis][p];
-            moments<V> left, right;
-            if constexpr (axis == 2) {
-                moments<V> unused;
-                reconstruct<spacing>(u, i - stride, d + 18, left, unused);
-                reconstruct<spacing>(u, i, d, right, unused);
-            } else {
-                // Alternate the storage order to reuse each slot immediately.
-                const int slot = (n % 2 && p) ? points - p : p;
-                left = carry[slot];
-                reconstruct<spacing>(u, i, d, right, carry[slot]);
-            }
-            conserve(left, b.c);
-            conserve(right, b.c);
-            V vg = 0.;
-            if constexpr (axis != 2) {
-                const V x = load_lanes<spacing, V>(b.x[1 - axis] + i);
-                vg = (axis == 0 ? -b.omega : b.omega) * (x + 0.5 * geometry::xloc()[d][1 - axis] * b.dx);
-            }
-            accumulate<axis>(sum, left, right, el, er, viscosity, vg, b.c, geometry::face_weight()[p]);
+        const auto next = primitives<spacing, V>(b, i + stride);
+        moments<V> right, carry;
+        for (int f = 0; f < NRF; ++f) {
+            const V forward = next[f] - q[f];
+            const V delta = half_slope(backward[f], forward);
+            right[f] = q[f] - delta;
+            carry[f] = q[f] + delta;
+            backward[f] = forward;
         }
-        for (int f = 0; f < NRF; ++f) store_lanes<spacing>(b.flux[axis][f] + i, sum[f]);
+        // At extreme contrast subtraction can round the dimmer trace
+        // to zero. Bound it by the smaller of the two cell averages.
+        const V er = q[0], faint = min(el, er);
+        left[0] = max(left[0], faint);
+        right[0] = max(right[0], faint);
+        conserve(left, b.c);
+        conserve(right, b.c);
+        const V viscosity = dissipation<spacing>(b, i - stride, i, el, er);
+        hll<axis, spacing>(b, i, left, right, el, er, viscosity, vg);
+        el = er;
+        q = next;
+        left = carry;
     }
 }
 
-template<int axis, int count = INX, int spacing = 1>
-void row(const transport_block& b, const primitives& u, int start) {
-    constexpr int lanes = host_simd_t::size();
-    constexpr int vector_end = count - count % lanes;
+template<int axis, class V>
+inline void row(const transport_block& b, int start, int line) {
+    constexpr int lanes = V::size();
+    constexpr int spacing = axis == 2 ? RAD_NX : 1;
+    constexpr int vector_end = INX - INX % lanes;
     for (int i = 0; i < vector_end; i += lanes)
-        sweep<axis, host_simd_t, spacing>(b, u, start + i * spacing);
-    for (int i = vector_end; i < count; ++i)
-        sweep<axis, device_simd_t>(b, u, start + i * spacing);
+        sweep<axis, V>(b, start + i * spacing, line);
+    for (int i = vector_end; i < INX; ++i)
+        sweep<axis, device_simd_t>(b, start + i * spacing, line);
+}
+
+template<class V>
+void transport(const transport_block& b) {
+    for (int j = lo; j < hi; ++j) {
+        row<0, V>(b, rindex(lo, j, lo), j - lo);
+        row<1, V>(b, rindex(j, lo, lo), j - lo);
+        row<2, V>(b, rindex(j, lo, lo), j - lo);
+    }
 }
 } // namespace
 
+void scalar_transport(const transport_block& b) {
+    static_assert(device_simd_t::size() == 1);
+    transport<device_simd_t>(b);
+}
+
 void simd_transport(const transport_block& b) {
-    // Scratch is local to this synchronous call on the worker. Borrow E and
-    // convert just the other three fields once for all stencils and axes.
-    static thread_local std::unique_ptr<double[]> ratios(new double[3 * RAD_N3]);
-#ifndef NDEBUG
-    std::fill_n(ratios.get(), 3 * RAD_N3, std::numeric_limits<double>::signaling_NaN());
-#endif
-    using V = host_simd_t;
-    constexpr int vector_end = RAD_N3 - RAD_N3 % V::size();
-    for (int i = 0; i < vector_end; i += V::size()) {
-        const V inv = V(1.) / V(b.u[0] + i, unaligned);
-        for (int f = 0; f < 3; ++f) {
-            (V(b.u[f + 1] + i, unaligned) * inv).copy_to(ratios.get() + f * RAD_N3 + i, unaligned);
-        }
-    }
-    for (int i = vector_end; i < RAD_N3; ++i) {
-        const double inv = 1. / b.u[0][i];
-        for (int f = 0; f < 3; ++f) ratios[f * RAD_N3 + i] = b.u[f + 1][i] * inv;
-    }
-    const primitives u{b.u[0], ratios.get(), ratios.get() + RAD_N3, ratios.get() + 2 * RAD_N3};
-    for (int j = lo; j < hi; ++j) {
-        row<0>(b, u, rindex(lo, j, lo));
-        row<1>(b, u, rindex(j, lo, lo));
-        // Pack complete z vectors first. For the leftover z faces, group
-        // adjacent y rows so even the last face uses a full vector.
-        constexpr int packed = INX + 1 - (INX + 1) % V::size();
-        for (int y = lo; y < hi; ++y) row<2, packed>(b, u, rindex(j, y, lo));
-        for (int z = lo + packed; z <= hi; ++z)
-            row<2, INX, geometry::H_DNY>(b, u, rindex(j, lo, z));
-    }
+    transport<host_simd_t>(b);
 }
 }} // namespace octotiger::radiation
 #endif

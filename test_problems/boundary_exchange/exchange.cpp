@@ -98,7 +98,7 @@ static void check_local() {
     auto rad = g.get_rad_grid();
     auto sample = [&] { return rad->get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW); };
     check(sample() == 42., "Migration lost the radiation data");
-    moved.set_rad_grid(std::vector<real>(NRF * G_N3, 7.));
+    moved.set_rad_grid(std::vector<real>(NRF * G_N3 / NCHILD, 7.));
     check(sample() == 7., "The migrated solver writes to a different radiation grid");
 
     rad->set_X(g.get_X());
@@ -285,9 +285,12 @@ static void check_radiation(rad_grid& rad) {
     const int i = RAD_BW + INX, j = RAD_BW + 2;
     on_all<fill_leaves_action>(profile::smooth);
     on_all<exchange_boundaries_action>(boundary_mode::moments);
-    check(near(rad.get_field(rad_grid::er_i, i, j, j), 1.75) &&
-        near(rad.get_field(rad_grid::fx_i, i, j, j), .875),
-        "Radiation interpolation flattened an admissible slope");
+    for (int layer = 0; layer < RAD_BW; ++layer) {
+        const double e = 1.75 + .5 * layer;
+        check(near(rad.get_field(rad_grid::er_i, i + layer, j, j), e) &&
+            near(rad.get_field(rad_grid::fx_i, i + layer, j, j), .5 * e),
+            "Radiation interpolation flattened an admissible slope");
+    }
 
     on_all<fill_leaves_action>(profile::streaming);
     on_all<exchange_boundaries_action>(boundary_mode::moments);

@@ -90,8 +90,6 @@ constexpr real DEFAULT_OMEGA = 0.0;
 
 #include "hydro_defs.hpp"
 
-constexpr integer R_BW = 3;
-
 constexpr integer HS_NX = (2 * H_BW + INX/2);
 constexpr integer G_NX = INX;
 constexpr integer HS_N3 = HS_NX * HS_NX * HS_NX;
@@ -115,9 +113,21 @@ constexpr integer G_DNZ = 1;
 constexpr integer G_DN[NDIM] = { G_NX * G_NX, G_NX, 1 };
 
 // Radiation {{{
-constexpr integer RAD_BW = 3;
+constexpr integer RAD_BW = 2;
 constexpr integer RAD_NX = INX + 2 * RAD_BW;
 constexpr integer RAD_N3 = RAD_NX * RAD_NX * RAD_NX;
+
+// Coarse shadow storage has the radiation halo, independently of hydro.
+constexpr integer RS_NX = INX / 2 + 2 * RAD_BW;
+constexpr integer RS_N3 = RS_NX * RS_NX * RS_NX;
+constexpr integer RS_DNX = RS_NX * RS_NX;
+constexpr integer RS_DNY = RS_NX;
+constexpr integer RS_DNZ = 1;
+
+constexpr inline integer rSindex(integer x, integer y, integer z)
+{
+    return z + RS_NX * (y + RS_NX * x);
+}
 
 constexpr inline integer rindex(integer x, integer y, integer z)
 {
