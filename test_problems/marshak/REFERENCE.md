@@ -9,7 +9,72 @@ unchanged external file `octotiger-testdata/marshak.silo` still supplies
 the other fields and mesh. Its SHA-256 is
 `44ea1b592dccc4805f938f84fd43cf39d20d4152b994e7e9cb991396463eaa1f`.
 
-## Why the solution changes
+## PD-ARS regression
+
+The current `profile.dat` records the default full-speed [PD-ARS
+update](PD-ARS.md) in `bbf0fb855`. An optically thick Marshak cell in
+this case has χ_R Δx = 6.25. The split integrator lets pressure gradients
+build flux throughout the explicit interval before drag acts. The new
+solver applies drag in each stage and reduces the energy jump term on
+resolved thick faces. This changes the wave profile and the timestep
+sequence. The run now takes 45 hydro steps to t = 1, compared with 50
+in the split case. The external SILO file and comparison tolerance are
+unchanged.
+
+The previous profile came from `f3b58c77b`. It predates changes in
+`c3ba80cdb` and `589c35bb2` to solve for accepted moments directly
+and scale convergence by the smaller energy reservoir. The split
+executable at `988dfcf2a` (the same solver as the pre-PD-ARS branch
+`e3555df1e`) already differed at the 10⁻⁹ level. Repeating with the new
+code and `--rad_pd_ars=off` reproduced all four pre-change profiles
+exactly. Switching to PD-ARS accounted for the larger change below.
+
+Each cell of the table gives the number of zones exceeding the original
+criterion out of 32,768 and the largest absolute difference from the old
+`profile.dat`.
+
+| Field | Before | New split control | New default |
+|---|---:|---:|---:|
+| egas | 6,144 / 4.36e−9 | 6,144 / 4.36e−9 | 15,360 / 0.602 |
+| tau | 9,216 / 1.79e−9 | 9,216 / 1.79e−9 | 22,528 / 0.417 |
+| er | 6,144 / 3.95e−9 | 6,144 / 3.95e−9 | 15,360 / 0.597 |
+| fx | 5,120 / 1.41e−10 | 5,120 / 1.41e−10 | 15,360 / 0.0617 |
+
+The [independent diffusion test](imex.cpp) measures the energy change of
+a quadratic LTE profile. At cell optical depth 10,000 the ratio of
+measured to physical diffusivity at a flattened maximum changes from
+2,459.96 (split) to 1,433.98 (PD-ARS with unmodified HLL) to 1.02775
+(PD-ARS with the face correction). On a slope the new ratio is 0.99975.
+These checks test the asymptotic behavior independently of the stored
+finite-resolution profile.
+
+Use the Release build settings below on MrCharlie. Set `BEFORE` and
+`AFTER` to the two build directories and `SRC` to the updated source.
+Compare against the same old profile in all three runs. The comparison
+program reports a nonzero status for a mismatch.
+
+```sh
+git -C "$SRC" show e3555df1e:test_problems/marshak/profile.dat > old.dat
+ini="$SRC/test_problems/marshak/marshak.ini"
+checker="$AFTER/test_problems/marshak/marshak_profile_test"
+mkdir before split imex
+(cd before && "$BEFORE/octotiger" --hpx:threads=4 --hpx:bind=none --config_file="$ini")
+(cd split && "$AFTER/octotiger" --hpx:threads=4 --hpx:bind=none --config_file="$ini" --rad_pd_ars=off)
+(cd imex && "$AFTER/octotiger" --hpx:threads=4 --hpx:bind=none --config_file="$ini")
+for run in before split imex; do
+    "$checker" old.dat "$run/final.silo.data/0.silo"
+done
+"$checker" "$SRC/test_problems/marshak/profile.dat" imex/final.silo.data/0.silo
+ctest --test-dir "$AFTER" --output-on-failure -R 'marshak[.](imex|diff)$'
+```
+
+The new values were read at 17 significant digits in the plane order
+given below. All transverse copies agreed exactly, and all zones passed
+the updated profile check.
+
+## History of the split regression
+
+### Why the earlier solution changed
 
 In `2cebf568f7e4bb2e0550f72be657adf40de993eb` (PR #534), the first
 hydro step ends at 0.2. All 16 radiation substeps use that end time for
@@ -28,7 +93,7 @@ endpoint still has a large residual. The boundary, transport and implicit
 tests exercise those relations independently. This is a numerical
 regression profile for the corrected discretization.
 
-## Comparison against the original reference
+### Earlier comparison against the original reference
 
 Both revisions ran on MrCharlie with GCC 13.3, CPU Release, C++20,
 `-march=native`, FP contraction off, 15 fields, and the same `marshak.ini`.
@@ -42,7 +107,7 @@ number of differing cells reported against the original file.
 | er | 2.61586199488993 | 2.61586199488993 | 2.61427984423993 | 0 | 14336 |
 | fx | 0.192921936788166 | 0.192921936788167 | 0.191807100913848 | 0 | 13312 |
 
-## Reproduction
+### Reproducing the earlier split regression
 
 Use a separate source and build directory for each revision. Set
 `SRC`, `BUILD`, `RUN`, `TESTDATA` and `BROWSER` to absolute paths, with
