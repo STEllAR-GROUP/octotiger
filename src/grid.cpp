@@ -536,24 +536,19 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 		const integer iii = hindex(j, k, l);
 		const integer iiig = gindex(j - H_BW, k - H_BW, l - H_BW);
 		integer rc = 0;
-		const real x = X[XDIM][iii] - diags.grid_com[0];
-		const real y = X[YDIM][iii] - diags.grid_com[1];
-		const real z = X[ZDIM][iii];
-		real ax = G[iiig][gx_i] + x * diags.omega * diags.omega;
-		real ay = G[iiig][gy_i] + y * diags.omega * diags.omega;
-		real az = G[iiig][gz_i];
-		real nx, ny, nz;
-		const real a = SQRT(ax * ax + ay * ay + az * az);
-		if (a > 0.0) {
-			nx = ax / a;
-			ny = ay / a;
-			nz = az / a;
+		// Centrifugal acceleration is relative to the system center of
+		// mass, while the stellar centers and cell coordinates are absolute.
+		const real omega2 = diags.omega * diags.omega;
+		const real ax = G[iiig][gx_i] + (X[XDIM][iii] - diags.grid_com[XDIM]) * omega2;
+		const real ay = G[iiig][gy_i] + (X[YDIM][iii] - diags.grid_com[YDIM]) * omega2;
+		const real az = G[iiig][gz_i];
+		if (ax != ZERO || ay != ZERO || az != ZERO) {
 			space_vector dX[nspec];
 			real g[nspec] = { 0.0, 0.0 };
 			for (integer s = 0; s != nspec; ++s) {
-				dX[s][XDIM] = x - diags.com[s][XDIM];
-				dX[s][YDIM] = y - diags.com[s][YDIM];
-				dX[s][ZDIM] = z - diags.com[s][ZDIM];
+				for (integer dim = 0; dim != NDIM; ++dim) {
+					dX[s][dim] = X[dim][iii] - diags.com[s][dim];
+				}
 			}
 			const real x0 = std::sqrt(std::pow(dX[0][XDIM], 2) + std::pow(dX[0][YDIM], 2) + std::pow(dX[0][ZDIM], 2));
 			const real x1 = std::sqrt(std::pow(dX[1][XDIM], 2) + std::pow(dX[1][YDIM], 2) + std::pow(dX[1][ZDIM], 2));
@@ -2269,6 +2264,9 @@ void grid::compute_sources(real t, real rotational_time) {
 	PROFILE();
   hpx::annotated_function([&]() {
 	auto &src = dUdt;
+	const real entropy_rate = opts().entropy_driving_rate != ZERO &&
+			opts().entropy_driving_time > rotational_time / (2.0 * M_PI) ?
+			opts().entropy_driving_rate * (omega / (2.0 * M_PI)) : ZERO;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i) {
 		for (integer j = H_BW; j != H_NX - H_BW; ++j) {
 #pragma GCC ivdep
@@ -2309,46 +2307,33 @@ void grid::compute_sources(real t, real rotational_time) {
 						src[egas_i][iii0] += (sx * dsx + sy * dsy) / rho;
 					}
 				}
-				if (opts().entropy_driving_rate != 0.0) {
-
-					constexpr integer spc_ac_i = spc_i;
-					constexpr integer spc_ae_i = spc_i + 1;
-
-					const real period_len = 2.0 * M_PI / grid::omega;
-					if (opts().entropy_driving_time > rotational_time / (2.0 * M_PI)) {
-
-						constexpr integer spc_ac_i = spc_i;
-						constexpr integer spc_ae_i = spc_i + 1;
-
-						real ff = +opts().entropy_driving_rate / period_len;
-						ff *= (U[spc_ac_i][iii] + U[spc_ae_i][iii]) / U[rho_i][iii];
-						real ek = ZERO;
-						ek += HALF * pow(U[sx_i][iii], 2) / U[rho_i][iii];
-						ek += HALF * pow(U[sy_i][iii], 2) / U[rho_i][iii];
-						ek += HALF * pow(U[sz_i][iii], 2) / U[rho_i][iii];
-						real ei;
-						if (opts().eos == WD) {
-							ei = U[egas_i][iii] - ek - ztwd_energy(U[rho_i][iii]);
-						} else {
-							ei = U[egas_i][iii] - ek;
-						}
-						real et = U[egas_i][iii];
-						real dei;
-						if (opts().eos == IPR) {
- 							dei = ff * std::max(opts().ipr_eint_floor, ei);
-                                                } else {
-							real tau;
-							if (ei < de_switch2 * et) {
-								tau = U[tau_i][iii];
-							} else {
-								tau = std::pow(ei, 1.0 / fgamma);
-							}
+				if (entropy_rate != ZERO) {
+					// Drive the entire fluid for one species. In a binary the
+					// first two species are the primary's core and envelope.
+					real rate = entropy_rate;
+					if (opts().n_species > 1) {
+						rate *= (U[spc_i][iii] + U[spc_i + 1][iii]) / rho;
+					}
+					const real ek = HALF * (sqr(U[sx_i][iii]) + sqr(U[sy_i][iii]) + sqr(U[sz_i][iii])) / rho;
+					const real et = U[egas_i][iii];
+					real ei = et - ek;
+					if (opts().eos == WD) {
+						ei -= ztwd_energy(rho);
+					}
+					if (opts().eos == IPR) {
+						src[egas_i][iii0] += rate * std::max(opts().ipr_eint_floor, ei);
+					} else {
+						real tau;
+						if (ei < de_switch2 * et) {
+							tau = U[tau_i][iii];
 							ei = std::pow(tau, fgamma);
-							const real dtau = ff * tau;
-							dei = dtau * ei / tau * fgamma;
-							src[tau_i][iii0] += dtau;
+						} else {
+							tau = std::pow(ei, ONE / fgamma);
 						}
-						src[egas_i][iii0] += dei;
+						// With ei = tau^gamma and d(tau)/dt = rate * tau,
+						// d(ei)/dt = gamma * rate * ei even at tau = 0.
+						src[tau_i][iii0] += rate * tau;
+						src[egas_i][iii0] += fgamma * rate * ei;
 					}
 				}
 				src[lx_i][iii0] += X[YDIM][iii] * src[sz_i][iii0] - X[ZDIM][iii] * src[sy_i][iii0];

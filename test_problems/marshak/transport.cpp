@@ -137,10 +137,17 @@ bool check_amr() {
     fine.set_rad_amr_boundary(coarse.get_subset({edge - 1, 2, 2}, {RAD_NX, upper, upper}), dir);
     fine.complete_rad_amr_boundary();
     const int mid = RAD_BW + INX / 2;
+    // The raw energies 1.625 and 2.375 straddle the parent energy 2.
+    // Fx has zero slope, so limiting both siblings together brings the
+    // inner energy up to 1.95 and the outer down to 2.05 to retain the mean.
     const double e = fine.get_field(rad_grid::er_i, edge, mid, mid);
     const double fx = fine.get_field(rad_grid::fx_i, edge, mid, mid);
-    if (!near(e, 1.625) || fx > e || !near(fx, e)) {
-        std::cerr << "Invalid AMR ghost E=" << e << ", Fx=" << fx << '\n';
+    const double outer_e = fine.get_field(rad_grid::er_i, edge + 1, mid, mid);
+    const double outer_fx = fine.get_field(rad_grid::fx_i, edge + 1, mid, mid);
+    if (!near(e, 1.95) || !near(fx, 1.95) || fx > e ||
+        !near(outer_e, 2.05) || !near(outer_fx, 1.95) || outer_fx > outer_e) {
+        std::cerr << "Invalid AMR ghosts (E, Fx) = (" << e << ", " << fx
+                  << ") and (" << outer_e << ", " << outer_fx << ")\n";
         return false;
     }
     fine.store();

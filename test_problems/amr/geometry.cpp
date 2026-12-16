@@ -108,6 +108,8 @@ void check_energy(node_server &root) {
 }
 
 void check_tree(bool energy) {
+	// Refine the root and then one of its children.
+	grid::set_max_level(2);
 	set_refine_test([](integer level, integer, real x, real y, real z, const auto &, const auto &) {
 		return level == 0 || (level == 1 && x > 0.5 && y > 0.5 && z > 0.5);
 	});

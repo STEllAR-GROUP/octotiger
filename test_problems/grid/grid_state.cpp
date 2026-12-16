@@ -193,6 +193,85 @@ void test_outflow() {
     }
 }
 
+void test_dwd_translation() {
+    opts().problem = DWD;
+    opts().eos = WD;
+    opts().disable_diagnostics = false;
+
+    // Two unit-mass cores orbit one cell apart. One translation puts a core
+    // on the coordinate axis, another moves both off axis in all three dimensions.
+    for (auto shift : {std::array<real, NDIM>{0, 0, 0}, {0.5, 0, 0}, {2, -1, 3}}) {
+        grid block(1, {shift[0] - 1, shift[1] - 0.5, shift[2] - 0.5});
+        for (int c = 0; c < H_N3; ++c) {
+            block.get_field(rho_i)[c] = block.get_field(spc_i + 4)[c] = 1.e-30;
+            block.get_field(egas_i)[c] = 1;
+        }
+        for (int s = 0; s < 2; ++s) {
+            int const c = hindex(H_BW + s, H_BW, H_BW);
+            block.get_field(spc_i + 4)[c] = 0;
+            block.get_field(rho_i)[c] = block.get_field(spc_i + 2 * s)[c] = 1;
+            block.get_field(sy_i)[c] = s - 0.5;
+            block.get_field(egas_i)[c] = ztwd_energy(1) + 0.125;
+        }
+
+        // Stage one uses the core species. Later stages infer stellar membership.
+        diagnostics_t d;
+        for (int stage = 1; stage <= 4; ++stage) {
+            d.stage = stage;
+            d = block.diagnostics(d);
+            if (d.failed) throw std::runtime_error("DWD classification failed");
+            for (int s = 0; s < 2; ++s) {
+                check_close(d.m[s], 1, "Translated stellar mass");
+                check_close(d.com[s][XDIM] - shift[XDIM], s - 0.5, "Translated stellar center");
+            }
+            d.compute();
+            check_close(d.omega, 1, "Binary orbital frequency");
+        }
+    }
+}
+
+void test_entropy_driving(bool single_species) {
+    opts().problem = STAR;
+    opts().eos = single_species ? IDEAL : WD;
+    opts().dual_energy_sw2 = 0.01;
+    opts().rho_floor = opts().tau_floor = 0;
+    opts().entropy_driving_rate = opts().entropy_driving_time = 1;
+    grid::get_omega() = 2 * M_PI; // One orbit per unit time.
+    grid block(1, {0, 0, 0});
+    real const energy = single_species ? 1 : ztwd_energy(1);
+    for (int c = 0; c < H_N3; ++c) {
+        block.get_field(rho_i)[c] = block.get_field(spc_i)[c] = 1;
+        block.get_field(egas_i)[c] = energy;
+        block.get_field(tau_i)[c] = single_species ? 1 : 0;
+    }
+
+    int const c = hindex(H_BW, H_BW, H_BW);
+    int const warm = c + H_DNX;
+    if (!single_species) {
+        // A warm control with half the mass in the driven core and envelope.
+        block.get_field(spc_i)[warm] = 0.125;
+        block.get_field(spc_i + 1)[warm] = 0.375;
+        block.get_field(spc_i + 2)[warm] = 0.5;
+        block.get_field(egas_i)[warm] += 1;
+        block.get_field(tau_i)[warm] = 1;
+    }
+
+    constexpr real dt = 0.125;
+    block.store();
+    block.compute_sources(0, 0);
+    block.next_u(0, 0, dt);
+    if (single_species) {
+        check_close(block.get_field(tau_i)[c], 1 + dt, "Single-species entropy source");
+        check_close(block.get_field(egas_i)[c], 1 + grid::get_fgamma() * dt, "Single-species heating");
+    } else {
+        check_close(block.get_field(egas_i)[c], energy, "Cold WD gas energy");
+        check_close(block.get_field(tau_i)[c], 0, "Cold WD entropy");
+        check_close(block.get_field(tau_i)[warm], 1 + 0.5 * dt, "Mixture entropy source");
+        check_close(block.get_field(egas_i)[warm], energy + 1 + 0.5 * grid::get_fgamma() * dt,
+            "Mixture heating");
+    }
+}
+
 void test_wd_floor() {
     opts().eos = WD;
     grid block(1.0 / INX, {0, 0, 0});
@@ -234,18 +313,24 @@ int hpx_main(int argc, char** argv) {
     int status = 0;
     try {
         if (argc != 2) throw std::runtime_error("Expected a grid test name");
-        opts().n_species = 2;
+        std::string const test(argv[1]);
+        opts().n_species = test == "entropy_single_species" ? 1 :
+            (test == "dwd_translation" || test == "entropy_cold_wd" ? 5 : 2);
         opts().n_fields = spc_i + opts().n_species;
         opts().hydro = true;
         opts().gravity = opts().radiation = false;
         physcon().A = physcon().B = 1;
         grid::set_fgamma(5.0 / 3.0);
-        if (std::string(argv[1]) == "wd_floor") {
+        if (test == "wd_floor") {
             test_wd_floor();
-        } else if (std::string(argv[1]) == "outflow") {
+        } else if (test == "dwd_translation") {
+            test_dwd_translation();
+        } else if (test == "entropy_single_species" || test == "entropy_cold_wd") {
+            test_entropy_driving(test == "entropy_single_species");
+        } else if (test == "outflow") {
             test_outflow();
         } else {
-            test_prolongation(argv[1]);
+            test_prolongation(test);
         }
     } catch (std::exception const& e) {
         std::cerr << e.what() << '\n';
