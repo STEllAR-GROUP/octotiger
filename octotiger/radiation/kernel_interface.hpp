@@ -7,7 +7,7 @@
 
 #include "octotiger/defs.hpp"
 #include "octotiger/radiation/cpu_kernel.hpp"
-#include "octotiger/radiation/cuda_kernel.hpp"
+#include "octotiger/radiation/source_batch.hpp"
 #include "octotiger/real.hpp"
 
 #include <hpx/include/run_as.hpp>
@@ -172,8 +172,13 @@ namespace octotiger { namespace radiation {
         }).get();
 #endif
 
-        radiation_cpu_kernel<er_i, fx_i, fy_i, fz_i>(d, rho, sx, sy, sz, egas,
-            tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
+        if (opts().rad_kernel == "scalar") {
+            radiation_cpu_kernel<er_i, fx_i, fy_i, fz_i>(d, rho, sx, sy, sz, egas,
+                tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
+        } else {
+            source_batch({er_i, fx_i, fy_i, fz_i}, d, rho, sx, sy, sz, egas,
+                tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
+        }
 
 #if defined(OCTOTIGER_DUMP_RADIATION_CASES)
         hpx::threads::run_as_os_thread([&]() {

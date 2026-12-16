@@ -40,6 +40,7 @@ option(OCTOTIGER_DISABLE_ILIST "Disables the interaction list to allow larger su
 option(OCTOTIGER_WITH_UNBUFFERED_STDOUT "Disable stdout buffering on all localities for debugging" OFF)
 option(OCTOTIGER_WITH_GRAV_PAR "Enable parallelism in gravitational solver" OFF)
 option(OCTOTIGER_WITH_RADIATION "Enable radiation transport solver" OFF)
+option(OCTOTIGER_WITH_RADIATION_CUDA "Build standalone CUDA radiation kernels" OFF)
 option(OCTOTIGER_WITH_CUDA "Enable CUDA kernels" OFF)
 option(OCTOTIGER_WITH_HIP "Enable HIP kernels" OFF)
 option(OCTOTIGER_WITH_KOKKOS "Enable the build with Kokkos" OFF)
@@ -263,6 +264,8 @@ set(source_files
     src/multipole_interactions/util/calculate_stencil.cpp
     src/multipole_interactions/legacy/multipole_cpu_kernel.cpp
     src/radiation/rad_grid.cpp
+    src/radiation/transport_simd.cpp
+    src/radiation/source_batch.cpp
     src/test_problems/marshak/marshak.cpp
     src/test_problems/rotating_star/rotating_star.cpp
     src/test_problems/sod/sod.cpp
@@ -343,7 +346,7 @@ set(header_files
     octotiger/multipole_interactions/legacy/multipole_cuda_kernel.hpp
     octotiger/multipole_interactions/legacy/multipole_interaction_interface.hpp
     octotiger/radiation/cpu_kernel.hpp
-    octotiger/radiation/cuda_kernel.hpp
+    octotiger/radiation/transport.hpp
     octotiger/radiation/implicit.hpp
     octotiger/radiation/kernel_interface.hpp
     octotiger/radiation/opacities.hpp
@@ -387,6 +390,26 @@ add_hpx_library(
   HEADERS
     ${header_files}
 )
+
+# The radiation offload library uses only POD host views. It can be built
+# independently of the HPX CUDA backend and GPU gravity/hydro kernels.
+if(OCTOTIGER_WITH_RADIATION_CUDA)
+  if(NOT OCTOTIGER_WITH_RADIATION)
+    message(FATAL_ERROR "Radiation CUDA kernels require OCTOTIGER_WITH_RADIATION=ON")
+  endif()
+  enable_language(CUDA)
+  add_library(radiation_cuda STATIC src/radiation/cuda_kernel.cu src/radiation/source_cuda.cu)
+  set_target_properties(radiation_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+    POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(radiation_cuda PRIVATE ${PROJECT_SOURCE_DIR})
+  target_compile_definitions(radiation_cuda PRIVATE RADIATION_INX=${OCTOTIGER_WITH_GRIDDIM}
+    OCTOTIGER_HAVE_RADIATION_CUDA=1)
+  if(CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND NOT OCTOTIGER_WITH_FAST_FP_CONTRACT)
+    target_compile_options(radiation_cuda PRIVATE --fmad=false)
+  endif()
+  target_compile_definitions(octolib PUBLIC OCTOTIGER_HAVE_RADIATION_CUDA=1)
+  target_link_libraries(octolib PRIVATE radiation_cuda)
+endif()
 
 set(hydro_header_files
     octotiger/unitiger/hydro.hpp
@@ -593,6 +616,8 @@ if(OCTOTIGER_WITH_KOKKOS)
     src/io/silo_out.cpp
     src/io/silo_in.cpp
     src/radiation/rad_grid.cpp
+    src/radiation/transport_simd.cpp
+    src/radiation/source_batch.cpp
     frontend/frontend-helper.cpp
 
     src/eos.cpp

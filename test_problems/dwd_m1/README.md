@@ -29,6 +29,12 @@ time. Step numbers restart at zero, while physical time and orbital phase
 continue. The launch script converts the requested step count to Octo-Tiger's
 inclusive stop index and checks the last index in `step.dat`.
 
+Set `DWD_RAD_KERNEL=simd` or `DWD_RAD_KERNEL=cuda` on either launch script
+to choose the [radiation kernels](../marshak/KERNELS.md) during evolution.
+The default is `scalar`. For comparisons, start each backend from the same
+`initial.silo`. Each output directory contains the selected `rad_kernel` and
+the solver time in `run.log`.
+
 The default setup is an undriven 1.0 + 0.7 solar-mass carbon binary with
 donor fill 0.99. The cold SCF density profile is retained. The optional
 `radiation_temperature=10000` in `scf.init` assigns a common initial gas

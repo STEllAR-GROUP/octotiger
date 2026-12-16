@@ -329,7 +329,8 @@ bool exchange() {
 }
 }
 
-int hpx_main() {
+int hpx_main(int argc, char** argv) {
+    if (argc == 2) opts().rad_kernel = argv[1];
     opts().radiation = opts().rad_implicit = opts().rad_pd_ars = true;
     opts().eos = IDEAL;
     opts().clight_retard = 1.;

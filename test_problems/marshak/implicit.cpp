@@ -157,7 +157,8 @@ bool check_momentum() {
 }
 }
 
-int hpx_main() {
+int hpx_main(int argc, char** argv) {
+    if (argc == 2) opts().rad_kernel = argv[1];
     opts().radiation = true;
     opts().problem = STAR;
     opts().eos = IDEAL;

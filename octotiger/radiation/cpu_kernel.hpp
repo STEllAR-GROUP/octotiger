@@ -111,6 +111,17 @@ namespace octotiger { namespace radiation {
             }
         }
 
+        inline void warn_limited(real flux_scale, real rho, real E) {
+            if (flux_scale < 1.0) {
+                static std::atomic<unsigned long long> limited{0};
+                const auto n = limited.fetch_add(1, std::memory_order_relaxed) + 1;
+                if ((n & (n - 1)) == 0) {
+                    std::fprintf(stderr, "M1 source limited %llu times locally, latest flux scale=%e rho=%e E=%e\n",
+                        n, flux_scale, rho, E);
+                }
+            }
+        }
+
         inline std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
             space_vector F0, space_vector u0, real rho, real mmw, real X,
             real Z, real dt)
@@ -179,19 +190,56 @@ namespace octotiger { namespace radiation {
             };
 
             solve_energy_exchange(eg_t0, E0, e0, residual);
-            if (flux_scale < 1.0) {
-                static std::atomic<unsigned long long> limited{0};
-                const auto n = limited.fetch_add(1, std::memory_order_relaxed) + 1;
-                if ((n & (n - 1)) == 0) {
-                    std::fprintf(stderr, "M1 source limited %llu times locally, latest flux scale=%e rho=%e E=%e\n",
-                        n, flux_scale, rho, E * rhoc2);
-                }
-            }
+            warn_limited(flux_scale, rho, E * rhoc2);
             e0 = ei * rhoc2;
             // Return the accepted moments. Reconstructing them from rates
             // would lose the same small positive remainder on writeback.
             return std::make_pair(E * rhoc2, F * (rhoc2 * c));
         }    // implicit_radiation_step
+
+        inline void write_source(real& egas, real& tau, real& sx, real& sy, real& sz,
+            real& energy, real& fx, real& fy, real& fz, real den, real deninv, real e0,
+            real heat, real E, const space_vector& F, real dt, real fgamma, real clightinv,
+            bool predictor)
+        {
+            if (!(E > 0 && heat > 0 && std::isfinite(E) && std::isfinite(heat)))
+            {
+                std::fprintf(stderr, "Invalid implicit radiation state rho=%e e=%e -> %e "
+                    "E=%e -> %e v=(%e,%e,%e) dt=%e\n", den, e0, heat, energy, E, sx * deninv, sy * deninv, sz * deninv, dt);
+                std::abort();
+            }
+            // PD-ARS needs the full predictor moments for transport, but
+            // only the mean of old and predicted gas for the second solve.
+            // Form that mean in place, without saving another gas state.
+            const real weight = predictor ? 0.5 : 1.0;
+            const real mx = weight * (fx - F[0]) * clightinv * clightinv;
+            const real my = weight * (fy - F[1]) * clightinv * clightinv;
+            const real mz = weight * (fz - F[2]) * clightinv * clightinv;
+            egas -= weight * (E - energy);
+            energy = E;
+            fx = F[0];
+            fy = F[1];
+            fz = F[2];
+            sx += mx;
+            sy += my;
+            sz += mz;
+            if (predictor) {
+                heat = 0.5 * (e0 + heat);
+                if (opts().problem != MARSHAK) {
+                    // Mean kinetic energy minus kinetic energy of mean momentum.
+                    heat += 0.5 * deninv * (mx * mx + my * my + mz * mz);
+                }
+            }
+            tau = std::pow(heat, INVERSE(fgamma));
+            // Frozen in case of Marshak
+            if (opts().problem == MARSHAK)
+            {
+                egas = heat;
+                sx = 0.0;
+                sy = 0.0;
+                sz = 0.0;
+            }
+        }
     }        // namespace detail
 
     template <integer er_i, integer fx_i, integer fy_i, integer fz_i>
@@ -238,44 +286,9 @@ namespace octotiger { namespace radiation {
                     real heat = e0;
                     auto const [E, F] = detail::implicit_radiation_step(
                         E0, heat, F0, u0, den, mmw[iiir], X_spc[iiir], Z_spc[iiir], dt);
-                    if (!(E > 0 && heat > 0 && std::isfinite(E) && std::isfinite(heat)))
-                    {
-                        std::fprintf(stderr, "Invalid implicit radiation state rho=%e e=%e -> %e "
-                            "E=%e -> %e v=(%e,%e,%e) dt=%e\n", den, e0, heat, E0, E, vx, vy, vz, dt);
-                        std::abort();
-                    }
-                    U[er_i][iiir] = E;
-                    U[fx_i][iiir] = F[0];
-                    U[fy_i][iiir] = F[1];
-                    U[fz_i][iiir] = F[2];
-
-                    // PD-ARS needs the full predictor moments for transport, but
-                    // only the mean of old and predicted gas for the second solve.
-                    // Form that mean in place, without saving another gas state.
-                    const real weight = predictor ? 0.5 : 1.0;
-                    const real mx = weight * (F0[0] - F[0]) * clightinv * clightinv;
-                    const real my = weight * (F0[1] - F[1]) * clightinv * clightinv;
-                    const real mz = weight * (F0[2] - F[2]) * clightinv * clightinv;
-                    egas[iiih] -= weight * (E - E0);
-                    sx[iiih] += mx;
-                    sy[iiih] += my;
-                    sz[iiih] += mz;
-                    if (predictor) {
-                        heat = 0.5 * (e0 + heat);
-                        if (opts().problem != MARSHAK) {
-                            // Mean kinetic energy minus kinetic energy of mean momentum.
-                            heat += 0.5 * deninv * (mx * mx + my * my + mz * mz);
-                        }
-                    }
-                    tau[iiih] = std::pow(heat, INVERSE(fgamma));
-                    // Frozen in case of Marshak
-                    if (opts().problem == MARSHAK)
-                    {
-                        egas[iiih] = heat;
-                        sx[iiih] = 0.0;
-                        sy[iiih] = 0.0;
-                        sz[iiih] = 0.0;
-                    }
+                    detail::write_source(egas[iiih], tau[iiih], sx[iiih], sy[iiih], sz[iiih],
+                        U[er_i][iiir], U[fx_i][iiir], U[fy_i][iiir], U[fz_i][iiir],
+                        den, deninv, e0, heat, E, F, dt, fgamma, clightinv, predictor);
                 }
             }
         }

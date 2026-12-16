@@ -49,6 +49,7 @@ public:
 	bool rad_implicit;
 	bool rad_pd_ars = true;
 	real rad_cfl = 0.2;
+	std::string rad_kernel = "scalar";
 	bool rewrite_silo;
 	bool silo_ghost_zones;
 	bool correct_am_grav;
@@ -225,6 +226,7 @@ public:
 		arc & rad_implicit;
 		arc & rad_pd_ars;
 		arc & rad_cfl;
+		arc & rad_kernel;
 		arc & n_fields;
 		arc & n_species;
 		arc & input_file;

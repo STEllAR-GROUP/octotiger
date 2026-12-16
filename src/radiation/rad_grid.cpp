@@ -23,6 +23,7 @@
 #include "octotiger/radiation/kernel_interface.hpp"
 #include "octotiger/radiation/opacities.hpp"
 #include "octotiger/radiation/rad_grid.hpp"
+#include "octotiger/radiation/transport.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/roe.hpp"
 #include "octotiger/space_vector.hpp"
@@ -427,11 +428,34 @@ void rad_grid::sanity_check() {
 }
 
 void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
-	PROFILE()
-	;
-	radiation_physics < NDIM > ::set_clight(physcon().c / opts().clight_retard);
-	const auto &q = hydro.reconstruct(U, X, omega);
-	hydro.flux(U, q, flux, X, omega, depths, uniform_chi * dx);
+	PROFILE();
+	const auto c = physcon().c / opts().clight_retard;
+	if (opts().rad_kernel == "scalar") {
+		radiation_physics<NDIM>::set_clight(c);
+		const auto& q = hydro.reconstruct(U, X, omega);
+		hydro.flux(U, q, flux, X, omega, depths, uniform_chi * dx);
+		return;
+	}
+	octotiger::radiation::transport_block b;
+	for (int d = 0; d < NDIM; ++d) {
+		b.x[d] = X[d].data();
+		for (int f = 0; f < NRF; ++f) {
+			b.flux[d][f] = flux[d][f].data();
+		}
+	}
+	for (int f = 0; f < NRF; ++f) b.u[f] = U[f].data();
+	b.tau = depths;
+	b.uniform_tau = uniform_chi * dx;
+	b.dx = X[0][DX] - X[0][0];
+	b.omega = omega;
+	b.c = c;
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+	if (opts().rad_kernel == "cuda") {
+		octotiger::radiation::cuda_transport(b);
+		return;
+	}
+#endif
+	octotiger::radiation::simd_transport(b);
 }
 
 void rad_grid::change_units(real m, real l, real t, real k) {
