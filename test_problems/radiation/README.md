@@ -41,16 +41,16 @@ with the executable and one configuration file.
 
 ```sh
 /path/to/octotiger --config_file=/path/to/subcritical_shock.ini \
-    --stop_time=0.05 --hard_dt=0.01
+    --stop_time=0.05
 ```
 
-This advances to 0.05 s with hydro steps capped at 0.01 s. Compare the initial
+This advances to 0.05 s using the normal timestep selection. Compare the initial
 and final SILO files for planar symmetry, positive gas and radiation
 energies, and a radiation flux magnitude no larger than cE. Expect gas
 to accumulate near the left wall. A short run checks the initial response.
 Developing a radiative precursor takes much longer.
 
-Omit both step overrides to run to the configured comparison time. At
+Omit the stop time override to run to the configured comparison time. At
 32 cells per axis and a radiation Courant number of 0.2, a full run takes
 roughly 2.6 million radiation substeps for the subcritical case or 514,000
 for the supercritical case. Increase both refinement levels together to

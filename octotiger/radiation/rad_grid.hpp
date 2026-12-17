@@ -12,20 +12,19 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/io/silo.hpp"
-#include "octotiger/unitiger/hydro.hpp"
-#include "octotiger/unitiger/hydro_impl/reconstruct.hpp"
-#include "octotiger/unitiger/hydro_impl/flux.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics.hpp"
 //#include "octotiger/sphere_points.hpp"
 
 #include <array>
 #include <bitset>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+struct timestep_t;
 
 class rad_grid {
 public:
@@ -49,8 +48,11 @@ private:
 	std::unique_ptr<real[]> cell_tau;
 	bool exchange_tau = false;
 	bool is_covered = false;
-	std::vector<std::vector<std::vector<real>>> flux;
-	std::array<std::array<std::vector<real>*, NDIM>, NDIM> P;
+	// One extra face in the normal direction only. Covered blocks that
+	// never perform transport need no flux scratch.
+	using face_field = std::array<real, (INX + 1) * INX * INX>;
+	using face_fields = std::array<face_field, NRF>;
+	std::unique_ptr<face_fields[]> flux;
 	std::array<std::array<real, INX>, 2> X;
 	std::vector<real> mmw, X_spc, Z_spc;
 
@@ -90,13 +92,10 @@ public:
 	void end_tau_exchange() { exchange_tau = false; }
 	void initialize_erad(const std::vector<safe_real>& rho, const std::vector<safe_real>& tau);
 	void set_dx(real dx);
-	//void compute_fEdd();
-	void compute_fluxes();
 	void advance(real dt, real beta);
-	// PD-ARS uses the start and end. SSPRK(3,3) also uses the midpoint.
-	static constexpr real stage_time(real start, real sub_dt, integer step, int rk) {
-		constexpr real offset[] = {0.0, 1.0, 0.5};
-		return start + (step + offset[rk]) * sub_dt;
+	// PD-ARS evaluates transport at the start and end of each substep.
+	static constexpr real stage_time(real start, real sub_dt, integer step, int stage) {
+		return start + (step + stage) * sub_dt;
 	}
 	void rad_imp(std::vector<real>& egas, std::vector<real>& tau, std::vector<real>& sx, std::vector<real>& sy, std::vector<real>& sz,
 			const std::vector<real>& rho, real dt, bool predictor = false, bool use_tracer = false);
@@ -118,8 +117,8 @@ public:
 	std::vector<real> get_boundary(const geo::direction& dir);
 	using kappa_type = std::function<real(real)>;
 
-	real hydro_signal_speed(const std::vector<real>& egas, const std::vector<real>& tau, const std::vector<real>& sx, const std::vector<real>& sy, const std::vector<real>& sz,
-			const std::vector<real>& rho);
+	void limit_hydro_timestep(timestep_t& step, const std::vector<std::vector<safe_real>>& gas,
+		const std::vector<std::vector<safe_real>>& position, real width, real omega) const;
 
 	void clear_amr() {
 		is_coarse.reset();

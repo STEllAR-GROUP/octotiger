@@ -237,13 +237,13 @@ hpx::future<void> grid::static_change_units(real m, real l, real t, real k) {
 	return f;
 }
 
-void mean_ion_weight(const specie_state_t<> species, real &mmw, real &X, real &Z) {
-//	real N;
+template<class Density>
+static void mean_ion_weight_from(Density mass, real& mmw, real& X, real& Z) {
 	real mtot = 0.0;
 	real ntot = 0.0;
 	X = Z = 0;
 	for (integer i = 0; i != opts().n_species; ++i) {
-		const real m = species[i];
+		const real m = mass(i);
 		ntot += m * (opts().atomic_number[i] + 1.0) / opts().atomic_mass[i];
 		X += m * opts().X[i];
 		Z += m * opts().Z[i];
@@ -252,6 +252,14 @@ void mean_ion_weight(const specie_state_t<> species, real &mmw, real &X, real &Z
 	mmw = mtot / ntot;
 	X /= mtot;
 	Z /= mtot;
+}
+
+void mean_ion_weight(const specie_state_t<>& species, real& mmw, real& X, real& Z) {
+	mean_ion_weight_from([&](integer f) { return species[f]; }, mmw, X, Z);
+}
+
+void mean_ion_weight(const std::vector<std::vector<real>>& gas, integer cell, real& mmw, real& X, real& Z) {
+	mean_ion_weight_from([&](integer f) { return gas[spc_i + f][cell]; }, mmw, X, Z);
 }
 
 using change_units_action_type = node_server::change_units_action;

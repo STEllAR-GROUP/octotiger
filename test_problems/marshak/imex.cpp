@@ -74,7 +74,7 @@ struct Material {
     }
 };
 
-enum class Transport { uniform, local, unattenuated, split };
+enum class Transport { uniform, local, unattenuated };
 
 // In Marshak units e_gas = E in LTE. Recover D from the change in their
 // sum, since absorption redistributes energy between the two reservoirs.
@@ -96,25 +96,8 @@ double diffusion(double depth, double slope, Transport mode = Transport::uniform
         std::fill_n(depths, RAD_N3, depth);
         block.end_tau_exchange();
     }
-    if (mode == Transport::split) {
-        // Original split integrator. Refresh periodic ghosts for every
-        // SSPRK3 stage, since the last stencil extends beyond this block.
-        const auto half_source = [&] {
-            block.rad_imp(gas.gas, gas.tau, gas.sx, gas.sy, gas.sz, gas.fields[spc_i], 0.5 * dt);
-        };
-        half_source();
-        block.store();
-        for (double beta : {1., 0.25, 2. / 3.}) {
-            for (const auto& dir : geo::direction::full_set())
-                block.set_boundary(block.get_boundary(dir.flip()), dir);
-            block.compute_flux(0.);
-            block.advance(dt, beta);
-        }
-        half_source();
-    } else {
-        for (int stage = 0; stage < 2; ++stage)
-            gas.stage(block, dt, stage, mode == Transport::uniform ? MARSHAK_OPAC : 0., depths);
-    }
+    for (int stage = 0; stage < 2; ++stage)
+        gas.stage(block, dt, stage, mode == Transport::uniform ? MARSHAK_OPAC : 0., depths);
     const double delta = (block.get_field(rad_grid::er_i, mid, mid, mid) - energy(0.))
         + (gas.gas[hmid] - energy(0.));
     return delta * dx * dx / (dt * curvature * exact);
@@ -168,11 +151,9 @@ bool thick_limit() {
         ok &= flux_relaxation(depth);
     }
     const double unattenuated = diffusion(1.e4, 0., Transport::unattenuated);
-    const double split = diffusion(1.e4, 0., Transport::split);
-    std::cout << "Unattenuated extremum controls at depth 10000, D / (c / 3 chi): PD-ARS "
-              << unattenuated << ", split SSPRK3 " << split << '\n';
-    return ok && std::isfinite(unattenuated) && unattenuated > 10.
-              && std::isfinite(split) && split > 10.;
+    std::cout << "Unattenuated extremum control at depth 10000, D / (c / 3 chi) "
+              << unattenuated << '\n';
+    return ok && std::isfinite(unattenuated) && unattenuated > 10.;
 }
 
 // For a right-going beam E_i = 2^i, van Leer gives E_{i+1/2} = 4 E_i/3.
@@ -308,6 +289,67 @@ bool source_relaxation() {
     return coarse > 0. && fine > 0. && std::abs(coarse / fine - 4.) < 0.1;
 }
 
+// The gas travels at 2 relative to the inertial frame and 2.5 relative
+// to the rotating grid. The gas sound speed is 1.5 for gamma = 3/2.
+bool acoustic_limit() {
+    opts().problem = SUBCRITICAL_SHOCK;
+    hydro::state_type gas(spc_i + 1);
+    hydro::x_type pos(NDIM);
+    for (auto& axis : pos) axis.assign(H_N3, 0.);
+    pos[1].assign(H_N3, 1.);
+    rad_grid block(1.);
+    constexpr int low = RAD_BW;
+    for (int i = low; i < low + INX; ++i)
+        for (int j = low; j < low + INX; ++j)
+            for (int k = low; k < low + INX; ++k)
+                block.set_field(9., rad_grid::er_i, i, j, k);
+    for (double density : {1.e-12, 1., 1.e3}) {
+        gas[rho_i].assign(H_N3, density);
+        gas[spc_i].assign(H_N3, density);
+        gas[sx_i].assign(H_N3, 2. * density);
+        gas[sy_i].assign(H_N3, 0.);
+        gas[sz_i].assign(H_N3, 0.);
+        gas[egas_i].assign(H_N3, 5. * density);
+        gas[tau_i].assign(H_N3, std::pow(3. * density, 2. / 3.));
+        timestep_t step{};
+        step.a = 4.;
+        const double dx = density == 1.e3 ? 1.e15 : 1.;
+        block.limit_hydro_timestep(step, gas, pos, dx, .5);
+        // A linear-in-depth weight would give a finite pressure even
+        // as the density vanishes. Fully trapped radiation adds 4/rho.
+        const double trapped = density < 1. ? 0. :
+            density > 1. ? 1. : std::exp(-2. / (3. * shock_opacity));
+        const double expected = 2.5 + std::sqrt(2.25 + 4. * trapped / density);
+        if (!(std::abs(step.a - expected) <= 1.e-13)) {
+            std::cerr << "Acoustic speed at density " << density << " was " << step.a
+                      << ", expected " << expected << '\n';
+            return false;
+        }
+        step.a = 10.;
+        block.limit_hydro_timestep(step, gas, pos, dx, .5);
+        if (step.a != 10.) return false;
+    }
+    // Test a stationary, cold cell without a gas face winner.
+    gas[rho_i].assign(H_N3, 1.);
+    gas[spc_i].assign(H_N3, 1.);
+    gas[sx_i].assign(H_N3, 0.);
+    gas[egas_i].assign(H_N3, 0.);
+    gas[tau_i].assign(H_N3, 0.);
+    timestep_t cold{};
+    block.limit_hydro_timestep(cold, gas, pos, 1.e17, 0.);
+    if (!(std::abs(cold.a - 2.) <= 1.e-13 && cold.ul.size() > sz_i &&
+          cold.ul == cold.ur && cold.ul[rho_i] == 1. && cold.ul[sz_i] == 0.)) return false;
+    // Direct heat 0.04 is above the hydro switch and below the source
+    // switch. The hydro sound speed uses 0.04 even if the tracer gives 3.
+    gas[sz_i].assign(H_N3, 2.);
+    gas[egas_i].assign(H_N3, 2.04);
+    gas[tau_i].assign(H_N3, std::pow(3., 2. / 3.));
+    timestep_t warm{};
+    block.limit_hydro_timestep(warm, gas, pos, 1.e17, .5);
+    return std::abs(warm.a - (2. + std::sqrt(4.03))) <= 1.e-13 && warm.dim == 2 &&
+        warm.ul[sz_i] == 2. && warm.ur == warm.ul;
+}
+
 bool exchange() {
     opts().problem = STAR;
     const double c = physcon().c = 2.;
@@ -342,7 +384,7 @@ bool exchange() {
 
 int hpx_main(int argc, char** argv) {
     if (argc == 2) opts().rad_kernel = argv[1];
-    opts().radiation = opts().rad_implicit = opts().rad_pd_ars = true;
+    opts().radiation = opts().rad_implicit = true;
     opts().eos = IDEAL;
     opts().clight_retard = 1.;
     opts().code_to_g = opts().code_to_cm = opts().code_to_s = 1.;
@@ -356,8 +398,9 @@ int hpx_main(int argc, char** argv) {
     grid::set_fgamma(1.5);
     const bool thick = thick_limit(), thin = thin_limit(), positive = receding_beam() && moving_front(), conserved = exchange();
     const bool moving = moving_diffusion(), relaxation = source_relaxation();
+    const bool acoustic = acoustic_limit();
     hpx::finalize();
-    return thick && thin && positive && conserved && moving && relaxation ? 0 : 1;
+    return acoustic && thick && thin && positive && conserved && moving && relaxation ? 0 : 1;
 }
 
 int main(int argc, char** argv) {

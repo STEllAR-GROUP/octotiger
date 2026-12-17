@@ -57,17 +57,33 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   The scalar path uses the same code with one lane. A rolling stencil
   avoids block-sized scratch arrays for F/E. Only two one-dimensional
   coordinate arrays are needed for grid rotation.
+* The flux array for each axis has one extra plane in the normal
+  direction. For an 8³ block it holds 576 faces per axis. The twelve
+  compact arrays total 54 KiB. All three backends write the same order.
+  Covered blocks without a flux correction exchange only boundary
+  data and restricted states. Their interiors are replaced at every stage.
 * CUDA assigns one thread to each face and launches all three axes together.
-  Each host worker reuses one nonblocking stream,
-  one device allocation and one pinned host buffer for both kernels.
-  Workers take turns choosing among visible devices on first use.
-  Use `CUDA_VISIBLE_DEVICES` to restrict this set. The standalone backend
-  manages its own streams independently of the HPX GPU executor settings
-  `number_gpus` and `executors_per_gpu`. Each transfer pair finishes
-  before the caller uses the output. Kernels across workers can overlap.
-  With variable extinction and 8³ interiors, transport copies 48,128 bytes
-  in and 55,296 out per block plus launch arguments. It sends two face layers of
-  moments and one of optical depth in addition to the interior. Uniform extinction saves 7,168 bytes.
+  Each worker reuses a nonblocking stream, a device allocation and a
+  pinned host buffer for both kernels. Use one HPX locality per GPU.
+  Bind its workers to GPU-local cores and restrict CUDA visibility to
+  that GPU before the process starts. The standalone backend is independent
+  of HPX GPU executor settings.
+* Set `--max_kernels_fused=8` to aggregate up to eight ready transport blocks
+  within a locality. The default of one launches immediately on the
+  calling worker. With aggregation enabled, two workers can drive
+  independent streams. Each depth layout retains at most two batch
+  buffers across the locality, even when different workers drive
+  successive batches. Additional callers suspend on HPX futures.
+  Each driver picks up queued blocks as soon as its preceding download
+  finishes. It never waits to fill a batch. This follows the eager
+  approach of [Daiß et al. (2022)](https://arxiv.org/pdf/2210.06438#page=6)
+  while retaining support for a CPU-only HPX build. The implicit solver
+  continues to operate on individual blocks.
+* With variable extinction and 8³ interiors, transport copies 48,272 bytes
+  in and 55,296 out per block. The input includes two face layers of
+  moments, one of optical depth and 18 geometry and speed values. Uniform
+  extinction saves 7,168 bytes. The batch uses one upload, one launch
+  and one download for all participating blocks.
 * Both source paths freeze the opacity at stage entry and solve the same
   normalized energy residual. The SIMD implementation records a separate
   accepted root for each lane. CUDA uses one thread per interior cell.
@@ -90,7 +106,8 @@ exe=build/test_problems/marshak/marshak_kernels_test
 "$exe" --hpx:threads=1 --hpx:bind=none cuda 40
 ```
 
-The CUDA commands require a visible GPU. Tests compare every active face
+Run the CUDA commands on one visible GPU per process. The CUDA test also
+checks full and partial batches with distinct coordinates and rotation rates. Tests compare every active face
 including the outer interfaces in all three directions. They also compare
 gas and radiation after each implicit stage, mixing equilibrium cells
 with cold absorption and super-streaming recoil cases. The IMEX test

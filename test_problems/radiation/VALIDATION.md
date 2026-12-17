@@ -13,7 +13,7 @@ ctest -L '^radiation_problems$' --output-on-failure
 | `ensman_heating`, `ensman_cooling` | 16³ | 6,000 s |
 | `subcritical_shock`, `supercritical_shock` | 16³ | 0.05 s |
 
-Each test runs Octo-Tiger once with two CPU threads in `test_problems/radiation/<case>` below the build directory. The runner overrides both refinement levels and sets the output interval and maximum step to the requested end time. The solver keeps its normal timestep limits and radiation subcycling. See `run.log` for solver output. Add `-V` to CTest to see the measured errors and trends for passing cases.
+Each test runs Octo-Tiger once with two CPU threads in `test_problems/radiation/<case>` below the build directory. The runner overrides both refinement levels and sets the output interval and stop time to the requested end time. The solver keeps its normal timestep limits and radiation subcycling. See `run.log` for solver output. Add `-V` to CTest to see the measured errors and trends for passing cases.
 
 A fresh launch writes `X.0.silo` at time zero and `final.silo` after evolution. Using `--output=initial` stops after writing the initial state. To check saved runs, including finer uniform meshes, use the top-level SILO paths with their data directories in place. For example, from the build directory run
 

@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <iostream>
+#include <mutex>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -13,6 +15,9 @@
 
 #include <hpx/include/future.hpp>
 #include <hpx/modules/threading_base.hpp>
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+#include <hpx/threading/thread.hpp>
+#endif
 
 #include "octotiger/defs.hpp"
 #include "octotiger/grid.hpp"
@@ -28,7 +33,6 @@
 #include "octotiger/roe.hpp"
 #include "octotiger/space_vector.hpp"
 #include "octotiger/unitiger/util.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
 #if !defined(HPX_COMPUTE_DEVICE_CODE)
 
@@ -182,43 +186,61 @@ void rad_grid::set_X(const std::vector<std::vector<real>> &x) {
 	}
 }
 
-real rad_grid::hydro_signal_speed(const std::vector<real> &egas, const std::vector<real> &tau,
-		const std::vector<real> &sx, const std::vector<real> &sy, const std::vector<real> &sz,
-		const std::vector<real> &rho) {
-	real a = 0.0;
-	const real fgamma = grid::get_fgamma();
-	for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
-		for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
-			for (integer zi = RAD_BW; zi != RAD_NX - RAD_BW; ++zi) {
-				const integer D = H_BW - RAD_BW;
-				const integer iiir = rindex(xi, yi, zi);
-				const integer iiih = hindex(xi + D, yi + D, zi + D);
-				const real rhoinv = INVERSE(rho[iiih]);
-				real vx = sx[iiih] * rhoinv;
-				real vy = sy[iiih] * rhoinv;
-				real vz = sz[iiih] * rhoinv;
-				real e0 = egas[iiih];
-				e0 -= 0.5 * vx * vx * rho[iiih];
-				e0 -= 0.5 * vy * vy * rho[iiih];
-				e0 -= 0.5 * vz * vz * rho[iiih];
-				if (opts().eos == WD) {
-					e0 -= ztwd_energy(rho[iiih]);
+// Keep the gas Riemann speeds. A trapped radiation field also raises
+// the acoustic speed of the coupled fluid (Skinner & Ostriker 2013, eq. 29).
+// Weight only the timestep contribution by the trapped fraction of
+// Rosdahl & Teyssier 2015, eq. 50. A free beam is still transported at c.
+void rad_grid::limit_hydro_timestep(timestep_t& step, const std::vector<std::vector<safe_real>>& gas,
+		const std::vector<std::vector<safe_real>>& position, real width, real omega) const {
+	const real gamma = grid::get_fgamma();
+	const bool wd = opts().eos == WD;
+	integer winner = -1;
+	for (integer i = 0; i < INX; ++i) {
+		for (integer j = 0; j < INX; ++j) {
+			for (integer k = 0; k < INX; ++k) {
+				const auto h = hindex(i + H_BW, j + H_BW, k + H_BW);
+				const auto r = rindex(i + RAD_BW, j + RAD_BW, k + RAD_BW);
+				const real rho = gas[rho_i][h], inv = INVERSE(rho);
+				const real vx = gas[sx_i][h] * inv;
+				const real vy = gas[sy_i][h] * inv;
+				const real vz = gas[sz_i][h] * inv;
+				const real speed[] = {std::abs(vx + omega * position[1][h]),
+					std::abs(vy - omega * position[0][h]), std::abs(vz)};
+				const real v = std::max({speed[0], speed[1], speed[2]});
+				const real energy = gas[egas_i][h];
+				const real raw = octotiger::radiation::detail::raw_thermal_energy(rho, vx, vy, vz, energy);
+				// Hydro primitives and the source opacity have different dual-energy switches.
+				const bool tracer = raw <= energy * de_switch1;
+				const real heat = tracer ? std::pow(gas[tau_i][h], gamma) : raw;
+				const real cs2 = wd ? sqr(ztwd_sound_speed(rho, heat)) : gamma * (gamma - 1.) * heat * inv;
+				const real cr2 = (4. / 9.) * U[er_i][r] * inv;
+				// Even complete trapping cannot constrain this block in most cells.
+				if (step.a >= v && cs2 + cr2 <= sqr(step.a - v)) continue;
+				const real source_heat = raw < energy * de_switch2 ?
+					(tracer ? heat : std::pow(gas[tau_i][h], gamma)) : raw;
+				real mu, hydrogen, metals;
+				mean_ion_weight(gas, h, mu, hydrogen, metals);
+				const real depth = width * kappa_R(rho, source_heat, mu, hydrogen, metals);
+				const real trapped = depth > 0. ? std::exp((-2. / 3.) / depth) : 0.;
+				const real bound = v + std::sqrt(cs2 + trapped * cr2);
+				if (bound > step.a) {
+					step.a = bound;
+					step.dim = v == speed[0] ? 0 : v == speed[1] ? 1 : 2;
+					winner = h;
 				}
-				if (e0 < egas[iiih] * 0.001) {
-					e0 = std::pow(tau[iiih], fgamma);
-				}
-
-				real this_a = (4.0 / 9.0) * U[er_i][iiir] * rhoinv;
-				//		printf( "%e %e %e %e\n",rho[iiih], e0, mmw[iiir],dx );
-				const real cons = kappa_R(rho[iiih], e0, mmw[iiir], X_spc[iiir], Z_spc[iiir]) * dx;
-				if (cons < 32.0) {
-					this_a *= std::max(1.0 - std::exp(-cons), 0.0);
-				}
-				a = std::max(this_a, a);
 			}
 		}
 	}
-	return SQRT(a);
+	if (winner >= 0) {
+		// This bound is cell centered. Report the same state on both sides.
+		step.x = position[0][winner];
+		step.y = position[1][winner];
+		step.z = position[2][winner];
+		// A stationary cold block can have no gas face winner and empty vectors.
+		step.ul = {gas[rho_i][winner], gas[egas_i][winner], gas[tau_i][winner], 0.,
+			gas[sx_i][winner], gas[sy_i][winner], gas[sz_i][winner]};
+		step.ur = step.ul;
+	}
 }
 
 void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
@@ -233,11 +255,7 @@ void rad_grid::compute_mmw(const std::vector<std::vector<safe_real>> &U) {
 				const integer d = H_BW - RAD_BW;
 				const integer iiir = rindex(i, j, k);
 				const integer iiih = hindex(i + d, j + d, k + d);
-				specie_state_t < real > spc;
-				for (integer si = 0; si != opts().n_species; ++si) {
-					spc[si] = U[spc_i + si][iiih];
-				}
-				mean_ion_weight(spc, mmw[iiir], X_spc[iiir], Z_spc[iiir]);
+				mean_ion_weight(U, iiih, mmw[iiir], X_spc[iiir], Z_spc[iiir]);
 			}
 		}
 	}
@@ -260,13 +278,15 @@ void node_server::compute_radiation(real dt, real omega) {
 	auto& rgrid = *rad_grid_ptr;
 	rgrid.set_dx(grid_ptr->get_dx());
 	rgrid.set_X(grid_ptr->get_X());
-	const bool pd = opts().rad_pd_ars;
 	// Covered cells receive restricted moments at every stage. Their
 	// averaged gas energies do not represent a local material temperature.
 	const bool couple = opts().rad_implicit && !is_refined;
+	bool reflux = false;
+	for (const auto& f : geo::face::full_set())
+		reflux |= !aunts[f].empty() || nieces[f] == 1;
 	const bool pulse = opts().problem == RADIATION_GAUSSIAN_PULSE;
-	const bool variable_depth = pd && opts().rad_implicit && opts().problem != MARSHAK && !pulse;
-	const real uniform_chi = pd && couple && !variable_depth ?
+	const bool variable_depth = opts().rad_implicit && opts().problem != MARSHAK && !pulse;
+	const real uniform_chi = couple && !variable_depth ?
 		(pulse ? radiation_static::gaussian_chi : MARSHAK_OPAC) : 0.;
 	if (couple && !static_radiation(opts().problem)) {
 		rgrid.compute_mmw(grid_ptr->U);
@@ -274,7 +294,7 @@ void node_server::compute_radiation(real dt, real omega) {
 	const real half_width = grid::get_scaling_factor();
 	const real min_dx = TWO * half_width / real(INX << opts().max_level);
 	const real clight = physcon().c / opts().clight_retard;
-	const real speed = pd ? clight + std::abs(omega) * half_width : clight;
+	const real speed = clight + std::abs(omega) * half_width;
 	const real max_dt = min_dx / speed * opts().rad_cfl;
 	const real ns = std::ceil(dt * INVERSE(max_dt));
 	if (!(ns >= 0.0 && ns <= std::numeric_limits<int>::max())) {
@@ -308,14 +328,11 @@ void node_server::compute_radiation(real dt, real omega) {
 			inject &= first[d] < last[d];
 		}
 	}
-	if (couple && !pd) {
-		rgrid.rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
+	if (my_location.level() == 0) {
+		printf("M1 CFL dt=%.17g signal=%.17g min_dx=%.17g omega=%.17g c=%.17g substeps=%d sub_dt=%.17g\n",
+			dt, dt_.a, min_dx, omega, clight, int(nsteps), this_dt);
 	}
 	for (integer step = 0; step != nsteps; ++step) {
-		if (my_location.level() == 0) {
-			printf("radiation sub-step %i of %i\r", int(step + 1), int(nsteps));
-			fflush(stdout);
-		}
 
 		// Freeze the face dissipation for this substep. Exchange only the
 		// single adjacent opacity layer in the first moment exchange.
@@ -361,16 +378,17 @@ void node_server::compute_radiation(real dt, real omega) {
 		// PD-ARS (epsilon=0), He et al. 2024, eqs. 28-29. I_h denotes
 		// a local backward Euler solve. T includes AMR flux correction.
 		// Y = I_h(U + h T(U)), U' = I_{h/2}((U + Y + h T(Y))/2).
-		constexpr real ssprk3[] = {1.0, 0.25, 2.0 / 3.0};
-		for (int rk = 0; rk < (pd ? 2 : 3); ++rk) {
-			const real beta = pd ? (rk == 0 ? 1.0 : 0.5) : ssprk3[rk];
-			all_rad_bounds(rad_grid::stage_time(current_time - dt, this_dt, step, rk));
-			if (rk == 0) {
-				rgrid.end_tau_exchange();
-				rgrid.store();
-			}
+		for (int stage = 0; stage < 2; ++stage) {
+			const bool predictor = stage == 0;
+			const real beta = predictor ? 1.0 : 0.5;
+			all_rad_bounds(rad_grid::stage_time(current_time - dt, this_dt, step, stage));
+			if (predictor) rgrid.end_tau_exchange();
+			// Every stage and the final exchange replace covered interiors
+			// from the children. Keep all moment and depth communications.
+			if (is_refined && !reflux) continue;
+			if (predictor) rgrid.store();
 			rgrid.compute_flux(omega, uniform_chi, depths);
-			GET(exchange_rad_flux_corrections());
+			if (reflux) GET(exchange_rad_flux_corrections());
 			rgrid.advance(this_dt, beta);
 			if (inject) {
 				const real gain = beta * this_dt * radiation_static::heating_source(rgrid.dx);
@@ -379,18 +397,12 @@ void node_server::compute_radiation(real dt, real omega) {
 						for (int k = first[2]; k < last[2]; ++k)
 							rgrid.U[rad_grid::er_i][rindex(i + RAD_BW, j + RAD_BW, k + RAD_BW)] += gain;
 			}
-			if (pd && couple) {
-				rgrid.rad_imp(egas, tau, sx, sy, sz, rho, beta * this_dt, rk == 0, rk != 0 || step != 0);
+			if (couple) {
+				rgrid.rad_imp(egas, tau, sx, sy, sz, rho, beta * this_dt, predictor, !predictor || step != 0);
 			}
 		}
 	}
-	if (couple && !pd) {
-		rgrid.rad_imp(egas, tau, sx, sy, sz, rho, 0.5 * dt);
-	}
 	all_rad_bounds(current_time);
-	if (my_location.level() == 0) {
-		printf("\n");
-	}
 }
 
 template<class T>
@@ -404,18 +416,11 @@ void rad_grid::allocate() {
 #endif
 	U0.reset(new interior_field[NRF]);
 	U.resize(NRF);
-	flux.resize(NDIM);
-	for (int d = 0; d < NDIM; d++) {
-		flux[d].resize(NRF);
-	}
 	for (integer f = 0; f != NRF; ++f) {
 #ifndef NDEBUG
 		U0[f].fill(std::numeric_limits<real>::signaling_NaN());
 #endif
 		U[f].resize(RAD_N3);
-		for (integer d = 0; d != NDIM; ++d) {
-			flux[d][f].resize(RAD_N3);
-		}
 	}
 }
 
@@ -456,9 +461,96 @@ void rad_grid::sanity_check() {
 	}
 }
 
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+namespace {
+// Eager aggregation as in the hydro GPU executor. Two workers per locality
+// can overlap transfers and kernels. Additional HPX tasks lend their block
+// until completion, so no copies of the host fields or waiting for a full
+// batch are needed. Each active driver owns one CUDA stream and buffer.
+class transport_queue {
+	using block = octotiger::radiation::transport_block;
+	struct request {
+		const block* data;
+		hpx::promise<void> ready;
+		request* next;
+	};
+	std::mutex mutex;
+	request* head = nullptr;
+	request* tail = nullptr;
+	bool active[2] = {};
+
+public:
+	void submit(const block& b, int limit) {
+		using namespace octotiger::radiation;
+		std::unique_lock<std::mutex> lock(mutex);
+		if (active[0] && active[1]) {
+			// The queued request borrows this stack until the driver signals it.
+			hpx::this_thread::disable_interruption guard;
+			request item{&b, {}, nullptr};
+			auto done = item.ready.get_future();
+			if (tail) tail->next = &item;
+			else head = &item;
+			tail = &item;
+			lock.unlock();
+			done.get();
+			return;
+		}
+		const int driver = active[0] ? 1 : 0;
+		active[driver] = true;
+		lock.unlock();
+		std::exception_ptr failure;
+		try {
+			const block* first = &b;
+			cuda_transport_batch(&first, 1, driver);
+		} catch (...) {
+			failure = std::current_exception();
+		}
+		for (;;) {
+			request* jobs[cuda_transport_limit];
+			const block* blocks[cuda_transport_limit];
+			lock.lock();
+			if (!head) {
+				active[driver] = false;
+				break;
+			}
+			int count = 0;
+			while (head && count < limit) {
+				jobs[count] = head;
+				blocks[count++] = head->data;
+				head = head->next;
+			}
+			if (!head) tail = nullptr;
+			lock.unlock();
+			std::exception_ptr error;
+			try {
+				cuda_transport_batch(blocks, count, driver);
+			} catch (...) {
+				error = std::current_exception();
+			}
+			for (int i = 0; i < count; ++i) {
+				// The submitting task can return as soon as it is signaled.
+				auto ready = std::move(jobs[i]->ready);
+				if (error) ready.set_exception(error);
+				else ready.set_value();
+			}
+		}
+		lock.unlock();
+		if (failure) std::rethrow_exception(failure);
+	}
+};
+} // namespace
+#endif
+
 void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
 	PROFILE();
 	const auto c = physcon().c / opts().clight_retard;
+	if (!flux) {
+		flux.reset(new face_fields[NDIM]);
+#ifndef NDEBUG
+		for (int d = 0; d < NDIM; ++d)
+			for (auto& field : flux[d]) field.fill(std::numeric_limits<real>::signaling_NaN());
+#endif
+	}
 	octotiger::radiation::transport_block b;
 	for (int d = 0; d < NDIM; ++d) {
 		for (int f = 0; f < NRF; ++f) {
@@ -474,7 +566,15 @@ void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
 	b.c = c;
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
 	if (opts().rad_kernel == "cuda") {
-		octotiger::radiation::cuda_transport(b);
+		using namespace octotiger::radiation;
+		if (opts().max_kernels_fused > 1) {
+			// Uniform and variable-depth inputs have different byte strides.
+			static transport_queue queues[2];
+			queues[depths != nullptr].submit(b,
+				std::min<std::size_t>(opts().max_kernels_fused, cuda_transport_limit));
+		} else {
+			cuda_transport(b);
+		}
 		return;
 	}
 #endif
@@ -502,7 +602,7 @@ void rad_grid::change_units(real m, real l, real t, real k) {
 
 void rad_grid::advance(real dt, real beta) {
 	const real l = dt * INVERSE(dx);
-	const integer D[3] = { DX, DY, DZ };
+	constexpr integer stride[] = { INX * INX, INX, 1 };
 	for (integer f = 0; f != NRF; ++f) {
 		for (integer xi = RAD_BW; xi != RAD_NX - RAD_BW; ++xi) {
 			for (integer yi = RAD_BW; yi != RAD_NX - RAD_BW; ++yi) {
@@ -511,7 +611,8 @@ void rad_grid::advance(real dt, real beta) {
 					const real &u0 = U0[f][gindex(xi - RAD_BW, yi - RAD_BW, zi - RAD_BW)];
 					real u1 = U[f][iii];
 					for (integer d = 0; d != NDIM; ++d) {
-						u1 -= l * (flux[d][f][iii + D[d]] - flux[d][f][iii]);
+						const auto a = octotiger::radiation::face_index(INX, d, xi - RAD_BW, yi - RAD_BW, zi - RAD_BW);
+						u1 -= l * (flux[d][f][a + stride[d]] - flux[d][f][a]);
 					}
 					U[f][iii] = u0 * (1.0 - beta) + beta * u1;
 				}
@@ -698,7 +799,7 @@ void rad_grid::set_flux_restrict(const std::vector<real> &data, const std::array
 		for (integer i = lb[XDIM]; i < ub[XDIM]; ++i) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
 				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
-					const integer iii = rindex(i, j, k);
+					const integer iii = octotiger::radiation::face_index(INX, dim, i - RAD_BW, j - RAD_BW, k - RAD_BW);
 					flux[dim][field][iii] = data[index];
 					++index;
 				}
@@ -718,13 +819,13 @@ std::vector<real> rad_grid::get_flux_restrict(const std::array<integer, NDIM> &l
 	size /= (NCHILD / 2);
 	size *= NRF;
 	data.reserve(size);
-	const integer stride1 = (dim == XDIM) ? (RAD_NX) : (RAD_NX) * (RAD_NX);
-	const integer stride2 = (dim == ZDIM) ? (RAD_NX) : 1;
+	const integer stride1 = dim == XDIM ? INX : INX * (INX + 1);
+	const integer stride2 = dim == ZDIM ? INX + 1 : 1;
 	for (integer field = 0; field != NRF; ++field) {
 		for (integer i = lb[XDIM]; i < ub[XDIM]; i += 2) {
 			for (integer j = lb[YDIM]; j < ub[YDIM]; j += 2) {
 				for (integer k = lb[ZDIM]; k < ub[ZDIM]; k += 2) {
-					const integer i00 = rindex(i, j, k);
+					const integer i00 = octotiger::radiation::face_index(INX, dim, i - RAD_BW, j - RAD_BW, k - RAD_BW);
 					const integer i10 = i00 + stride1;
 					const integer i01 = i00 + stride2;
 					const integer i11 = i00 + stride1 + stride2;

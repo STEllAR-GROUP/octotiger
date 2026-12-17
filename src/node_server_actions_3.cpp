@@ -631,8 +631,11 @@ future<void> node_server::nonrefined_step() {
 //					a = std::max(a, grid_ptr->compute_positivity_speed_limit());
 					if (rk == 0) {
 						const real dx = TWO * grid::get_scaling_factor() / real(INX << my_location.level());
-						dt_ = a;
-						dt_.dt = cfl0 * dx / a.a;
+						dt_ = std::move(a);
+						if (opts().radiation && opts().rad_implicit && opts().hydro) {
+							rad_grid_ptr->limit_hydro_timestep(dt_, grid_ptr->U, grid_ptr->get_X(), dx, grid::get_omega());
+						}
+						dt_.dt = cfl0 * dx / dt_.a;
 						if (opts().stop_time > 0.0) {
 							real maxdt = (opts().stop_time - current_time)
 									/ (refinement_freq() - (step_num % refinement_freq()));

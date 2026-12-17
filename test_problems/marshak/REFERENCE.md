@@ -9,6 +9,23 @@ unchanged external file `octotiger-testdata/marshak.silo` still supplies
 the other fields and mesh. Its SHA-256 is
 `44ea1b592dccc4805f938f84fd43cf39d20d4152b994e7e9cb991396463eaa1f`.
 
+## Current regression
+
+Radiation uses van Leer PLM and PD-ARS. For two substeps starting at
+0.05 with length 0.05 the [boundary test](boundary.cpp) samples at
+0.05, 0.10, 0.10 and 0.15. The two midpoint samples belonged to the
+retired three-stage split update. The [transport test](transport.cpp)
+checks the production PLM face flux directly. The [restart test](fields.cmake)
+compares two sets of five adaptive steps with ten uninterrupted steps,
+including the substep counts and all four radiation fields.
+
+The profile and its tolerance are unchanged. On MrCharlie, the level-2
+run before removal of the optional solvers and the run after removal
+agreed exactly in all four profile fields at all 32,768 cells. Both
+passed the same profile and external SILO checks shown below.
+The split solver commands later in this file apply only to the
+historical revisions that supported them.
+
 ## Van Leer PLM regression
 
 Revision `84535098a` replaces the PPM traces and nine quadrature points

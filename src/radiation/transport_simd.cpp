@@ -160,7 +160,11 @@ inline void hll(const transport_block& b, int i, const moments<V>& left, const m
 // per line and sharing its two PLM traces between successive faces.
 // Only the two normal ghost layers are touched, never edges or corners.
 template<int axis, class V>
-void sweep(const transport_block& b, int start, int line) {
+void sweep(const transport_block& b, int start, int line, int offset) {
+    constexpr int face_stride = axis == 0 ? INX * INX : axis == 1 ? INX : 1;
+    constexpr int face_spacing = axis == 2 ? INX + 1 : 1;
+    const int first = axis == 0 ? line * INX + offset :
+        line * INX * (INX + 1) + offset * face_spacing;
     constexpr int stride = axis == 0 ? RAD_NX * RAD_NX : axis == 1 ? RAD_NX : 1;
     constexpr int spacing = axis == 2 && V::size() > 1 ? RAD_NX : 1;
     V vg = 0.;
@@ -197,7 +201,7 @@ void sweep(const transport_block& b, int start, int line) {
         conserve(left, b.c);
         conserve(right, b.c);
         const V viscosity = dissipation<spacing>(b, i - stride, i, el, er);
-        hll<axis, spacing>(b, i, left, right, el, er, viscosity, vg);
+        hll<axis, face_spacing>(b, first + n * face_stride, left, right, el, er, viscosity, vg);
         el = er;
         q = next;
         left = carry;
@@ -210,9 +214,9 @@ inline void row(const transport_block& b, int start, int line) {
     constexpr int spacing = axis == 2 ? RAD_NX : 1;
     constexpr int vector_end = INX - INX % lanes;
     for (int i = 0; i < vector_end; i += lanes)
-        sweep<axis, V>(b, start + i * spacing, line);
+        sweep<axis, V>(b, start + i * spacing, line, i);
     for (int i = vector_end; i < INX; ++i)
-        sweep<axis, device_simd_t>(b, start + i * spacing, line);
+        sweep<axis, device_simd_t>(b, start + i * spacing, line, i);
 }
 
 template<class V>

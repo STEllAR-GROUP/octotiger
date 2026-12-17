@@ -11,8 +11,11 @@ function(run_case label)
 endfunction()
 
 if(CASE STREQUAL restart)
+  # Split the same adaptive evolution after one regrid interval. Stop
+  # indices are inclusive and restart numbering begins at zero.
+  set(evolve --stop_time=2 --odt=3 --disable_analytic=on)
   run_case(initial "--config_file=${CMAKE_CURRENT_LIST_DIR}/marshak.ini"
-    --stop_time=0.01 --odt=1 --disable_analytic=on)
+    --stop_step=4 ${evolve})
   run_case(restart --restart_filename=final.silo --stop_step=0 --output=restored)
   set(result restored)
 else()
@@ -28,12 +31,18 @@ if(NOT "${status}" STREQUAL "0")
 endif()
 
 if(CASE STREQUAL restart AND LEVEL EQUAL 0)
-  # Match the step sequence on both sides of the checkpoint.
   file(MAKE_DIRECTORY whole resumed)
-  set(evolve --stop_time=0.02 --hard_dt=0.002 --disable_analytic=on)
   run_case(whole "--config_file=${CMAKE_CURRENT_LIST_DIR}/marshak.ini"
-    --datadir=whole/ --odt=1 ${evolve})
-  run_case(resumed --restart_filename=final.silo --datadir=resumed/ ${evolve})
+    --datadir=whole/ --stop_step=9 ${evolve})
+  run_case(resumed --restart_filename=final.silo --datadir=resumed/ --stop_step=4 ${evolve})
+  foreach(part initial resumed whole)
+    file(STRINGS "${part}.log" ${part}_steps REGEX "^M1 CFL ")
+  endforeach()
+  list(APPEND initial_steps ${resumed_steps})
+  if(NOT initial_steps STREQUAL whole_steps OR
+      NOT whole_steps MATCHES "substeps=([2-9]|[1-9][0-9]+) ")
+    message(FATAL_ERROR "Expected the same subcycled timesteps across restart")
+  endif()
   execute_process(COMMAND "${CHECKER}" whole/final.silo.data/0.silo
     resumed/final.silo.data/0.silo 0 restart RESULT_VARIABLE status)
   if(NOT "${status}" STREQUAL "0")

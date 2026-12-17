@@ -12,6 +12,7 @@
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -49,30 +50,37 @@ void compare(double got, double ref, double& max_scaled, const char* field,
     max_scaled = std::max(max_scaled, scaled);
 }
 
-// Compare every active face, including those replaced by reflux in an
-// AMR run. Poison unused outputs and unreadable depth halos deliberately.
-void faces(const std::string& mode, int iterations) {
-    hydro::state_type u(NRF);
-    double x[2][INX];
-    for (auto& field : u) field.reserve(RAD_N3);
-    for (int i = 0; i < INX; ++i) {
-        x[0][i] = (i + 0.5) * dx;
-        x[1][i] = (i - 2.5) * dx;
-    }
-    std::vector<double> tau;
-    tau.reserve(RAD_N3);
-    hydro::flux_type scalar(NDIM), actual(NDIM);
-    transport_block b;
-    b.c = c;
-    for (int d = 0; d < NDIM; ++d) {
-        scalar[d].resize(NRF);
-        actual[d].resize(NRF);
-        for (int f = 0; f < NRF; ++f) {
-            scalar[d][f].assign(RAD_N3, poison);
-            actual[d][f].assign(RAD_N3, poison);
-            b.flux[d][f] = actual[d][f].data();
-        }
-    }
+constexpr int plane_size = (INX + 1) * INX * INX;
+constexpr int flux_size = NDIM * NRF * plane_size;
+
+std::unique_ptr<double[]> storage(std::size_t count) {
+    std::unique_ptr<double[]> data(new double[count]);
+#ifndef NDEBUG
+    std::fill_n(data.get(), count, poison);
+#endif
+    return data;
+}
+
+void set_flux(transport_block& b, double* data) {
+    for (int d = 0; d < NDIM; ++d)
+        for (int f = 0; f < NRF; ++f)
+            b.flux[d][f] = data + (d * NRF + f) * plane_size;
+}
+
+void compare_faces(const transport_block& actual, const transport_block& ref,
+                   double& err, const char* field, int test) {
+    for (int d = 0; d < NDIM; ++d)
+        for (int f = 0; f < NRF; ++f)
+            for (int i = 0; i < INX + (d == 0); ++i)
+                for (int j = 0; j < INX + (d == 1); ++j)
+                    for (int k = 0; k < INX + (d == 2); ++k) {
+                        const auto q = face_index(INX, d, i, j, k);
+                        compare(actual.flux[d][f][q], ref.flux[d][f][q], err, field, test, d, f, q);
+                    }
+}
+
+// Only the first face halo contains valid optical depths.
+void fill_depths(double* tau, int slice) {
     for (int i = 0; i < RAD_NX; ++i)
         for (int j = 0; j < RAD_NX; ++j)
             for (int k = 0; k < RAD_NX; ++k) {
@@ -82,17 +90,95 @@ void faces(const std::string& mode, int iterations) {
                     ghosts += n < low || n >= high;
                     far |= n < low - 1 || n > high;
                 }
-                tau.push_back(ghosts > 1 || far ? poison :
-                    ((i + j + k) % 3 == 0 ? 0.2 : 2. + i * j + k));
+                tau[rindex(i, j, k)] = ghosts > 1 || far ? poison :
+                    ((i + j + k + slice) % 3 == 0 ? 0.2 : 2. + i * j + k + slice);
             }
+}
+
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+void batched_faces(const transport_block& seed, double* reference, int iterations) {
+    // Reuse the rotating block and one scalar output for all comparisons.
+    constexpr int stride = (NRF + 1) * RAD_N3 + 2 * INX + flux_size;
+    auto extra = storage((cuda_transport_limit - 1) * stride);
+    transport_block blocks[cuda_transport_limit];
+    const transport_block* batch[cuda_transport_limit];
+    const double* depths[cuda_transport_limit];
+    blocks[0] = seed;
+    for (int s = 1; s < cuda_transport_limit; ++s) {
+        auto& b = blocks[s];
+        b = seed;
+        b.omega = -0.025 * s;
+        b.uniform_tau = 1. + s;
+        double* p = extra.get() + (s - 1) * stride;
+        for (int d = 0; d < 2; ++d, p += INX) {
+            b.x[d] = p;
+            for (int i = 0; i < INX; ++i) p[i] = seed.x[d][i] + (d ? -dx : dx) * s;
+        }
+        for (int f = 0; f < NRF; ++f, p += RAD_N3) {
+            b.u[f] = p;
+            for (int i = 0; i < RAD_N3; ++i) p[i] = (1. + 0.0625 * s) * seed.u[f][i];
+        }
+        b.tau = p;
+        fill_depths(p, s);
+        set_flux(b, p + RAD_N3);
+    }
+    for (int s = 0; s < cuda_transport_limit; ++s) {
+        depths[s] = blocks[s].tau;
+        batch[s] = &blocks[s];
+    }
+
+    double err = 0.;
+    for (bool variable : {false, true}) {
+        for (int count : {1, 2, 4, cuda_transport_limit, 3}) {
+            for (int s = 0; s < count; ++s) {
+                blocks[s].tau = variable ? depths[s] : nullptr;
+                // Make a missing write detectable even after a larger batch.
+                std::fill_n(blocks[s].flux[0][0], flux_size, poison);
+            }
+            // A partial launch must leave the next block untouched.
+            constexpr double sentinel = std::numeric_limits<double>::max();
+            if (count < cuda_transport_limit) blocks[count].flux[0][0][0] = sentinel;
+            cuda_transport_batch(batch, count, count % 2);
+            if (count < cuda_transport_limit && blocks[count].flux[0][0][0] != sentinel)
+                throw std::runtime_error("CUDA wrote beyond the requested batch");
+            for (int s = 0; s < count; ++s) {
+                auto ref = blocks[s];
+                set_flux(ref, reference);
+                scalar_transport(ref);
+                compare_faces(blocks[s], ref, err, variable ? "variable depth" : "uniform depth", s);
+            }
+            if (variable && iterations > 0 && count > 1 && count != 3) {
+                const auto us = timed(iterations, [&] { cuda_transport_batch(batch, count); });
+                std::cout << "cuda batch " << count << " PLM + HLL us/block " << us / count << '\n';
+            }
+        }
+    }
+    std::cout << "cuda batch face max scaled error " << err << '\n';
+}
+#endif
+
+// Compare every active face, including those replaced by reflux in an AMR run.
+void faces(const std::string& mode, int iterations) {
+    hydro::state_type u(NRF);
+    double x[2][INX];
+    for (auto& field : u) field.reserve(RAD_N3);
+    for (int i = 0; i < INX; ++i) {
+        x[0][i] = (i + 0.5) * dx;
+        x[1][i] = (i - 2.5) * dx;
+    }
+    auto tau = storage(RAD_N3);
+    fill_depths(tau.get(), 0);
+    auto scalar = storage(flux_size), actual = storage(flux_size);
+    transport_block b;
+    b.c = c;
+    set_flux(b, actual.get());
     for (int d = 0; d < 2; ++d) b.x[d] = x[d];
     auto transport = simd_transport;
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
     if (mode == "cuda") transport = cuda_transport;
 #endif
     transport_block ref;
-    for (int d = 0; d < NDIM; ++d)
-        for (int f = 0; f < NRF; ++f) ref.flux[d][f] = scalar[d][f].data();
+    set_flux(ref, scalar.get());
     double err = 0;
     for (int test = 0; test < 6; ++test) {
         for (auto& field : u) field.clear();
@@ -122,7 +208,7 @@ void faces(const std::string& mode, int iterations) {
         for (int f = 0; f < NRF; ++f) b.u[f] = u[f].data();
         b.omega = test >= 3 ? 0.17 : 0.;
         b.uniform_tau = test == 4 ? 1.e5 : 0.;
-        b.tau = test == 5 ? tau.data() : nullptr;
+        b.tau = test == 5 ? tau.get() : nullptr;
         for (int d = 0; d < 2; ++d) ref.x[d] = b.x[d];
         for (int f = 0; f < NRF; ++f) ref.u[f] = b.u[f];
         ref.omega = b.omega;
@@ -131,28 +217,21 @@ void faces(const std::string& mode, int iterations) {
         ref.tau = b.tau;
         const auto baseline = [&] { scalar_transport(ref); };
         baseline();
-        for (auto& dir : actual)
-            for (auto& field : dir) std::fill(field.begin(), field.end(), poison);
+        std::fill_n(actual.get(), flux_size, poison);
         transport(b);
 #if !defined(OCTOTIGER_HAVE_FAST_FP) && !defined(__FAST_MATH__)
         // E = 39/32 distinguishes division from reciprocal multiplication
         // by one ulp. Require the exact isotropic pressure flux here
         // to catch drift in the DWD atmosphere.
         if (test == 0) {
-            const auto r = rindex(low, low, low);
-            for (int d = 0; d < NDIM; ++d)
-                if (actual[d][d + 1][r] != 13. / 8. || scalar[d][d + 1][r] != 13. / 8.)
+            for (int d = 0; d < NDIM; ++d) {
+                const auto r = face_index(INX, d, 0, 0, 0);
+                if (b.flux[d][d + 1][r] != 13. / 8. || ref.flux[d][d + 1][r] != 13. / 8.)
                     throw std::runtime_error("Isotropic HLL pressure lost exact division");
+            }
         }
 #endif
-        for (int d = 0; d < NDIM; ++d)
-            for (int f = 0; f < NRF; ++f)
-                for (int i = low; i < high + (d == 0); ++i)
-                    for (int j = low; j < high + (d == 1); ++j)
-                        for (int k = low; k < high + (d == 2); ++k) {
-                            const auto r = rindex(i, j, k);
-                            compare(actual[d][f][r], scalar[d][f][r], err, "flux", test, d, f, r);
-                        }
+        compare_faces(b, ref, err, "flux", test);
         if (test == 5 && iterations > 0) {
             const double old_time = timed(iterations, baseline);
             const double new_time = timed(iterations, [&] { transport(b); });
@@ -161,6 +240,9 @@ void faces(const std::string& mode, int iterations) {
         }
     }
     std::cout << mode << " face max scaled error " << err << '\n';
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+    if (mode == "cuda") batched_faces(b, scalar.get(), iterations);
+#endif
 }
 
 // Use the production material dispatch with a distribution of stiffness,

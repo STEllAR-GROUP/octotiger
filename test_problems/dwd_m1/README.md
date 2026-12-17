@@ -27,7 +27,18 @@ existing `initial.silo` as the third argument. Keep each SILO file together
 with its matching `.silo.data` directory. Use a new output directory each
 time. Step numbers restart at zero, while physical time and orbital phase
 continue. The launch script converts the requested step count to Octo-Tiger's
-inclusive stop index and checks the last index in `step.dat`.
+inclusive stop index and checks the last index in `step.dat`. It then
+[checks the timestep log](check-cfl.awk) for a disabled hydro cap, full
+light speed, agreement between the winning signal and a leaf width, and
+the smallest number of equal radiation substeps satisfying the light
+crossing limit. To check a saved level-4 ten-step run independently, use
+
+```bash
+awk -v steps=10 -f "$case_dir/check-cfl.awk" run.log
+```
+
+The check validates the schedule given the reported signal. It cannot
+recover the signal at every face from a log.
 
 Set `DWD_RAD_KERNEL=simd` or `DWD_RAD_KERNEL=cuda` on either launch script
 to choose the [radiation kernels](../marshak/KERNELS.md) during evolution.
@@ -43,18 +54,16 @@ starts in local thermal equilibrium with zero flux. Omitting that setting
 retains the original SCF heat. Existing radiation checkpoints retain their
 moments on restart.
 
-`clight_retard=1` gives physical c. The default hydro step cap is 0.0005 s.
-The level-3 mesh needs one radiation substep at that cap. To compare with a
-tracer-only diagnostic at the same physical time, run
+`clight_retard=1` gives physical c. The hydro CFL selects the timestep and
+radiation subcycles within each hydro step. To run a tracer-only diagnostic, use
 
 ```bash
 DWD_TRACER_ONLY=1 "$case_dir/run.sh" "$exe" control startup/initial.silo 50
 ```
 
 This sets both dual-energy thresholds to one. It can suppress shock heating.
-Use it to isolate the effect of total-energy synchronization. To exercise
-radiation subcycling, set `DWD_HARD_DT=0.005` as well. This changes the hydro
-timestep cap while keeping the physical propagation speed.
+Use it to isolate the effect of total-energy synchronization. Compare snapshots at
+matched physical times because the hydro timesteps can diverge.
 
 ## Check the saved state
 
@@ -86,21 +95,23 @@ can therefore coexist with negative conservative gas energy.
 
 ## Numerical scope
 
-The default [PD-ARS solver](../marshak/PD-ARS.md) performs two transport
+The [PD-ARS solver](../marshak/PD-ARS.md) performs two transport
 stages per radiation substep. Each stage includes an implicit local
 matter solve. The full-speed DWD setups use the default radiation CFL
-of 0.2. The hydro setting `cfl=0.4` is independent. For a control with the
-original split integrator, set `DWD_RAD_PD_ARS=off` on the launcher.
+of 0.2. The hydro setting `cfl=0.4` is independent.
 To exercise the upper radiation CFL setting on the level-4 model, run
 
 ```bash
-DWD_RAD_CFL=0.3333333333333333 DWD_HARD_DT=0.00052964 \
+DWD_RAD_CFL=0.3333333333333333 \
     "$case_dir/run-level4.sh" "$exe" cfl-test level4/initial.silo 5
 ```
 
-This also increases the hydro timestep. Check the logged substep count
-and actual timestep when comparing runs. The usual 0.00025 s cap
-already uses a single radiation substep on this grid.
+The M1 CFL line in the log reports the winning hydro signal, hydro step,
+finest spacing, angular frequency, light speed, substep count and radiation
+step. The [timestep calculation](../marshak/PD-ARS.md#timestep-and-controls)
+includes the acoustic contribution from trapped radiation. Earlier runs
+with fixed caps of 0.0005 s at level 3 or 0.00025 s at level 4 describe
+a different timing regime.
 
 The CPU source solve brackets final radiation energy directly and retains
 the accepted moments and heat. When a trial has |F| > c E, the source
@@ -144,7 +155,7 @@ preserves the flux bound without this correction.
 
 Use `run-level4.sh` in place of `run.sh` for a new SCF model at level 4
 (128 cells across the box at the finest spacing). The run defaults to 100
-steps capped at 0.00025 s each. Continue with the same script and a matching
+hydro steps with automatic radiation subcycling. Continue with the same script and a matching
 level-4 checkpoint. A restart restores the saved composition, so an old
 carbon checkpoint cannot initialize the layered model.
 

@@ -27,16 +27,22 @@
 
 namespace octotiger { namespace radiation {
     namespace detail {
+        inline real raw_thermal_energy(real den, real vx, real vy, real vz, real gas)
+        {
+            real heat = gas - 0.5 * vx * vx * den - 0.5 * vy * vy * den - 0.5 * vz * vz * den;
+            if (opts().eos == WD) {
+                heat -= ztwd_energy(den);
+            }
+            return heat;
+        }
+
         inline real thermal_energy(real den, real vx, real vy, real vz,
             real gas, real tracer, real fgamma, bool use_tracer)
         {
             if (use_tracer) {
                 return std::pow(tracer, fgamma);
             }
-            real heat = gas - 0.5 * vx * vx * den - 0.5 * vy * vy * den - 0.5 * vz * vz * den;
-            if (opts().eos == WD) {
-                heat -= ztwd_energy(den);
-            }
+            const real heat = raw_thermal_energy(den, vx, vy, vz, gas);
             return heat < gas * de_switch2 ? std::pow(tracer, fgamma) : heat;
         }
 

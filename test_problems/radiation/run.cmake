@@ -6,7 +6,7 @@ file(TOUCH run.started)
 execute_process(COMMAND "${OCTOTIGER}" --hpx:threads=2 --hpx:bind=none
     "--config_file=${CMAKE_CURRENT_LIST_DIR}/${CASE}.ini"
     --min_level=${LEVEL} --max_level=${LEVEL} --disable_output=off
-    --odt=${DURATION} --hard_dt=${DURATION} --stop_time=${DURATION}
+    --odt=${DURATION} --stop_time=${DURATION}
     RESULT_VARIABLE status OUTPUT_FILE run.log TIMEOUT 210)
 if(NOT "${status}" STREQUAL "0")
   message(FATAL_ERROR "${CASE} failed (${status}), see run.log")

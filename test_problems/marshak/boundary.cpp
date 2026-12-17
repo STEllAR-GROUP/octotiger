@@ -57,9 +57,9 @@ bool check_initial_energy() {
 
 bool check_stage_times(rad_grid& block) {
     // Two consecutive substeps in a time-dependent part of the inflow.
-    const real times[] = {0.05, 0.10, 0.075, 0.10, 0.15, 0.125};
-    for (int i = 0; i != 6; ++i) {
-        const real t = rad_grid::stage_time(0.05, 0.05, i / 3, i % 3);
+    const real times[] = {0.05, 0.10, 0.10, 0.15};
+    for (int i = 0; i != 4; ++i) {
+        const real t = rad_grid::stage_time(0.05, 0.05, i / 2, i % 2);
         if (std::abs(t - times[i]) > 1.e-15 || !check_boundary(block, t, 1.)) {
             std::cerr << "Incorrect inflow at substage " << i << '\n';
             return false;

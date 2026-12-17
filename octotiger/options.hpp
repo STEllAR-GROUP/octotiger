@@ -61,7 +61,6 @@ public:
 	real clight_retard;
 	bool v1309;
 	bool rad_implicit;
-	bool rad_pd_ars = true;
 	real rad_cfl = 0.2;
 	std::string rad_kernel = "scalar";
 	bool rewrite_silo;
@@ -238,7 +237,6 @@ public:
 		arc & correct_am_hydro;
 		arc & rewrite_silo;
 		arc & rad_implicit;
-		arc & rad_pd_ars;
 		arc & rad_cfl;
 		arc & rad_kernel;
 		arc & n_fields;

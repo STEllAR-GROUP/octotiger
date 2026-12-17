@@ -157,17 +157,19 @@ __device__ moments hll(moments l, moments r, int dim, double c, double vg,
         solve(a.flux.y, b.flux.y, r.y - l.y), solve(a.flux.z, b.flux.z, r.z - l.z)};
 }
 
-struct geometry {
-    double vx[n], vy[n];
-    double c, uniform_tau;
-};
+// Per-block grid velocities and constants follow the packed moments
+// and depths. A single upload covers every block in a launch.
+constexpr int geometry = 2 * n + 2;
 
 // One thread owns one face center. Keep the entire four-cell PLM stencil
 // in registers, including the original moments needed by the AP correction.
-__global__ void integrate(const double* __restrict__ u, const double* __restrict__ tau,
-        double* __restrict__ out, geometry g) {
+__global__ void integrate(const double* __restrict__ u, double* __restrict__ out,
+        int inputs) {
     const int index = blockIdx.x * blockDim.x + threadIdx.x;
     if (index >= faces) return;
+    u += blockIdx.z * inputs;
+    const double* g = u + inputs - geometry;
+    const double c = g[2 * n];
     const int dim = blockIdx.y;
     const face a(dim, index);
     const int normal = dim == 0 ? a.i : dim == 1 ? a.j : a.k;
@@ -180,8 +182,9 @@ __global__ void integrate(const double* __restrict__ u, const double* __restrict
     const int r = normal < n ? i : high;
     const int rp = normal < n - 1 ? i + step : high + (normal == n) * 6 * plane;
     const moments ul = load(u, l), ur = load(u, r);
-    const double t = tau ? fmin(tau[l], tau[r]) : g.uniform_tau;
-    const double weight = viscosity(ul, ur, t, g.c);
+    const double* tau = u + 4 * cells;
+    const double t = inputs > 4 * cells + geometry ? fmin(tau[l], tau[r]) : g[2 * n + 1];
+    const double weight = viscosity(ul, ur, t, c);
     const moments before = primitives(load(u, lm)), after = primitives(load(u, rp));
     moments left = primitives(ul), right = primitives(ur);
     reconstruct(before.e, left.e, right.e, after.e);
@@ -189,10 +192,10 @@ __global__ void integrate(const double* __restrict__ u, const double* __restrict
     reconstruct(before.y, left.y, right.y, after.y);
     reconstruct(before.z, left.z, right.z, after.z);
     const double floor = fmin(ul.e, ur.e);
-    const double vg = dim == 0 ? g.vx[a.j] : dim == 1 ? g.vy[a.i] : 0.;
-    const auto f = hll(conserve(left, floor, g.c), conserve(right, floor, g.c),
-        dim, g.c, vg, weight, ul.e, ur.e);
-    out += dim * 4 * faces;
+    const double vg = dim == 0 ? g[a.j] : dim == 1 ? g[n + a.i] : 0.;
+    const auto f = hll(conserve(left, floor, c), conserve(right, floor, c),
+        dim, c, vg, weight, ul.e, ur.e);
+    out += blockIdx.z * outputs + dim * 4 * faces;
     out[index] = f.e;
     out[faces + index] = f.x;
     out[2 * faces + index] = f.y;
@@ -200,37 +203,52 @@ __global__ void integrate(const double* __restrict__ u, const double* __restrict
 }
 } // namespace
 
-void cuda_transport(const transport_block& b) {
-    const int inputs = 4 * cells + (b.tau ? depths : 0);
-    auto& buffer = cuda_workspace(inputs + outputs, std::max(inputs, outputs));
-    double* host = buffer.host();
-    for (int f = 0; f < 4; ++f) pack<halo>(b.u[f], host + f * cells);
-    if (b.tau) pack<1>(b.tau, host + 4 * cells);
-    buffer.upload(inputs);
-    geometry g;
-    for (int i = 0; i < n; ++i) {
-        g.vx[i] = -b.omega * b.x[1][i];
-        g.vy[i] = b.omega * b.x[0][i];
+void cuda_transport_batch(const transport_block* const* blocks, int count, int driver) {
+    assert(count > 0 && count <= cuda_transport_limit);
+    const int inputs = 4 * cells + (blocks[0]->tau ? depths : 0) + geometry;
+    const auto device_size = count * (inputs + outputs);
+    const auto host_size = count * std::max(inputs, outputs);
+    // Drivers migrate between workers. Keep at most two batch allocations
+    // per layout, independent of the number of HPX workers on this GPU.
+    auto& buffer = [&]() -> cuda_buffer& {
+        if (driver < 0) return cuda_workspace(device_size, host_size);
+        assert(driver < 2);
+        static cuda_buffer slots[2][2];
+        auto& slot = slots[blocks[0]->tau != nullptr][driver];
+        slot.reserve(device_size, host_size);
+        return slot;
+    }();
+    for (int j = 0; j < count; ++j) {
+        const auto& b = *blocks[j];
+        assert(bool(b.tau) == bool(blocks[0]->tau));
+        double* host = buffer.host() + j * inputs;
+        for (int f = 0; f < 4; ++f) pack<halo>(b.u[f], host + f * cells);
+        if (b.tau) pack<1>(b.tau, host + 4 * cells);
+        double* g = host + inputs - geometry;
+        for (int i = 0; i < n; ++i) {
+            g[i] = -b.omega * b.x[1][i];
+            g[n + i] = b.omega * b.x[0][i];
+        }
+        g[2 * n] = b.c;
+        g[2 * n + 1] = b.tau ? 0. : b.uniform_tau;
     }
-    g.c = b.c;
-    g.uniform_tau = b.uniform_tau;
+    buffer.upload(count * inputs);
     double* u = buffer.device();
     constexpr int threads = 64;
-    integrate<<<dim3((faces + threads - 1) / threads, 3), threads, 0, buffer.stream()>>>(
-        u, b.tau ? u + 4 * cells : nullptr, u + inputs, g);
+    integrate<<<dim3((faces + threads - 1) / threads, 3, count), threads, 0, buffer.stream()>>>(
+        u, u + count * inputs, inputs);
     cuda_check(cudaGetLastError(), "face integration");
-    buffer.download(outputs, inputs);
-    for (int d = 0; d < 3; ++d) {
-        for (int f = 0; f < 4; ++f) {
-            const double* src = host + (d * 4 + f) * faces;
-            const int row = n + (d == 2);
-            for (int i = 0; i < n + (d == 0); ++i)
-                for (int j = 0; j < n + (d == 1); ++j) {
-                    std::copy_n(src, row, b.flux[d][f] + cell(i, j, 0));
-                    src += row;
-                }
-        }
-    }
+    buffer.download(count * outputs, count * inputs);
+    for (int j = 0; j < count; ++j)
+        for (int d = 0; d < 3; ++d)
+            for (int f = 0; f < 4; ++f)
+                std::copy_n(buffer.host() + j * outputs + (d * 4 + f) * faces,
+                    faces, blocks[j]->flux[d][f]);
+}
+
+void cuda_transport(const transport_block& b) {
+    const transport_block* single = &b;
+    cuda_transport_batch(&single, 1);
 }
 
 } // namespace octotiger::radiation

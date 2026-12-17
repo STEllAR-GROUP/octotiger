@@ -2,7 +2,7 @@
 
 The solver uses the two-stage update of [He, Wibking & Krumholz
 (2024), equations 27–29](https://arxiv.org/html/2404.08247v1#S3.SS2)
-with epsilon zero. Set `rad_pd_ars=on` (default), `rad_implicit=on` and
+with epsilon zero. Set `rad_implicit=on` and
 `clight_retard=1` for coupled transport at physical light speed.
 
 ## One radiation substep
@@ -89,6 +89,28 @@ Only the interior radiation moments are saved across stages.
 
 ## Timestep and controls
 
+For coupled hydro, retain the reconstructed gas face signal bound and
+take the maximum with a cell-centered acoustic estimate on the same
+leaf. Use the largest absolute grid-relative velocity component in each
+cell plus
+
+    sqrt(c_gas² + (4/9) E f_trap / ρ),   f_trap = exp(−2 / (3 χ_R Δx)).
+
+Use zero trapped fraction at zero depth. The gas sound speed includes
+the cold pressure derivative for the WD equation of state. For thermal
+energy the gas signal uses the hydro primitive recovery threshold
+`dual_energy_sw1`. The extinction uses the radiation source threshold
+`dual_energy_sw2`. The hydro CFL reduction uses each leaf's own width. The radiation substep uses
+the finest configured width and the full transport speed.
+
+The thick-limit term follows [Skinner & Ostriker (2013), eq. 29](https://arxiv.org/pdf/1306.0010#page=7).
+Their factor 1 − exp(−τ) scales linearly in the thin limit. If τ is
+proportional to density, division by ρ can leave a finite contribution
+even as ρ vanishes. We use the faster cutoff from [Rosdahl & Teyssier
+(2015), eq. 50](https://arxiv.org/pdf/1411.6440#page=7) for this estimate.
+This interpolation is a timestep heuristic. It does not split the
+evolved radiation field or add pressure a second time to the hydro flux.
+
 `rad_cfl` defaults to 0.2. Its accepted interval is (0, 1/3]. The
 nominal unsplit 3D light-crossing bound follows the sum of the three
 directional Courant numbers, as in [Wibking & Krumholz (2022)](https://academic.oup.com/mnras/article/512/1/1430/6530656).
@@ -98,10 +120,10 @@ of c + |Ω| L, where L is the box half-width. This is conservative
 along the rotation axis. Increasing the CFL only changes a run if the
 number of radiation substeps changes.
 
-To reproduce the split integrator use `rad_pd_ars=off rad_cfl=0.2`.
-That path retains the original boundary times, three explicit stages and
-two implicit half steps per hydro step. The [Marshak profile](REFERENCE.md) now checks
-the default PD-ARS integrator.
+PD-ARS is the only radiation integrator. Remove `rad_pd_ars` from old
+input files. Turning off `rad_implicit` disables material exchange and
+leaves the two explicit transport stages. The [Marshak profile](REFERENCE.md)
+checks the coupled solution.
 
 ## Reproduce the numerical checks
 
@@ -116,8 +138,7 @@ ctest --test-dir build --output-on-failure -R 'boundary_exchange[.]|marshak[.]sh
 The [IMEX test](imex.cpp) measures D from the change of combined
 gas and radiation energy for a known quadratic profile. It checks both a
 slope and a flattened maximum at optical depths 100 through one million.
-Controls leave the HLL jump unchanged with PD-ARS and with the original
-split SSPRK3. The moving-gas test checks diffusion along the gradient
+A control leaves the HLL jump unchanged in PD-ARS. The moving-gas test checks diffusion along the gradient
 and advection perpendicular to it. A uniform gas tests backward Euler
 relaxation without transport. A separate initially zero flux
 test checks the relaxation toward the diffusive flux after each stage.

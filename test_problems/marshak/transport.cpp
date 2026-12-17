@@ -3,58 +3,23 @@
 
 #include <hpx/hpx_init.hpp>
 
-#include "octotiger/grid.hpp"
 #include "octotiger/options.hpp"
 #include "octotiger/physcon.hpp"
 #include "octotiger/radiation/rad_grid.hpp"
-#include "octotiger/unitiger/radiation/radiation_physics_impl.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <iostream>
 #include <vector>
 
 namespace {
-using radiation = radiation_physics<NDIM>;
-
 bool near(double a, double b) {
     return std::abs(a - b) < 1.e-13;
 }
 
-// Inputs and references use unit energy and light speed. Test dimensional
-// scaling on a moving face as well as the orientation of the pressure tensor.
-bool check_flux(double fn, double ft, double pnn, double pnt, double lower, double upper) {
-    constexpr double energy = 2.;
-    constexpr double velocity = 0.125;
-    for (double c : {0.5, 1., 2.}) {
-        radiation::set_clight(c);
-        for (int d = 0; d < NDIM; ++d) {
-            const int n = radiation::fx_i + d;
-            const int t = radiation::fx_i + (d + 1) % NDIM;
-            std::vector<safe_real> state(NRF, 0.), flux(NRF);
-            state[radiation::er_i] = energy;
-            state[n] = c * energy * fn;
-            state[t] = c * energy * ft;
-            std::array<safe_real, NDIM> x{}, grid_velocity{};
-            grid_velocity[d] = velocity;
-            safe_real am, ap;
-            radiation::physical_flux<INX>(state, flux, d, am, ap, x, grid_velocity);
-            if (!near(flux[radiation::er_i], state[n] - velocity * energy) ||
-                !near(flux[n], c * c * energy * pnn - velocity * state[n]) ||
-                !near(flux[t], c * c * energy * pnt - velocity * state[t]) ||
-                !near(am, c * lower - velocity) || !near(ap, c * upper - velocity)) {
-                std::cerr << "Incorrect M1 flux or wave speeds for reduced flux ("
-                          << fn << ", " << ft << "), c=" << c << ", dim=" << d
-                          << ", speeds=(" << am << ", " << ap << ")\n";
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-hydro::x_type coordinates() {
-    hydro::x_type x(NDIM);
+std::vector<std::vector<real>> coordinates() {
+    std::vector<std::vector<real>> x(NDIM);
     for (auto& axis : x) axis.reserve(H_N3);
     for (int i = 0; i < H_NX; ++i)
         for (int j = 0; j < H_NX; ++j)
@@ -64,6 +29,71 @@ hydro::x_type coordinates() {
                 x[2].push_back(k);
             }
     return x;
+}
+
+// Use the production PLM flux on two constant plateaus. The left plateau
+// gives the physical flux. At the jump the right state is a tangential
+// beam, with zero normal flux, pressure column and wave speeds at rest.
+// This makes the HLL result sensitive to the left state's M1 eigenvalues.
+bool check_flux(double fn, double ft, double pnn, double pnt, double lower, double upper) {
+    constexpr int mid = RAD_BW + INX / 2;
+    constexpr double omega = 0.125 / H_BW;
+    rad_grid block(1.);
+    block.set_X(coordinates());
+    opts().clight_retard = 1.;
+    for (double c : {0.5, 1., 2.}) {
+        physcon().c = c;
+        // Components in local coordinates (E, F_normal, F_tangent, F_other).
+        const double left[] = {2., 2. * c * fn, 2. * c * ft, 0.};
+        const double right[] = {1., 0., c, 0.};
+        const double flux[] = {left[1], 2. * c * c * pnn, 2. * c * c * pnt, 0.};
+        for (int d = 0; d < NDIM; ++d) {
+            const integer field[] = {rad_grid::er_i, rad_grid::fx_i + d,
+                rad_grid::fx_i + (d + 1) % NDIM, rad_grid::fx_i + (d + 2) % NDIM};
+            for (int i = 0; i < RAD_NX; ++i)
+                for (int j = 0; j < RAD_NX; ++j)
+                    for (int k = 0; k < RAD_NX; ++k) {
+                        const int normal = d == 0 ? i : d == 1 ? j : k;
+                        const auto* u = normal < mid ? left : right;
+                        for (int f = 0; f < NRF; ++f)
+                            block.set_field(u[f], field[f], i, j, k);
+                    }
+            block.compute_flux(omega);
+            for (const int face : {mid - 1, mid}) {
+                // One 2x2 face patch. Rotation gives two distinct normal
+                // velocities on x and y faces and zero velocity along z.
+                std::array<integer, NDIM> lo, hi;
+                lo.fill(RAD_BW);
+                hi.fill(RAD_BW + 2);
+                lo[d] = face;
+                hi[d] = face + 1;
+                const auto actual = block.get_flux_restrict(lo, hi, d);
+                for (int f = 0; f < NRF; ++f) {
+                    double expected = 0.;
+                    for (int row = 0; row < 2; ++row) {
+                        const double v = (d == 0 ? -omega : d == 1 ? omega : 0.) * (H_BW + row);
+                        const double fl = flux[f] - v * left[f];
+                        if (face < mid) {
+                            expected += 0.5 * fl;
+                        } else {
+                            const double am = std::min({0., c * lower - v, -v});
+                            const double ap = std::max({0., c * upper - v, -v});
+                            const double fr = -v * right[f];
+                            expected += 0.5 * (ap * fl - am * fr + ap * am * (right[f] - left[f])) / (ap - am);
+                        }
+                    }
+                    if (!near(actual[field[f]], expected)) {
+                        std::cerr << "Incorrect M1 " << (face < mid ? "physical" : "HLL")
+                                  << " flux for (" << fn << ", " << ft << "), c=" << c
+                                  << ", dim=" << d << ", field=" << field[f]
+                                  << ": got " << actual[field[f]] << ", expected " << expected << '\n';
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool check_reconstruction() {
@@ -158,6 +188,7 @@ int hpx_main() {
     // of (Fx, Pxx, Pxy) with respect to (E, Fx, Fy) at unit light speed.
     const bool ok = check_flux(0., 0., 1. / 3., 0., -a, a) &&
         check_flux(1., 0., 1., 0., 1., 1.) &&
+        check_flux(-1., 0., 1., 0., -1., -1.) &&
         check_flux(0., 0.9, 0.08433213620472224, 0., -0.3668906426828734, 0.3668906426828734) &&
         check_flux(0.6, 0.3, 0.5069883721820136, 0.14884717615601167,
             -0.08980427599348773, 0.8269584161942292) &&

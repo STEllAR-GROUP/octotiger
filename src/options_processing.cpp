@@ -132,9 +132,8 @@ bool options::process_options(int argc, char *argv[]) {
 	("correct_am_grav", po::value<bool>(&(opts().correct_am_grav))->default_value(true), "Angular momentum correction switch for gravity")    //
 	("rewrite_silo", po::value<bool>(&(opts().rewrite_silo))->default_value(false), "rewrite silo and exit")    //
 	("rad_kernel", po::value<std::string>(&(opts().rad_kernel))->default_value("scalar"), "radiation kernels (scalar, simd, cuda)")
-	("rad_pd_ars", po::value<bool>(&(opts().rad_pd_ars))->default_value(true), "PD-ARS IMEX radiation integration with thick-cell flux correction")
 	("rad_cfl", po::value<real>(&(opts().rad_cfl))->default_value(0.2), "radiation Courant number per direction (0, 1/3]")
-	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "implicit radiation on/off")    //
+	("rad_implicit", po::value<bool>(&(opts().rad_implicit))->default_value(true), "enable implicit matter-radiation exchange in PD-ARS")    //
 	("gravity", po::value<bool>(&(opts().gravity))->default_value(true), "gravity on/off")    //
 	("bench", po::value<bool>(&(opts().bench))->default_value(false), "run benchmark") //
 	("datadir", po::value<std::string>(&(opts().data_dir))->default_value("./"), "directory for output") //
@@ -350,7 +349,6 @@ bool options::process_options(int argc, char *argv[]) {
 		SHOW(output_filename);
 		SHOW(problem);
 		SHOW(rad_implicit);
-		SHOW(rad_pd_ars);
 		SHOW(rad_cfl);
 		SHOW(rad_kernel);
 		SHOW(radiation);

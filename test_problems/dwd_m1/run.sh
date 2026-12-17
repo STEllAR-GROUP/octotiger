@@ -6,7 +6,6 @@ if [[ ${1:-} == --level4-cohe ]]; then
     scf=scf-cohe.init
     default_steps=100
     mesh=(--max_level=4)
-    DWD_HARD_DT=${DWD_HARD_DT:-0.00025}
     # A_bar = 1/(0.5/12 + 0.5/16), Q_bar = A_bar/2 for a 50/50 C/O core.
     # Slots are primary core, primary He, donor core, donor He, He filler.
     composition=(--atomic_mass 13.714285714285714 4 13.714285714285714 4 4
@@ -55,12 +54,7 @@ fi
 if [[ -n ${DWD_RAD_CFL:-} ]]; then
     common+=("--rad_cfl=$DWD_RAD_CFL")
 fi
-if [[ -n ${DWD_RAD_PD_ARS:-} ]]; then
-    common+=("--rad_pd_ars=$DWD_RAD_PD_ARS")
-fi
-if [[ -n ${DWD_HARD_DT:-} ]]; then
-    common+=("--hard_dt=$DWD_HARD_DT")
-fi
 "${common[@]}" "--restart_filename=$seed" "--stop_step=$((steps-1))" 2>&1 | tee run.log
 test -s final.silo
 awk -v last="$((steps-1))" 'END {exit !(NR && $1 == last)}' step.dat
+awk -v steps="$steps" -f "$here/check-cfl.awk" run.log

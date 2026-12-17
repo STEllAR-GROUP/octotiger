@@ -1,5 +1,23 @@
 # Repository instructions
 
+## GPU placement for HPX runs
+
+On every GPU system, launch one HPX process (locality) per allocated
+GPU on each node. Bind each process to its own GPU and pin its workers
+to a disjoint set of physical cores. Use one socket per process when
+the GPU and socket counts match. With more GPUs than sockets, divide
+each socket's cores among its processes. Within these constraints,
+choose the closest GPU by NUMA affinity. Some nodes attach both GPUs
+to the same socket. Keep the two CPU sockets in use and record the
+remote GPU access. Respect the scheduler's CPU and GPU masks. Check
+process affinity and physical GPU assignments before collecting timings.
+
+On a Queen Bee gpu2 node, use two localities with 32 cores on each
+locality's socket and one A100 each. On a six-GPU node such as Summit,
+use six localities per node. Reserve whole Queen Bee nodes for runs,
+including tests and benchmarks. Builds and post-processing may use
+partial nodes.
+
 ## Unsupported angular momentum correction variables
 
 Treat the gas angular momentum correction variables `lx`, `ly`, and `lz` and
