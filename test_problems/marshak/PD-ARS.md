@@ -23,7 +23,7 @@ the predictor energy and momentum exchange. For a full predictor impulse
 Δm, the average state's heat includes |Δm|²/(8ρ) in addition to the mean
 of the endpoint heats. The tracer carries the accepted heat into the
 next solve, avoiding subtraction of nearly equal cold and total energies.
-The existing grey source solver freezes the opacity coefficients at the
+The grey source solver freezes the opacity coefficients at the
 input to each implicit solve and brackets the final radiation energy.
 The gas receives the opposite radiation energy change and flux change
 divided by c². The Marshak test holds its material at rest.
@@ -32,6 +32,53 @@ With negligible sources this becomes second-order SSPRK2. For pure
 linear relaxation S(U) = −λU, the complete update has amplification
 1/(1 + λh), so the method is generally first order for source evolution.
 Hydro and gravity retain their separate update.
+
+## Mixed-frame coupling through second order in v/c
+
+The [shared source solve](../../octotiger/radiation/source_solve.hpp)
+uses the mixed-frame terms in [He et al., equations 3 and 4](https://arxiv.org/pdf/2404.08247#page=2).
+We set the energy mean equal to the Planck mean χ_P. Coherent scattering
+contributes only to the comoving momentum extinction χ_R, as in
+[Sądowski et al., equation 17](https://arxiv.org/pdf/1212.5050#page=3).
+With q = F/c, β = v/c, g = β·q, and B = aᵣ T⁴, the lab-frame *radiation*
+sources expanded through quadratic order are
+
+    S_E/c = χ_P (B − E) (1 + β²/2) + (2 χ_P − χ_R) g
+          + (χ_R − χ_P) (β² E + β·P·β)
+    S_q/c = −χ_R (1 + β²/2) q + χ_R P·β
+          + [χ_P B + (χ_R − χ_P) (E − 2 g)] β
+
+For Levermore M1, W = (2 E + √(4 E² − 3 |q|²))/3 and
+P = (W − E) I + qq/W. To preserve the cancellation in moving LTE, the
+code factors the four-force before expanding the Lorentz factors. Set
+
+    t = 1 − g/W
+    J = (1 + β²) t (g − W β²)
+    S_E/c = (1 + β²/2) [χ_P (B − E + g + J) − χ_R J]
+    S_q/c = β S_E/c − (1 + β²/2) χ_R t (q − W β)
+
+The products retain some higher-order terms. These are Newtonian gas
+equations with mixed-frame radiation. In a uniform boosted blackbody,
+q = W β and E − g = B, so both sources vanish even for unequal means.
+The old energy source left a spurious 4 c B (χ_P − χ_R) β²/3 at leading
+order in this state.
+
+At each trial energy, momentum conservation gives the updated velocity.
+The solve iterates the two scalar coefficients of q and β, then checks
+the energy residual including the change in gas kinetic energy. As in the
+original solve, backward Euler uses the endpoint velocity. Even for pure
+scattering this can introduce a local heat error of order |Δm|²/(2ρ)
+for a nonzero gas impulse Δm. The moving LTE test has zero impulse.
+
+SIMD and CUDA allow 16 iterations for the momentum coefficients per trial.
+If a trial fails to converge, that cell retries the entire bracket in the
+scalar solver with up to 64 momentum iterations per trial. The solver
+stops with a diagnostic if the scalar solve fails to converge.
+
+The first eight energy trials use bracketed linear interpolation where
+possible, followed by bisection. The separate [flux limiter recoil](../dwd_m1/README.md#open-physics-review--recoil-from-the-m1-flux-limiter)
+remains a numerical assumption. The prescribed stationary Marshak
+benchmark retains its original source treatment and bisection sequence.
 
 ## Spatial diffusion
 
@@ -139,7 +186,11 @@ The [IMEX test](imex.cpp) measures D from the change of combined
 gas and radiation energy for a known quadratic profile. It checks both a
 slope and a flattened maximum at optical depths 100 through one million.
 A control leaves the HLL jump unchanged in PD-ARS. The moving-gas test checks diffusion along the gradient
-and advection perpendicular to it. A uniform gas tests backward Euler
+and advection perpendicular to it. A uniform boosted blackbody at cell
+optical depth 10⁵ checks both stages with absorption and scattering
+dominated opacities at two speeds. The [implicit test](implicit.cpp)
+also checks the four-force away from equilibrium using the full
+pressure tensor for oblique flux and velocity. A uniform gas tests backward Euler
 relaxation without transport. A separate initially zero flux
 test checks the relaxation toward the diffusive flux after each stage.
 A streaming beam with Eᵢ = 2ⁱ has a known semidiscrete eigenvalue.

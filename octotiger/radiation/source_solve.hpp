@@ -33,43 +33,86 @@ M1_LOCAL double choose(bool mask, double yes, double no) { return mask ? yes : n
 template <typename T>
 struct trial {
     T F[3], internal, limiter;
+    decltype(T(0.) < T(1.)) converged;
 };
 
-// Match the scalar residual's operation order, including the conversion
-// back to physical units inside B_p and the flux-limiter recoil.
-template <typename T>
+// Mixed-frame four-force, He, Wibking & Krumholz (2024), eqs. 3-4.
+// E and F are in units of rho*c^2 and rho*c^3. For Levermore M1,
+// P = p I + FF/W, W = E+p. Factoring the boost in terms of F-W(v/c)
+// preserves uniform moving LTE even for very different opacity means.
+template <int max_iterations = 16, typename T>
 M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
+    using std::abs;
     using std::sqrt;
     const T de = E - a[energy];
-    const T drag = (4. / 3.) * a[kr] * E;
-    const T inv = 1. / (1. + a[kr] + drag);
-    T flux2(0.);
-    for (int d = 0; d < 3; ++d) {
-        y.F[d] = (a[fx+d] + drag * (a[vx+d] + a[fx+d])) * inv;
-        flux2 += y.F[d] * y.F[d];
-    }
-    T recoil(0.);
-    y.limiter = T(1.);
-    const auto limited = E * E < flux2;
-    if (any_of(limited)) {
-        constexpr double margin = 1. - 8. * DBL_EPSILON;
-        // Avoid dividing by zero in lanes whose flux needs no limiting.
-        y.limiter = choose(limited, margin * E / sqrt(choose(limited, flux2, T(1.))), T(1.));
+    const T zero(0.), one(1.);
+    T drag = a[kr], advect = (4. / 3.) * drag * E;
+    T work(0.), recoil(0.), udotF(0.), gamma(1.), shift(0.);
+    auto active = zero == zero;
+    y.converged = active;
+    // With beta = v/c the implicit momentum equation reads
+    // (1 + drag) F = F_in + advect beta. Eliminate beta using
+    // beta + F = beta_in + F_in and iterate the two coefficients.
+    // Freeze completed SIMD lanes.
+    for (int n = 0; ; ++n) {
+        const T inv = one / (one + drag + advect);
+        T flux2(0.);
         for (int d = 0; d < 3; ++d) {
-            const T before = a[vx+d] + (a[fx+d] - y.F[d]);
-            const T kick = (1. - y.limiter) * y.F[d];
-            recoil += kick * (before + 0.5 * kick);
-            y.F[d] *= y.limiter;
+            y.F[d] = (a[fx+d] + advect * (a[vx+d] + a[fx+d])) * inv;
+            flux2 += y.F[d] * y.F[d];
         }
-    }
-    T work(0.), udotF(0.);
-    for (int d = 0; d < 3; ++d) {
-        const T du = a[fx+d] - y.F[d];
-        work += du * (a[vx+d] + 0.5 * du);
-        udotF += y.F[d] * (a[vx+d] + du);
+        // Preserve the existing elastic limiter separately from the
+        // physical four-force. Its impulse and work are still a modeling
+        // assumption, discussed in test_problems/dwd_m1/README.md.
+        recoil = zero;
+        y.limiter = one;
+        const auto limited = E * E < flux2;
+        if (any_of(limited)) {
+            constexpr double margin = 1. - 8. * DBL_EPSILON;
+            y.limiter = choose(limited, margin * E / sqrt(choose(limited, flux2, one)), one);
+            for (int d = 0; d < 3; ++d) {
+                const T before = a[vx+d] + (a[fx+d] - y.F[d]);
+                const T kick = (one - y.limiter) * y.F[d];
+                recoil += kick * (before + 0.5 * kick);
+                y.F[d] *= y.limiter;
+            }
+        }
+        T beta2(0.);
+        work = udotF = zero;
+        for (int d = 0; d < 3; ++d) {
+            const T du = a[fx+d] - y.F[d];
+            const T v = a[vx+d] + du;
+            work += du * (a[vx+d] + 0.5 * du);
+            udotF += y.F[d] * v;
+            beta2 += v * v;
+        }
+        // The Marshak benchmark prescribes stationary material.
+        if (pc.marshak) break;
+        const T W = (2. * E + sqrt(4. * E * E - 3. * choose(limited, E * E, flux2))) / 3.;
+        const T t = one - udotF / choose(zero < W, W, one);
+        // Expand the Lorentz factors through second order. Factoring
+        // before expanding avoids subtracting two large scattering rates.
+        gamma = one + 0.5 * beta2;
+        shift = (one + beta2) * t * (udotF - W * beta2);
+        const T next_drag = a[kr] * gamma * t;
+        // The beta S_E term uses only the physical exchange. Add the
+        // limiter work back to the net change in radiation energy.
+        const T exchange = choose((zero < a[kp]) || (zero < a[kr]), de + recoil, zero);
+        const T next_advect = next_drag * W + exchange;
+        // At the zero-energy bracket endpoint the projected flux is
+        // zero. Resolve its recoil relative to the incident energy.
+        const T scale_E = choose(zero < E, E, a[energy]);
+        const T correction = abs(next_drag - drag) * E + abs(next_advect - advect) * sqrt(beta2);
+        active = active && (1.e-12 * (one + next_drag) * scale_E < correction);
+        if (!any_of(active) || n + 1 == max_iterations) {
+            y.converged = !active;
+            break;
+        }
+        drag = choose(active, next_drag, drag);
+        advect = choose(active, next_advect, advect);
     }
     y.internal = a[heat] - (de + work);
-    const T e = choose(y.internal < T(0.), T(0.), y.internal) * a[rhoc2];
+    const T e = choose(y.internal < zero, zero, y.internal) * a[rhoc2];
     T B;
     if (pc.marshak) {
         B = pc.emission * e;
@@ -78,10 +121,33 @@ M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
         B = pc.emission * t * t * t * t;
     }
     const T b = pc.planck * B / a[rhoc2];
-    return (de + recoil) + (a[kp] * (E - b) + (a[kr] - 2. * a[kp]) * udotF);
+    if (pc.marshak)
+        return (de + recoil) + (a[kp] * (E - b) + (a[kr] - 2. * a[kp]) * udotF);
+    // E_com = E - v.F - shift. Only the flux mean includes scattering.
+    return (de + recoil) + gamma * (a[kp] * ((E - b) - udotF - shift) + a[kr] * shift);
 }
 
-// Each independent cell accepts its own first converged bisection iterate.
+// The stiff residual is nearly linear in radiation energy when the
+// material heat reservoir is large. Interpolate from the nearer endpoint
+// to retain small roots. Fall back to bisection for nonlinear cells.
+template <typename T>
+M1_LOCAL T trial_energy(T lo, T hi, T flo, T fhi, int iteration, bool interpolate) {
+    const T width = hi - lo;
+    const T mid = lo + 0.5 * width;
+    // Preserve the stationary Marshak benchmark's bisection sequence.
+    if (!interpolate || iteration >= 8) return mid;
+    const auto lower = -flo < fhi;
+    const T near_E = choose(lower, lo, hi);
+    const T denom = fhi - flo;
+    const T delta = width * (choose(lower, -flo, fhi) / choose(T(0.) < denom, denom, T(1.)));
+    // A root between floating-point neighbors may never pass the
+    // residual test. Tighten the bracket by one or two ulps in that case.
+    const T step = choose(delta < DBL_EPSILON * near_E, DBL_EPSILON * near_E, delta);
+    const T next = near_E + choose(lower, step, -step);
+    return choose((lo < next) && (next < hi), next, mid);
+}
+
+// Each independent cell accepts its own first converged iterate.
 // A negative marker asks the host to use the full scalar bracket search
 // for this cell only, including nonmonotone recoil and diagnostic handling.
 template <typename T>
@@ -89,8 +155,10 @@ M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     using std::abs;
     const T E = a[energy], e = a[heat], zero(0.);
     const T initial = residual(a, pc, E, y);
-    auto live = 1.e-9 * choose(E < e, E, e) < abs(initial);
-    auto failed = !(abs(initial) < T(HUGE_VAL));
+    // A trial with unconverged momentum cannot determine the sign of
+    // the energy residual. Retry its entire bracket in the scalar solve.
+    auto failed = !y.converged || !(abs(initial) < T(HUGE_VAL));
+    auto live = !failed && (1.e-9 * choose(E < e, E, e) < abs(initial));
     if (!any_of(live)) return choose(failed, T(-1.), E);
 
     const auto absorb = zero < initial;
@@ -99,18 +167,18 @@ M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     const T other = residual(a, pc, end, y);
     T lo = choose(absorb, end, E), hi = choose(absorb, E, end);
     T flo = choose(absorb, other, initial), fhi = choose(absorb, initial, other);
-    failed = failed || (live && (!(abs(other) < T(HUGE_VAL)) || zero < flo || fhi < zero));
+    failed = failed || (live && (!y.converged || !(abs(other) < T(HUGE_VAL)) || zero < flo || fhi < zero));
     T root = choose(failed, E, end);
     live = live && !failed && !(other == zero);
     for (int n = 0; n < 96 && any_of(live); ++n) {
         // Park finished lanes at their accepted state while neighbors iterate.
-        const T mid = choose(live, lo + 0.5 * (hi - lo), root);
+        const T mid = choose(live, trial_energy(lo, hi, flo, fhi, n, !pc.marshak), root);
         const auto stuck = (mid == lo) || (mid == hi);
         const T f = residual(a, pc, mid, y);
         const T best = choose(-flo < fhi, lo, hi);
         root = choose(live, choose(stuck, best, mid), root);
-        failed = failed || (live && !(abs(f) < T(HUGE_VAL)));
-        live = live && !stuck && (1.e-9 * choose(mid < e, mid, e) < abs(f));
+        failed = failed || (live && (!y.converged || !(abs(f) < T(HUGE_VAL))));
+        live = live && !failed && !stuck && (1.e-9 * choose(mid < e, mid, e) < abs(f));
         const auto below = f < zero;
         lo = choose(below, mid, lo);
         flo = choose(below, f, flo);
@@ -120,7 +188,7 @@ M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     failed = failed || live;
     root = choose(failed, E, root);
     residual(a, pc, root, y);
-    return choose(failed, T(-1.), root);
+    return choose(failed || !y.converged, T(-1.), root);
 }
 
 #if defined(OCTOTIGER_HAVE_RADIATION_CUDA) || defined(__CUDACC__)

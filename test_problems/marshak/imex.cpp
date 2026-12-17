@@ -23,7 +23,7 @@ constexpr int hmid = hindex(H_BW + INX / 2, H_BW + INX / 2, H_BW + INX / 2);
 constexpr double courant = 0.2;
 
 template<class Energy, class Flux>
-void initialize(rad_grid& block, double dx, Energy energy, Flux flux) {
+void initialize(rad_grid& block, double dx, Energy energy, Flux flux, double fy = 0., double fz = 0.) {
     hydro::x_type x(NDIM);
     for (auto& axis : x) axis.reserve(H_N3);
     constexpr int hc = H_BW + INX / 2;
@@ -40,8 +40,8 @@ void initialize(rad_grid& block, double dx, Energy energy, Flux flux) {
             for (int k = 0; k < RAD_NX; ++k) {
                 block.set_field(e, rad_grid::er_i, i, j, k);
                 block.set_field(f, rad_grid::fx_i, i, j, k);
-                block.set_field(0., rad_grid::fy_i, i, j, k);
-                block.set_field(0., rad_grid::fz_i, i, j, k);
+                block.set_field(fy, rad_grid::fy_i, i, j, k);
+                block.set_field(fz, rad_grid::fz_i, i, j, k);
             }
     }
     block.set_X(x);
@@ -222,6 +222,72 @@ bool moving_front() {
     return true;
 }
 
+// Uniform moving LTE (He, Wibking & Krumholz 2024, section 5.5).
+// Boost an isotropic radiation stress tensor with E'=1, P'=I/3 exactly.
+// With no spatial gradients a stage must preserve this state through
+// second order in beta, even for unequal energy and flux mean opacities.
+bool boosted_equilibrium() {
+    opts().problem = STAR;
+    physcon().kb = 1.;
+    // Binary fractions keep unit thermal energy exactly recoverable
+    // from the total energy, with no need for a dual-energy fallback.
+    constexpr double v[] = {0.25, -0.5, 1.};
+    constexpr double v2 = v[0]*v[0] + v[1]*v[1] + v[2]*v[2];
+    constexpr double gas0 = 1. + 0.5 * v2;
+    bool ok = true;
+    for (double T : {1., 0x1p24}) {
+        // Unit density, mu and heat, gamma=3/2. Change the temperature
+        // scale to move from absorption to scattering dominated opacity.
+        physcon().mh = 2. * T;
+        const double chi = kappa_R(1., 1., 1., 0., 0.);
+        const double ratio = kappa_p(1., 1., 1., 0., 0.) / chi;
+        if (!(T == 1. ? ratio > 3. : (ratio > 0. && ratio < 0.05))) return false;
+        const double dx = 1.e5 / chi;
+        for (double c : {128., 256.}) {
+            physcon().c = c;
+            physcon().sigma = c / (4. * T*T*T*T);
+            const double beta2 = v2 / (c*c), gamma2 = 1. / (1. - beta2);
+            const double e0 = gamma2 * (1. + beta2 / 3.);
+            const auto f0 = [=](int d) { return (4. / 3.) * gamma2 * v[d]; };
+            rad_grid block(dx);
+            initialize(block, dx, [=](int) { return e0; }, [&](int) { return f0(0); }, f0(1), f0(2));
+            Material gas(block, [](int) { return 1.; });
+            std::fill(gas.gas.begin(), gas.gas.end(), gas0);
+            std::vector<real>* momentum[] = {&gas.sx, &gas.sy, &gas.sz};
+            for (int d = 0; d < NDIM; ++d)
+                std::fill(momentum[d]->begin(), momentum[d]->end(), v[d]);
+            for (int stage = 0; stage < 2; ++stage) {
+                gas.stage(block, courant * dx / c, stage, chi);
+                // Only the gas predictor is averaged with its initial state.
+                const double w = stage == 0 ? 0.5 : 1.;
+                const double e = block.get_field(rad_grid::er_i, mid, mid, mid);
+                const double heat = std::pow(gas.tau[hmid], grid::get_fgamma());
+                double kinetic = 0., flux_error2 = 0., impulse_error2 = 0.;
+                for (int d = 0; d < NDIM; ++d) {
+                    const double f = block.get_field(rad_grid::fx_i + d, mid, mid, mid);
+                    const double p = (*momentum[d])[hmid];
+                    const double df = (f / e - f0(d) / e0) / c;
+                    const double dp = (p - v[d]) + w * (f - f0(d)) / (c*c);
+                    kinetic += 0.5 * p * p;
+                    flux_error2 += df * df;
+                    impulse_error2 += dp * dp;
+                }
+                const double balance = (gas.gas[hmid] - gas0) + w * (e - e0);
+                std::cout << "Boosted LTE chi_P/chi_R=" << ratio << " beta=" << std::sqrt(beta2)
+                          << " stage " << stage << " dE=" << e - e0 << " dheat=" << heat - 1.
+                          << " df=" << std::sqrt(flux_error2) << " energy error=" << balance
+                          << " impulse error=" << std::sqrt(impulse_error2) << '\n';
+                // The first neglected terms are even in energy and odd in flux.
+                ok &= std::abs(e - e0) < 32. * beta2 * beta2 && std::abs(heat - 1.) < 32. * beta2 * beta2
+                    && std::sqrt(flux_error2) < 8. * beta2 * std::sqrt(beta2)
+                    && std::abs(balance) < 1.e-14 && std::sqrt(impulse_error2) < 1.e-14
+                    && std::abs(heat + kinetic - gas.gas[hmid]) < 1.e-14;
+            }
+        }
+    }
+    return ok;
+}
+
 // In moving LTE gas, use perpendicular flow and energy gradient to
 // resolve advection and diffusion separately, even at beta*tau >> 1.
 // Unit density, T = e_gas and E_LTE = T^4 in these units.
@@ -397,10 +463,10 @@ int hpx_main(int argc, char** argv) {
     opts().dual_energy_sw2 = 0.1;
     grid::set_fgamma(1.5);
     const bool thick = thick_limit(), thin = thin_limit(), positive = receding_beam() && moving_front(), conserved = exchange();
-    const bool moving = moving_diffusion(), relaxation = source_relaxation();
+    const bool boosted = boosted_equilibrium(), moving = moving_diffusion(), relaxation = source_relaxation();
     const bool acoustic = acoustic_limit();
     hpx::finalize();
-    return acoustic && thick && thin && positive && conserved && moving && relaxation ? 0 : 1;
+    return acoustic && thick && thin && positive && conserved && boosted && moving && relaxation ? 0 : 1;
 }
 
 int main(int argc, char** argv) {

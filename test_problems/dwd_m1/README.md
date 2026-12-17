@@ -113,7 +113,9 @@ includes the acoustic contribution from trapped radiation. Earlier runs
 with fixed caps of 0.0005 s at level 3 or 0.00025 s at level 4 describe
 a different timing regime.
 
-The CPU source solve brackets final radiation energy directly and retains
+The [mixed-frame source solve](../marshak/PD-ARS.md#mixed-frame-coupling-through-second-order-in-vc)
+includes the quadratic velocity terms needed in dynamic diffusion.
+It brackets final radiation energy directly and retains
 the accepted moments and heat. When a trial has |F| > c E, the source
 limits flux and applies the opposite impulse to the gas. It charges the
 additional kinetic work to radiation as an elastic exchange. This last
@@ -134,10 +136,16 @@ mass, assigning ties to filler.
 
 **The elastic treatment of the limiter impulse remains unvalidated.**
 When an implicit trial exceeds `|F| = c E`, the
-[CPU source solver](../../octotiger/radiation/cpu_kernel.hpp) reduces the
+[shared source solver](../../octotiger/radiation/source_solve.hpp) reduces the
 flux magnitude and transfers the corresponding momentum to the gas.
 Commit `589c35bb2` assigns the extra kinetic work to radiation. This
 changes the source equations whenever the limiter activates.
+
+Even at rest, for fixed temperature, a backward Euler source step gives
+E′ = (E + k_P aᵣ T⁴)/(1 + k_P) and F′ = F/(1 + k_R), with k = c Δt χ.
+For sufficiently weak emission and k_P > k_R, a realizable input
+can therefore yield |F′| > c E′. Adding the velocity terms preserves
+moving LTE but cannot remove this static source of limiter activations.
 
 The original level-3 carbon run failed at step 28. At a density of
 1.19e-12 g/cm³, the impulse drove the selected gas heat from 27.69 to

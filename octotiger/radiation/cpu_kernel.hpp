@@ -11,6 +11,7 @@
 #include "octotiger/physcon.hpp"
 #include "octotiger/radiation/implicit.hpp"
 #include "octotiger/radiation/opacities.hpp"
+#include "octotiger/radiation/source_solve.hpp"
 #include "octotiger/real.hpp"
 #include "octotiger/roe.hpp"
 #include "octotiger/safe_math.hpp"
@@ -49,7 +50,8 @@ namespace octotiger { namespace radiation {
         // Evaluating the residual also updates the trial gas and radiation
         // state. On return the most recent evaluation must be the accepted one.
         template <typename F>
-        void solve_energy_exchange(real gas, real radiation, real heat, F const& residual)
+        void solve_energy_exchange(real gas, real radiation, real heat, F const& residual,
+            bool interpolate = true)
         {
             constexpr real tolerance = 1.0e-9;
             auto evaluate = [&](real energy) {
@@ -95,8 +97,8 @@ namespace octotiger { namespace radiation {
                 std::abort();
             }
 
-            for (;;) {
-                const real mid = lo + 0.5 * (hi - lo);
+            for (int n = 0; ; ++n) {
+                const real mid = source::trial_energy(lo, hi, flo, fhi, n, interpolate);
                 if (mid == lo || mid == hi) {
                     // In stiff cells the residual can jump over the tolerance
                     // between adjacent floating-point values. Keep the better one.
@@ -132,75 +134,34 @@ namespace octotiger { namespace radiation {
             space_vector F0, space_vector u0, real rho, real mmw, real X,
             real Z, real dt)
         {
-            real const c = physcon().c;
-            real kp = kappa_p(rho, e0, mmw, X, Z);
-            real kr = kappa_R(rho, e0, mmw, X, Z);
-            real const rhoc2 = rho * c * c;
-
-            E0 /= rhoc2;
-            F0 = F0 / (rhoc2 * c);
-            e0 /= rhoc2;
-            u0 = u0 / c;
-            kp *= dt * c;
-            kr *= dt * c;
-
-            auto const B = [rho, mmw, c, rhoc2](real e) {
-                return (4.0 * M_PI / c) * B_p(rho, e * rhoc2, mmw) / rhoc2;
-            };
-
-            const real eg_t0 =
-                e0 + 0.5 * (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]);
-            real E, ei;
+            using namespace octotiger::radiation::source;
+            const auto& pc = physcon();
+            const double c = pc.c, rc2 = rho * c * c;
+            const bool marshak = opts().problem == MARSHAK;
+            const constants con{4. * M_PI / c, marshak ? c / 4. / M_PI : pc.sigma / M_PI, marshak};
+            const double a[inputs] = {E0 / rc2,
+                F0[0] / (rc2 * c), F0[1] / (rc2 * c), F0[2] / (rc2 * c),
+                u0[0] / c, u0[1] / c, u0[2] / c, e0 / rc2,
+                kappa_p(rho, e0, mmw, X, Z) * (dt * c), kappa_R(rho, e0, mmw, X, Z) * (dt * c),
+                rho, rc2, (grid::get_fgamma() - 1.) * pc.mh / pc.kb * mmw};
+            const double gas = a[heat] + 0.5 * (a[vx]*a[vx] + a[vy]*a[vy] + a[vz]*a[vz]);
+            trial<double> y;
+            double E;
+            solve_energy_exchange(gas, a[energy], a[heat], [&](double candidate) {
+                E = candidate;
+                const double f = source::residual<64>(a, con, E, y);
+                if (!y.converged) {
+                    std::fprintf(stderr, "Implicit radiation flux failed to converge at rho=%e E=%e dt=%e\n",
+                        rho, E * rc2, dt);
+                    std::abort();
+                }
+                return f;
+            }, !marshak);
+            warn_limited(y.limiter, rho, E * rc2);
+            e0 = y.internal * rc2;
             space_vector F;
-            real flux_scale;
-            auto const residual = [&](real energy) {
-                E = energy;
-                const real de = E - E0;
-                real work = 0.0;
-                real udotF = 0.0;
-                const real drag = (4.0 / 3.0) * kr * E;
-                const real deninv = 1.0 / (1.0 + kr + drag);
-                real flux2 = 0.0;
-                for (int d = 0; d < NDIM; d++) {
-                    F[d] = (F0[d] + drag * (u0[d] + F0[d])) * deninv;
-                    flux2 += F[d] * F[d];
-                }
-                // Unequal means can absorb energy faster than flux. Enforce
-                // |F| <= c E in the solve so the gas receives the momentum
-                // and the same recoil work enters the energy residual.
-                flux_scale = 1.0;
-                real recoil = 0.0;
-                if (flux2 > E * E) {
-                    constexpr real margin = 1.0 - 8.0 * std::numeric_limits<real>::epsilon();
-                    flux_scale = margin * E / std::sqrt(flux2);
-                    // TODO: Review whether the limiter impulse should be elastic.
-                    // Radiation supplies its kinetic work here. See the open
-                    // physics review in test_problems/dwd_m1/README.md.
-                    for (int d = 0; d < NDIM; ++d) {
-                        const real before = u0[d] + (F0[d] - F[d]);
-                        const real kick = (1.0 - flux_scale) * F[d];
-                        recoil += kick * (before + 0.5 * kick);
-                        F[d] *= flux_scale;
-                    }
-                }
-                for (int d = 0; d < NDIM; d++) {
-                    const real du = F0[d] - F[d];
-                    const real u = u0[d] + du;
-                    work += du * (u0[d] + 0.5 * du);
-                    udotF += F[d] * u;
-                }
-                // Difference kinetic energies before adding the small thermal term.
-                ei = e0 - (de + work);
-                const real b = B(std::max(ei, real(0.0)));
-                return (de + recoil) + (kp * (E - b) + (kr - 2.0 * kp) * udotF);
-            };
-
-            solve_energy_exchange(eg_t0, E0, e0, residual);
-            warn_limited(flux_scale, rho, E * rhoc2);
-            e0 = ei * rhoc2;
-            // Return the accepted moments. Reconstructing them from rates
-            // would lose the same small positive remainder on writeback.
-            return std::make_pair(E * rhoc2, F * (rhoc2 * c));
+            for (int d = 0; d < NDIM; ++d) F[d] = y.F[d] * (rc2 * c);
+            return std::make_pair(E * rc2, F);
         }    // implicit_radiation_step
 
         inline void write_source(real& egas, real& tau, real& sx, real& sy, real& sz,

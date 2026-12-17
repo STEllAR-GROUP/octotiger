@@ -84,15 +84,16 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   moments, one of optical depth and 18 geometry and speed values. Uniform
   extinction saves 7,168 bytes. The batch uses one upload, one launch
   and one download for all participating blocks.
-* Both source paths freeze the opacity at stage entry and solve the same
-  normalized energy residual. The SIMD implementation records a separate
-  accepted root for each lane. CUDA uses one thread per interior cell.
+* Scalar, SIMD and CUDA freeze opacity at stage entry and solve the same
+  [mixed-frame residual](PD-ARS.md#mixed-frame-coupling-through-second-order-in-vc).
+  SIMD records a separate accepted root for each lane. CUDA uses one
+  thread per interior cell.
   The host supplies the thermal energy, composition and opacities, and
   updates gas and radiation together after the solve. The source packet
   transfers 53,248 bytes in and 24,576 out for 8³ cells. Failed brackets,
-  invalid roots and cells needing more than 96 bisections retry the scalar
-  solver. The numerical recoil and atmosphere caveats in the
-  [DWD notes](../dwd_m1/README.md) still apply.
+  unconverged fluxes, invalid roots and cells needing more than 96 energy
+  iterations retry the scalar solver. The numerical recoil and atmosphere
+  caveats in the [DWD notes](../dwd_m1/README.md) still apply.
 
 ## Reproduce the comparison
 

@@ -87,6 +87,69 @@ bool check_stiff_exchange() {
     return true;
 }
 
+// Non-equilibrium mixed-frame four-force, He, Wibking & Krumholz (2024),
+// eqs. 3-4. Use the full pressure tensor and independent, oblique v and F.
+bool check_mixed_frame() {
+    constexpr double c = 256., E0 = 1.;
+    constexpr double v0[] = {1., -0.5, 0.25}, q0[] = {0.375, 0.25, -0.125}; // q = F/c
+    constexpr double gas0 = 1. + 0.5 * (1. + 0.25 + 0.0625);
+    physcon().c = c;
+    physcon().sigma = c / 16.; // 4 pi B/c = T^4 / 4
+    const double kr = kappa_R(1., 1., 1., 0., 0.), kp = kappa_p(1., 1., 1., 0., 0.);
+    const double dt = 0.2 / (c * kr);
+    rad_grid block(1.);
+    std::vector<std::vector<safe_real>> fields(spc_i + 1);
+    fields[spc_i].assign(H_N3, 1.);
+    block.compute_mmw(fields);
+    for (int i = RAD_BW; i < RAD_BW + INX; ++i)
+        for (int j = RAD_BW; j < RAD_BW + INX; ++j)
+            for (int k = RAD_BW; k < RAD_BW + INX; ++k) {
+                block.set_field(E0, rad_grid::er_i, i, j, k);
+                for (int d = 0; d < NDIM; ++d)
+                    block.set_field(c * q0[d], rad_grid::fx_i + d, i, j, k);
+            }
+    std::vector<real> gas(H_N3, gas0), tau(H_N3, 1.);
+    std::vector<real> sx(H_N3, v0[0]), sy(H_N3, v0[1]), sz(H_N3, v0[2]);
+    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], dt);
+
+    constexpr int h = hindex(H_BW, H_BW, H_BW);
+    const double E = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
+    const double beta[] = {sx[h]/c, sy[h]/c, sz[h]/c};
+    const double T = std::pow(tau[h], grid::get_fgamma()); // unit rho and mu
+    double q[NDIM], q2 = 0., b2 = 0., bq = 0.;
+    for (int d = 0; d < NDIM; ++d) {
+        q[d] = block.get_field(rad_grid::fx_i + d, RAD_BW, RAD_BW, RAD_BW) / c;
+        q2 += q[d]*q[d];
+        b2 += beta[d]*beta[d];
+        bq += beta[d]*q[d];
+    }
+    const double f2 = q2 / (E*E);
+    if (!(kp > 3.*kr && E > 0. && E < 0.95 && f2 > 0. && f2 < 0.9)) return false;
+    const double chi = (3. + 4.*f2) / (5. + 2.*std::sqrt(4. - 3.*f2));
+    double Pb[NDIM], bPb = 0.;
+    for (int d = 0; d < NDIM; ++d) {
+        Pb[d] = 0.5 * E * ((1. - chi) * beta[d] + (3.*chi - 1.) * q[d] * bq / q2);
+        bPb += beta[d] * Pb[d];
+    }
+    const double gamma = 1. + 0.5*b2;
+    const double Ecom = (1. + b2) * (E - 2.*bq + bPb);
+    const double exchange = kp * (Ecom - 0.25*T*T*T*T);
+    const double dE = E - E0 + c*dt*gamma * (exchange + kr * (E - bq - Ecom));
+    double dq2 = 0.;
+    for (int d = 0; d < NDIM; ++d) {
+        const double dq = q[d] - q0[d] + c*dt*gamma *
+            (exchange * beta[d] + kr * (q[d] - Pb[d] - beta[d] * Ecom));
+        dq2 += dq*dq;
+    }
+    // The energy root tolerates 1e-9. At this speed beta^4 < 5e-10,
+    // well below the quadratic corrections in both source components.
+    if (!(std::abs(dE) < 2.e-9 && std::sqrt(dq2) < 2.e-11)) {
+        std::cerr << "Mixed-frame residuals dE=" << dE << " |dF|/c=" << std::sqrt(dq2) << '\n';
+        return false;
+    }
+    return true;
+}
+
 bool check_momentum() {
     // Retardation changes the streaming speed, while the gas and radiation
     // exchange physical momentum F/c^2. Use nonzero drag on stationary gas.
@@ -94,14 +157,6 @@ bool check_momentum() {
     physcon().c = c;
     physcon().sigma = 0.125;
     opts().clight_retard = 2;
-    opts().n_species = 1;
-    opts().n_fields = spc_i + 1;
-    opts().atomic_mass = {2.};
-    opts().atomic_number = {1.};
-    opts().X = {0.};
-    opts().Z = {0.};
-    opts().dual_energy_sw1 = 0.001;
-    opts().dual_energy_sw2 = 0.1;
 
     rad_grid block(1.);
     std::vector<std::vector<safe_real>> fields(opts().n_fields);
@@ -163,11 +218,20 @@ int hpx_main(int argc, char** argv) {
     opts().problem = STAR;
     opts().eos = IDEAL;
     opts().code_to_g = opts().code_to_cm = opts().code_to_s = 1.;
+    opts().clight_retard = 1.;
+    opts().n_species = 1;
+    opts().n_fields = spc_i + 1;
+    opts().atomic_mass = {2.};
+    opts().atomic_number = {1.};
+    opts().X = {0.};
+    opts().Z = {0.};
+    opts().dual_energy_sw1 = 0.001;
+    opts().dual_energy_sw2 = 0.1;
     // Choose T=1 at unit density, thermal energy density and molecular weight.
     grid::set_fgamma(1.5);
     physcon().mh = 2.;
     physcon().kb = 1.;
-    const bool ok = check_equilibrium() && check_stiff_exchange() && check_momentum();
+    const bool ok = check_equilibrium() && check_stiff_exchange() && check_mixed_frame() && check_momentum();
     physcon().kb = 1.380658e-16;
     physcon().mh = 1.6733e-24;
     grid::set_fgamma(5./3.);
