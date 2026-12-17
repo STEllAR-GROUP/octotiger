@@ -3,12 +3,21 @@
 # Distributed under the Boost Software License, Version 1.0. (See accompanying
 # file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
+add_subdirectory(amr)
 add_subdirectory(eos)
+add_subdirectory(grid)
 add_subdirectory(fmm)
+add_subdirectory(regrid)
 add_subdirectory(silo_ghosts)
+add_subdirectory(silo_restart)
+add_subdirectory(boundary_exchange)
 
 # Reject field differences and mismatched meshes/object inventories.
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN "[.]vals|appears only in file")
+
+# Use the same field selection for all grid-8 stellar snapshots (AGENTS.md).
+set(stellar_diff_exclusions
+  "idle_rate,locality,/_hdf5libinfo,/_silolibinfo,lx,ly,lz,wx,wy,wz,lx_outflow,ly_outflow,lz_outflow,wx_outflow,wy_outflow,wz_outflow")
 
 # Allow reference data to be maintained in an independent checkout.
 set(OCTOTIGER_TESTDATA_DIR "${PROJECT_SOURCE_DIR}/octotiger-testdata" CACHE PATH

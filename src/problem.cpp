@@ -58,30 +58,19 @@ bool radiation_test_refine(integer level, integer max_level, real x, real y, rea
 }
 
 std::vector<real> radiation_test_problem(real x, real y, real z, real dx) {
-//	return blast_wave(x,y,z,dx);
+	// The sphere is specified in grid coordinates, its material state in cgs.
+	const real r = std::max(2.0 * dx, 0.50);
+	const bool inside = x * x + y * y + z * z < r * r;
+	const real rho_cgs = inside ? 1.0 : 1.0e-20;
+	const real specific_energy_cgs = inside ? 2.0e16 : 2.0e15;
+	const real cm = opts().code_to_cm;
+	const real velocity_unit = cm / opts().code_to_s;
 
-	std::vector<real> u(opts().n_fields + NRF, real(0));
-	x -= 0.0e11;
-	y -= 0.0e11;
-	z -= 0.0e11;
-	real r = std::max(2.0 * dx, 0.50);
-	real eint;
-	if (std::sqrt(x * x + y * y + z * z) < r) {
-		u[rho_i] = 1.0;
-		eint = 2.0e+16;
-	} else {
-		u[rho_i] = 1.0e-20;
-		eint = 2.0e+15;
-	}
-	u[tau_i] = POWER(eint * u[rho_i], 1.0 / grid::get_fgamma());
-//	u[sx_i] = 0.0; //u[rho_i] / 10.0;
-	real const fgamma = grid::get_fgamma();
-	u[egas_i] = POWER(u[tau_i], fgamma);
-	real const rhoinv = INVERSE(u[rho_i]);
-	u[egas_i] += u[sx_i] * u[sx_i] * rhoinv / 2.0;
-	u[egas_i] += u[sy_i] * u[sy_i] * rhoinv / 2.0;
-	u[egas_i] += u[sz_i] * u[sz_i] * rhoinv / 2.0;
+	std::vector<real> u(opts().n_fields, 0.0);
+	u[rho_i] = rho_cgs * (cm * cm * cm / opts().code_to_g);
 	u[spc_ac_i] = u[rho_i];
+	u[egas_i] = u[rho_i] * (specific_energy_cgs / (velocity_unit * velocity_unit));
+	u[tau_i] = POWER(u[egas_i], 1.0 / grid::get_fgamma());
 	return u;
 }
 
@@ -97,21 +86,18 @@ bool refine_sod(integer level, integer max_level, real x, real y, real z, std::v
 
 bool refine_blast(integer level, integer max_level, real x, real y, real z, std::vector<real> const &U,
 		std::array<std::vector<real>, NDIM> const &dudx) {
-	bool rc = false;
-	if (level < 1) {
-		rc = true;
+	if (level >= max_level) {
+		return false;
 	}
-	if (!rc) {
-		for (integer i = 0; i != NDIM; ++i) {
-			if (std::abs(dudx[i][rho_i]) > 0.1) {
-				rc = rc || (level < max_level);
-			}
-			if (std::abs(dudx[i][tau_i]) > 0.1) {
-				rc = rc || (level < max_level);
-			}
+	if (level < 1) {
+		return true;
+	}
+	for (integer i = 0; i != NDIM; ++i) {
+		if (std::abs(dudx[i][rho_i]) > 0.1 || std::abs(dudx[i][tau_i]) > 0.1) {
+			return true;
 		}
 	}
-	return rc;
+	return false;
 }
 
 bool refine_test_center(integer level, integer max_level, real x, real y, real z, std::vector<real> const &U,

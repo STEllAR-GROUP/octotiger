@@ -7,6 +7,11 @@ add_hpx_executable(wdeos_sound_speed_test
   DEPENDENCIES octolib
   SOURCES wdeos_sound_speed.cpp)
 
+if(TARGET octotiger_wd_math)
+  # Evaluate the cancellation-sensitive scalar checks in the same order as the initializer.
+  octotiger_require_strict_fp(wdeos_sound_speed.cpp)
+endif()
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   get_filename_component(wdeos_cxx_driver "${CMAKE_CXX_COMPILER}" NAME)
   if(wdeos_cxx_driver STREQUAL "nvcc_wrapper")

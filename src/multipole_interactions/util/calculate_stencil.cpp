@@ -6,6 +6,7 @@
 #include "octotiger/multipole_interactions/util/calculate_stencil.hpp"
 
 #include "octotiger/common_kernel/helper.hpp"
+#include "octotiger/common_kernel/interaction_constants.hpp"
 
 #include "octotiger/defs.hpp"
 #include "octotiger/geometry.hpp"
@@ -24,7 +25,7 @@ namespace fmm {
             std::array<two_phase_stencil, 8> stencils;
 
             // used to check the radii of the outer and inner sphere
-            const real theta0 = opts().theta;
+            const int cutoff_squared = opening_cutoff_squared(opts().theta);
 
             int predicted_max = STENCIL_WIDTH;
 
@@ -49,21 +50,16 @@ namespace fmm {
                                     const int64_t j1_c = (j1 + INX) / 2 - INX / 2;
                                     const int64_t j2_c = (j2 + INX) / 2 - INX / 2;
 
-                                    const real theta_f =
-                                        detail::reciprocal_distance(i0, i1, i2, j0, j1, j2);
-                                    const real theta_c = detail::reciprocal_distance(
+                                    const auto fine_squared =
+                                        detail::distance_squared_reciprocal(i0, i1, i2, j0, j1, j2);
+                                    const auto coarse_squared = detail::distance_squared_reciprocal(
                                         i0_c, i1_c, i2_c, j0_c, j1_c, j2_c);
 
-                                    // not in inner sphere (theta_c > theta0), but in outer
-                                    // sphere
-                                    if (theta_c > theta0 && theta_f <= theta0) {
+                                    if (coarse_squared < cutoff_squared) {
                                         stencil.stencil_elements.emplace_back(
                                             j0 - i0, j1 - i1, j2 - i2);
-                                        stencil.stencil_phase_indicator.emplace_back(true);
-                                    } else if (theta_c > theta0) {
-                                        stencil.stencil_elements.emplace_back(
-                                            j0 - i0, j1 - i1, j2 - i2);
-                                        stencil.stencil_phase_indicator.emplace_back(false);
+                                        stencil.stencil_phase_indicator.emplace_back(
+                                            fine_squared >= cutoff_squared);
                                     }
                                 }
                             }

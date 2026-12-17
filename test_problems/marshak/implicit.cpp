@@ -1,0 +1,111 @@
+// Copyright (c) 2026 AUTHORS
+// Distributed under the Boost Software License, Version 1.0.
+
+#include <hpx/hpx_init.hpp>
+
+#include "octotiger/grid.hpp"
+#include "octotiger/radiation/cpu_kernel.hpp"
+
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <vector>
+
+namespace {
+bool check_equilibrium() {
+    physcon().c = 2.99792458e10;
+    physcon().sigma = 5.67051e-5;
+    real gas = 1;
+    const real radiation = (4 * M_PI / physcon().c) * B_p(1., gas, 1.);
+    const real dt = 1.e-12;
+    const space_vector zero(0.);
+    const auto rates = octotiger::radiation::detail::implicit_radiation_step(
+        radiation, gas, zero, zero, 1., 1., 0., 0., dt);
+    if (rates.first != 0 || gas != 1 || rates.second[0] != 0 ||
+        rates.second[1] != 0 || rates.second[2] != 0) {
+        std::cerr << "Stiff equilibrium changed, gas=" << gas << " dE/dt=" << rates.first << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool check_stiff_exchange() {
+    // The root lies between adjacent representable values. No trial can
+    // satisfy the residual tolerance, even with more bisection iterations.
+    real accepted;
+    octotiger::radiation::detail::solve_energy_exchange(1., 1., [&](real de) {
+        accepted = de;
+        return 1.e20 * std::fma(3., de, -1.);
+    });
+    if (accepted != 1. / 3.) {
+        std::cerr << "Wrong stiff trial accepted, dE=" << accepted << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool check_momentum() {
+    // Retardation changes the streaming speed, while the gas and radiation
+    // exchange physical momentum F/c^2. Use nonzero drag on stationary gas.
+    const real c = 2;
+    physcon().c = c;
+    physcon().sigma = 0.125;
+    opts().clight_retard = 2;
+    opts().n_species = 1;
+    opts().n_fields = spc_i + 1;
+    opts().atomic_mass = {2.};
+    opts().atomic_number = {1.};
+    opts().X = {0.};
+    opts().Z = {0.};
+    opts().dual_energy_sw1 = 0.001;
+    opts().dual_energy_sw2 = 0.1;
+
+    rad_grid block(1.);
+    std::vector<std::vector<safe_real>> fields(opts().n_fields);
+    fields[spc_i].assign(H_N3, 1.);
+    block.compute_mmw(fields);
+    const real E0 = 0.25, Fx0 = 0.125;
+    for (int i = RAD_BW; i < RAD_NX - RAD_BW; ++i)
+        for (int j = RAD_BW; j < RAD_NX - RAD_BW; ++j)
+            for (int k = RAD_BW; k < RAD_NX - RAD_BW; ++k) {
+                block.set_field(E0, rad_grid::er_i, i, j, k);
+                block.set_field(Fx0, rad_grid::fx_i, i, j, k);
+                block.set_field(0., rad_grid::fy_i, i, j, k);
+                block.set_field(0., rad_grid::fz_i, i, j, k);
+            }
+    std::vector<real> gas(H_N3, 1.), tau(H_N3, 1.);
+    std::vector<real> sx(H_N3, 0.), sy(H_N3, 0.), sz(H_N3, 0.);
+    const real dt = 1. / (c * kappa_R(1., 1., 1., 0., 0.));
+    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], dt);
+
+    const auto h = hindex(H_BW, H_BW, H_BW);
+    const real E = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
+    const real Fx = block.get_field(rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW);
+    const real tol = 16 * std::numeric_limits<real>::epsilon();
+    if (!(Fx > 0 && Fx < Fx0 && std::abs(sx[h] + (Fx - Fx0) / (c * c)) < tol &&
+            std::abs(gas[h] + E - (1. + E0)) < tol)) {
+        std::cerr << "Inconsistent source exchange, sx=" << sx[h] << " Fx=" << Fx
+                  << " E=" << E << " gas=" << gas[h] << '\n';
+        return false;
+    }
+    return true;
+}
+}
+
+int hpx_main() {
+    opts().radiation = true;
+    opts().problem = STAR;
+    opts().eos = IDEAL;
+    opts().code_to_g = opts().code_to_cm = opts().code_to_s = 1.;
+    // Choose T=1 at unit density, thermal energy density and molecular weight.
+    grid::set_fgamma(1.5);
+    physcon().mh = 2.;
+    physcon().kb = 1.;
+    const bool ok = check_equilibrium() && check_stiff_exchange() && check_momentum();
+    hpx::finalize();
+    return ok ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    return hpx::init(argc, argv);
+}

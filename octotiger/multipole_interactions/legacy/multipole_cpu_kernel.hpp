@@ -34,7 +34,7 @@ namespace fmm {
         class multipole_cpu_kernel
         {
         private:
-            const m2m_vector theta_rec_squared;
+            const m2m_vector cutoff_squared;
             m2m_int_vector offset_vector;
 
             /// Executes a small block of RHO interactions (size is controlled by STENCIL_BLOCKING)

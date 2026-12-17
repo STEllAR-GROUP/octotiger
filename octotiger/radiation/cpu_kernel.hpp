@@ -16,66 +16,73 @@
 #include "octotiger/safe_math.hpp"
 #include "octotiger/space_vector.hpp"
 
-#include <array>
-#include <cassert>
+#include <algorithm>
 #include <cmath>
-#include <cstddef>
-#include <functional>
-#include <numeric>
-#include <string>
+#include <cstdio>
+#include <cstdlib>
+#include <utility>
 #include <vector>
 
 namespace octotiger { namespace radiation {
     namespace detail {
+        // Evaluating the residual also updates the trial gas and radiation
+        // state. On return the most recent evaluation must be the accepted one.
         template <typename F>
-        void abort_if_solver_not_converged(real const eg_t0, real E0,
-            F const test, real const E, real const eg_t)
+        void solve_energy_exchange(real gas, real radiation, F const& residual)
         {
-            // Bisection root finding method
-            // Indices of max, mid, and min
-            real de_max = eg_t0;
-            real de_mid = 0.0;
-            real de_min = -E0;
-            // Values of max, mid, and min
-            real f_min = test(de_min);
-            real f_mid = test(de_mid);
-            // Max iterations
-            constexpr std::size_t MAX_ITERATIONS = 50;
-            // Errors
-            real const error_tolerance = 1.0e-9;
+            const real tolerance = 1.0e-9 * (gas + radiation);
+            auto evaluate = [&](real de) {
+                const real f = residual(de);
+                if (!std::isfinite(f)) {
+                    std::fprintf(stderr, "Non-finite implicit radiation residual at dE=%e\n", de);
+                    std::abort();
+                }
+                return f;
+            };
 
-            for (std::size_t i = 0; i < MAX_ITERATIONS; ++i)
-            {
-                // Root solver has converged if error is smaller that error tolerance
-                real const error =
-                    std::max(std::abs(f_mid), std::abs(f_min)) / (E + eg_t);
-                if (error < error_tolerance)
-                {
+            // At equilibrium zero exchange is already the solution, even
+            // when the opacity makes the endpoint residuals arbitrarily large.
+            const real initial = evaluate(0);
+            if (std::abs(initial) <= tolerance) {
+                return;
+            }
+
+            real lo = initial > 0 ? -radiation : 0;
+            real hi = initial > 0 ? 0 : gas;
+            real flo = initial > 0 ? evaluate(lo) : initial;
+            real fhi = initial > 0 ? initial : evaluate(hi);
+            if (flo == 0 || fhi == 0) {
+                return;
+            }
+            if (flo > 0 || fhi < 0) {
+                std::fprintf(stderr, "Unbracketed implicit radiation root, f(%e)=%e, f(%e)=%e\n",
+                    lo, flo, hi, fhi);
+                std::abort();
+            }
+
+            for (;;) {
+                const real mid = lo + 0.5 * (hi - lo);
+                if (mid == lo || mid == hi) {
+                    // In stiff cells the residual can jump over the tolerance
+                    // between adjacent floating-point values. Keep the better one.
+                    evaluate(-flo < fhi ? lo : hi);
                     return;
                 }
-
-                // If signs don't match, continue search in the lower half
-                if ((f_min < 0.0) != (f_mid < 0.0))
-                {
-                    de_max = de_mid;
-                    de_mid = 0.5 * (de_min + de_max);
-                    f_mid = test(de_mid);
+                const real f = evaluate(mid);
+                if (std::abs(f) <= tolerance) {
+                    return;
                 }
-                // Continue search in the upper half
-                else
-                {
-                    de_min = de_mid;
-                    de_mid = 0.5 * (de_min + de_max);
-                    f_min = f_mid;
-                    f_mid = test(de_mid);
+                if (f < 0) {
+                    lo = mid;
+                    flo = f;
+                } else {
+                    hi = mid;
+                    fhi = f;
                 }
             }
-            // Error is not smaller that error tolerance after performed iterations. Abort.
-            printf("Implicit radiation solver failed to converge\n");
-            abort();
-        }    // abort_if_solver_not_converged
+        }
 
-        std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
+        inline std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
             space_vector F0, space_vector u0, real rho, real mmw, real X,
             real Z, real dt)
         {
@@ -95,48 +102,29 @@ namespace octotiger { namespace radiation {
                 return (4.0 * M_PI / c) * B_p(rho, e * rhoc2, mmw) / rhoc2;
             };
 
-            real E = E0;
-            auto eg_t =
+            const real eg_t0 =
                 e0 + 0.5 * (u0[0] * u0[0] + u0[1] * u0[1] + u0[2] * u0[2]);
-            space_vector F = F0;
-            space_vector u = u0;
-            real ei;
-            real const eg_t0 = eg_t;
-
-            real u2_0 = 0.0;
-            real F2_0 = 0.0;
-            for (int d = 0; d < NDIM; d++)
-            {
-                u2_0 += u[d] * u[d];
-                F2_0 += F[d] * F[d];
-            }
-            // printf( "%e %e\n", (double) u2_0, (double) (F2_0/E/E));
-            auto const test = [&](real de) {
+            real E, ei;
+            space_vector F;
+            auto const residual = [&](real de) {
                 E = E0 + de;
                 real u2 = 0.0;
                 real udotF = 0.0;
+                const real drag = (4.0 / 3.0) * kr * E;
+                const real deninv = 1.0 / (1.0 + kr + drag);
                 for (int d = 0; d < NDIM; d++)
                 {
-                    real const num =
-                        F0[d] + (4.0 / 3.0) * kr * E * (u0[d] + F0[d]);
-                    real const den = 1.0 + kr * (1.0 + (4.0 / 3.0) * E);
-                    real const deninv = 1.0 / den;
-                    F[d] = num * deninv;
-                    u[d] = u0[d] + F0[d] - F[d];
-                    u2 += u[d] * u[d];
-                    udotF += F[d] * u[d];
+                    F[d] = (F0[d] + drag * (u0[d] + F0[d])) * deninv;
+                    const real u = u0[d] + (F0[d] - F[d]);
+                    u2 += u * u;
+                    udotF += F[d] * u;
                 }
-                ei = std::max(eg_t0 - E + E0 - 0.5 * u2, real(0.0));
-                real const b = B(ei);
-                real f = E - E0;
-                f += (kp * (E - b) + (kr - 2.0 * kp) * udotF);
-                eg_t = eg_t0 + E0 - E;
-                return f;
+                ei = eg_t0 - de - 0.5 * u2;
+                const real b = B(std::max(ei, real(0.0)));
+                return de + (kp * (E - b) + (kr - 2.0 * kp) * udotF);
             };
 
-            abort_if_solver_not_converged(eg_t0, E0, test, E, eg_t);
-
-            ei = eg_t - 0.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+            solve_energy_exchange(eg_t0, E0, residual);
             e0 = ei * rhoc2;
             real const dtinv = 1.0 / dt;
 

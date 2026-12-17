@@ -221,11 +221,31 @@ namespace fmm {
             tmpstore[19] += m_partner[0] * D_lower[19];
         }
 
+        // An empty target has zero octupoles. A unit denominator keeps the source
+        // contribution without dividing by zero or changing any nonzero mass.
+        CUDA_GLOBAL_METHOD inline double correction_mass(double mass) noexcept {
+            return mass == 0.0 ? 1.0 : mass;
+        }
+
+        // Select independently in each Kokkos or std::experimental SIMD lane.
+        template <typename T>
+        CUDA_GLOBAL_METHOD inline auto correction_mass(T const& mass) noexcept
+            -> decltype(choose(mass == T(0.0), T(1.0), mass)) {
+            return choose(mass == T(0.0), T(1.0), mass);
+        }
+
+        // Vc names the corresponding operation iif.
+        template <typename T>
+        inline auto correction_mass(T const& mass) noexcept
+            -> decltype(iif(mass == T(0.0), T(1.0), mass)) {
+            return iif(mass == T(0.0), T(1.0), mass);
+        }
+
         template <typename T>
         CUDA_GLOBAL_METHOD inline void compute_interaction_multipole_rho(const T& d2, const T& d3,
             const T& X_00, const T& X_11, const T& X_22, const T (&m_partner)[20],
             const T (&m_cell)[20], const T (&dX)[NDIM], T (&tmp_corrections)[NDIM]) noexcept {
-            T n0_constant = m_partner[0] / m_cell[0];
+            T n0_constant = m_partner[0] / correction_mass(m_cell[0]);
 
             T D_upper[15];
 

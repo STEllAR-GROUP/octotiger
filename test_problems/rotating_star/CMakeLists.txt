@@ -70,7 +70,7 @@ function(test_rotating_star_scenario test_name test_log_file reference_filename 
     
   if (NOT ${reference_filename} STREQUAL "none" )
     add_test(NAME ${test_name}.diff
-      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "lx,ly,lz,idle_rate,locality,/_hdf5libinfo,/_silolibinfo"
+      COMMAND ${Silo_BROWSER} -e diff -q -x 1.0 -R 1.0e-12 -E "${stellar_diff_exclusions}"
        "${OCTOTIGER_TESTDATA_DIR}/${reference_filename}" ${PROJECT_BINARY_DIR}/test_problems/rotating_star/final.silo.data/0.silo)
     set_tests_properties(${test_name}.diff PROPERTIES
       FIXTURES_REQUIRED ${test_name}
@@ -83,21 +83,19 @@ function(test_rotating_star_scenario test_name test_log_file reference_filename 
   )
 endfunction()
 
-# Reference output to compare againsts:
-# Collected with scenario:
-#./build/octotiger/build/octotiger --config_file=src/octotiger/test_problems/rotating_star/rotating_star.ini --max_level=3 --stop_step=10 --theta=0.5
-# Adapt in case of physic changes (note, replace special symbols like + with .)
+# The rotating-star cases share a seed from gen_rotating_star_init.
+# See ../stellar_outflow.md for the grid-8 outflow controls and SILO data.
 
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
-  set(rho_regex "rho 3.173837e-05 2.000561e-04")
-  set(egas_regex "egas 5.814051e-06 4.740748e-05")
-  set(tau_regex "tau 1.377745e-05 8.245744e-05")
-  set(pot_regex "pot 5.264233e-03 3.940785e-02")
-  set(sx_regex "sx 7.395988e-06 6.126461e-05")
-  set(sy_regex "sy 7.395988e-06 6.126461e-05")
-  set(sz_regex "sz 5.153529e-06 6.025423e-05")
-  set(spc1_regex "spc_1 3.173837e-05 2.000561e-04")
-  set(spc2_regex "spc_2 7.825168e-13 3.102090e-12")
+  set(rho_regex "rho 3.145389e-05 1.956869e-04")
+  set(egas_regex "egas 6.062670e-06 5.150975e-05")
+  set(tau_regex "tau 1.403770e-05 8.648224e-05")
+  set(pot_regex "pot 5.264232e-03 3.940780e-02")
+  set(sx_regex "sx 7.618493e-06 6.379557e-05")
+  set(sy_regex "sy 7.618493e-06 6.379557e-05")
+  set(sz_regex "sz 5.338929e-06 6.248295e-05")
+  set(spc1_regex "spc_1 3.145389e-05 1.956869e-04")
+  set(spc2_regex "spc_2 7.996159e-13 3.103830e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")
@@ -187,18 +185,17 @@ set_tests_properties(test_problems.rotating_star.init.fixture_cleanup PROPERTIES
 # Rotating star test with different equation of state (eos=wd)
 
 if (OCTOTIGER_WITH_GRIDDIM EQUAL 8)
-  # Refreshed after correcting the WD sound speed and DRHODT dipole contractions.
+  # These norms use the same rotating-star seed with --eos=WD.
   set(rho_regex "rho 1.394994e-03 1.033916e-02")
-  set(egas_regex "egas 1.282294e-03 1.179187e-02")
-  set(tau_regex "tau 6.103896e-04 4.523953e-03")
+  set(egas_regex "egas 1.282223e-03 1.179120e-02")
+  set(tau_regex "tau 6.103898e-04 4.523953e-03")
   set(pot_regex "pot 4.917759e-03 3.234269e-02")
   set(sx_regex "sx 2.162751e-03 1.434610e-02")
   set(sy_regex "sy 2.162751e-03 1.434610e-02")
   set(sz_regex "sz 2.533092e-03 1.679967e-02")
   set(spc1_regex "spc_1 1.394994e-03 1.033916e-02")
-  # Around 1e-18 we neglet differences as we are hitting the limits of double accuracy 
-  # see the wildcard . to check where we beginn to neglet differences
-  set(spc2_regex "spc_2 7.1545..e-13 2.96092.e-12")
+  # Keep the previous comparison precision for the atmosphere near roundoff.
+  set(spc2_regex "spc_2 7.3261..e-13 2.96339.e-12")
   set(spc3_regex "spc_3 0.000000e.00 0.000000e.00")
   set(spc4_regex "spc_4 0.000000e.00 0.000000e.00")
   set(spc5_regex "spc_5 0.000000e.00 0.000000e.00")

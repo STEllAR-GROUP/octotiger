@@ -111,7 +111,12 @@ public:
 	using roche_type = char;
 private:
 	static std::vector<int> field_bw;
-	static std::vector<int> energy_bw;
+	// A leaf needs one energy ghost for dual energy. A parent also needs
+	// the adjacent coarse value to compute the interpolation slope.
+	static constexpr int energy_width(bool leaf) { return leaf ? 1 : 2; }
+	// Return the shadow stencil bounds, optionally marking its interpolation centers.
+	static void hydro_amr_bounds(std::array<integer, NDIM> &lb, std::array<integer, NDIM> &ub,
+			const geo::direction &dir, bool energy_only, int *centers = nullptr);
 	static std::unordered_map<std::string, int> str_to_index_hydro;
 	static std::unordered_map<int, std::string> index_to_str_hydro;
 	static std::unordered_map<std::string, int> str_to_index_gravity;
@@ -127,7 +132,6 @@ private:
 	std::shared_ptr<rad_grid> rad_grid_ptr;
 	std::vector<roche_type> roche_lobe;
 	std::vector<int> is_coarse;
-	std::vector<int> has_coarse;
 	std::vector<std::vector<real>> Ushad;
 	std::vector<std::vector<safe_real>> U;
 	std::vector<std::vector<safe_real>> U0;
@@ -278,7 +282,7 @@ public:
 	std::vector<real> get_flux_check(const geo::face&);
 	void set_flux_check(const std::vector<real>&, const geo::face&);
 	void set_hydro_boundary(const std::vector<real>&, const geo::direction&, bool energy_only);
-	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only);
+	std::vector<real> get_hydro_boundary(const geo::direction &face, bool energy_only, bool receiver_leaf = false);
 	scf_data_t scf_params();
 	real scf_update(real, real, real, real, real, real, real, struct_eos, struct_eos);
 	std::pair<std::vector<real>, std::vector<real> > field_range() const;

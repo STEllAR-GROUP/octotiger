@@ -17,12 +17,12 @@ namespace fmm {
     namespace monopole_interactions {
         // extern __constant__ bool device_stencil_masks[FULL_STENCIL_SIZE];
         // extern __constant__ double device_four_constants[4 * FULL_STENCIL_SIZE];
-        __host__ void init_stencil(size_t gpu_id, std::unique_ptr<bool[]> stencil_masks,
-            std::unique_ptr<double[]> four_constants_tmp);
+        __host__ void init_stencil(
+            size_t gpu_id, const bool* stencil_masks, const double* four_constants);
         constexpr int NUMBER_P2P_BLOCKS = STENCIL_MAX - STENCIL_MIN + 1;
         /*__global__ void cuda_p2p_interactions_kernel(
             const double (&local_monopoles)[NUMBER_LOCAL_MONOPOLE_VALUES],
-            double (&potential_expansions)[NUMBER_POT_EXPANSIONS_SMALL], const double theta,
+            double (&potential_expansions)[NUMBER_POT_EXPANSIONS_SMALL], const int cutoff_squared,
             const double dx);
         __global__ void cuda_p2m_interaction_rho(
             const double* __restrict__ expansions_neighbors_soa,
@@ -30,7 +30,7 @@ namespace fmm {
             const double* __restrict__ center_of_mass_cells_soa,
             double* __restrict__ potential_expansions, double* __restrict__ angular_corrections,
             const multiindex<> neighbor_size, const multiindex<> start_index,
-            const multiindex<> dir, const multiindex<> end_index, const double theta,
+            const multiindex<> dir, const multiindex<> end_index, const int cutoff_squared,
             multiindex<> cells_start);
         __global__ void cuda_p2m_interaction_non_rho(
             const double* __restrict__ expansions_neighbors_soa,
@@ -38,7 +38,7 @@ namespace fmm {
             const double* __restrict__ center_of_mass_cells_soa,
             double* __restrict__ potential_expansions, const multiindex<> neighbor_size,
             const multiindex<> start_index, const multiindex<> end_index, const multiindex<> dir,
-            const double theta, multiindex<> cells_start);*/
+            const int cutoff_squared, multiindex<> cells_start);*/
 #ifdef OCTOTIGER_HAVE_CUDA
         void launch_p2p_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
@@ -58,7 +58,7 @@ namespace fmm {
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
             dim3 const grid_spec, dim3 const threads_per_block, const double *monopoles,
             double *tmp_potential_expansions,
-            const double theta, const double dx);
+            const int cutoff_squared, const double dx);
         void hip_sum_p2p_results_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
             dim3 const grid_spec, dim3 const threads_per_block, 

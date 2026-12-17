@@ -670,12 +670,12 @@ void node_server::run_scf(std::string const &data_dir) {
 		w0 = std::min(w0max, w0 * POWER(w0max / w0init, 1.0 / iter2max));
 
 	}
-	if (opts().radiation) {
-		if (opts().eos == WD) {
-			set_cgs();
-			all_hydro_bounds();
-			grid_ptr->rad_init();
-		}
+	if (opts().radiation && opts().eos == WD) {
+		set_cgs();
+		// The root runs SCF. Restriction needs every child to exchange its
+		// converted hydro data before radiation is initialized on each grid.
+		enforce_bc();
+		erad_init();
 	}
 }
 

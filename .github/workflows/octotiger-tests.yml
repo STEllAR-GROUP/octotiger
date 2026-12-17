@@ -2,7 +2,7 @@ name: Octo-Tiger tests
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, radiation-release]
 
 permissions:
   contents: read

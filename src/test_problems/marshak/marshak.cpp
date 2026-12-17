@@ -185,7 +185,7 @@ std::vector<double> marshak_wave(double x, double y, double z, double dx) {
 	double e = 1.0e-20;
 	u[rho_i] = u[spc_i] = 1.0;
 	u[egas_i] = e;
-	u[tau_i] = std::pow(e, grid::get_fgamma());
+	u[tau_i] = std::pow(e, 1.0 / grid::get_fgamma());
 	return u;
 
 }
