@@ -56,7 +56,8 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   adjacent z cells for x and y sweeps and adjacent y rows for the z sweep.
   The scalar path uses the same code with one lane. A rolling stencil
   avoids block-sized scratch arrays for F/E. Only two one-dimensional
-  coordinate arrays are needed for grid rotation.
+  coordinate arrays are needed for grid rotation. Each sweep also reuses
+  the centered M1 flux for the next [face check](PD-ARS.md#conservative-face-correction).
 * The flux array for each axis has one extra plane in the normal
   direction. For an 8³ block it holds 576 faces per axis. The twelve
   compact arrays total 54 KiB. All three backends write the same order.
@@ -82,7 +83,7 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
 * With variable extinction and 8³ interiors, transport copies 48,272 bytes
   in and 55,296 out per block. The input includes two face layers of
   moments, one of optical depth and 18 geometry and speed values. Uniform
-  extinction saves 7,168 bytes. The batch uses one upload, one launch
+  extinction saves 7,160 bytes. The batch uses one upload, one launch
   and one download for all participating blocks.
 * Scalar, SIMD and CUDA freeze opacity at stage entry and solve the same
   [mixed-frame residual](PD-ARS.md#mixed-frame-coupling-through-second-order-in-vc).
@@ -90,10 +91,10 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   thread per interior cell.
   The host supplies the thermal energy, composition and opacities, and
   updates gas and radiation together after the solve. The source packet
-  transfers 53,248 bytes in and 24,576 out for 8³ cells. Failed brackets,
-  unconverged fluxes, invalid roots and cells needing more than 96 energy
-  iterations retry the scalar solver. The numerical recoil and atmosphere
-  caveats in the [DWD notes](../dwd_m1/README.md) still apply.
+  transfers 53,248 bytes in and 20,480 out for 8³ cells. Failed brackets,
+  unconverged fluxes, invalid roots, acausal solutions and cells needing
+  more than 96 energy iterations retry the scalar solver. The [DWD notes](../dwd_m1/README.md)
+  discuss the grey opacity model and atmosphere limitations.
 
 ## Reproduce the comparison
 
@@ -111,7 +112,7 @@ Run the CUDA commands on one visible GPU per process. The CUDA test also
 checks full and partial batches with distinct coordinates and rotation rates. Tests compare every active face
 including the outer interfaces in all three directions. They also compare
 gas and radiation after each implicit stage, mixing equilibrium cells
-with cold absorption and super-streaming recoil cases. The IMEX test
+with cold absorption and a zero-duration streaming beam. The IMEX test
 measures diffusion, advection and time accuracy for each enabled backend.
 
 The optional iteration count selects a benchmark. Each result is the median

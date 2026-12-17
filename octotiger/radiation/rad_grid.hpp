@@ -87,7 +87,7 @@ public:
 	void change_units(real m, real l, real t, real k);
 	real rad_imp_comoving(real& E, real& e, real rho, real mmw, real X, real Z, real dt);
 	void sanity_check();
-	void compute_flux(real omega, real uniform_chi = 0.0, const real* depths = nullptr);
+	void compute_flux(real omega, real uniform_chi = 0.0, const real* depths = nullptr, real dt = 0.);
 	real* begin_tau_exchange(bool covered);
 	void end_tau_exchange() { exchange_tau = false; }
 	void initialize_erad(const std::vector<safe_real>& rho, const std::vector<safe_real>& tau);

@@ -108,6 +108,7 @@ void batched_faces(const transport_block& seed, double* reference, int iteration
         auto& b = blocks[s];
         b = seed;
         b.omega = -0.025 * s;
+        b.packet_speed += 0.125 * s;
         b.uniform_tau = 1. + s;
         double* p = extra.get() + (s - 1) * stride;
         for (int d = 0; d < 2; ++d, p += INX) {
@@ -171,6 +172,7 @@ void faces(const std::string& mode, int iterations) {
     auto scalar = storage(flux_size), actual = storage(flux_size);
     transport_block b;
     b.c = c;
+    b.packet_speed = 1.25 * c;
     set_flux(b, actual.get());
     for (int d = 0; d < 2; ++d) b.x[d] = x[d];
     auto transport = simd_transport;
@@ -213,6 +215,7 @@ void faces(const std::string& mode, int iterations) {
         for (int f = 0; f < NRF; ++f) ref.u[f] = b.u[f];
         ref.omega = b.omega;
         ref.c = b.c;
+        ref.packet_speed = b.packet_speed;
         ref.uniform_tau = b.uniform_tau;
         ref.tau = b.tau;
         const auto baseline = [&] { scalar_transport(ref); };
@@ -349,14 +352,13 @@ void sources(const std::string& mode, int iterations) {
     for (int f = 2; f < 5; ++f) std::fill(initial[f].begin(), initial[f].end(), 0.);
     const int h = hindex(H_BW, H_BW, H_BW);
     err = 0.;
-    for (bool recoil : {true, false}) {
-        // The over-streaming beam has an inadmissible zero-energy bracket
-        // endpoint. In the cold case, LTE is below E0 / 2^104, beyond the
-        // 96 bisections allowed in the batch. Both require scalar recovery.
-        const double heat = recoil ? 27.7 : 1.e4;
-        const double E0 = recoil ? 1.61e8 : 75.;
-        const double F0 = recoil ? 1.002 * light * E0 : 0.;
-        rho[h] = recoil ? 6.e-14 : 1.;
+    for (bool beam : {true, false}) {
+        // Mix a streaming cell with LTE lanes. In the cold case LTE
+        // is below E0 / 2^104 and stresses the scalar retry.
+        const double heat = beam ? 27.7 : 1.e4;
+        const double E0 = beam ? 1.61e8 : 75.;
+        const double F0 = beam ? light * E0 : 0.;
+        rho[h] = beam ? 6.e-14 : 1.;
         initial[0][h] = heat;
         initial[1][h] = std::pow(heat, 1./gamma);
         const auto exchange = [&](rad_grid& block, gas_state& gas, const std::string& backend) {
@@ -373,22 +375,19 @@ void sources(const std::string& mode, int iterations) {
                     }
             block.set_field(E0, 0, low, low, low);
             block.set_field(F0, 1, low, low, low);
-            block.rad_imp(gas[0], gas[1], gas[2], gas[3], gas[4], rho, recoil ? 0. : 2.5e-4);
+            block.rad_imp(gas[0], gas[1], gas[2], gas[3], gas[4], rho, beam ? 0. : 2.5e-4);
         };
         exchange(scalar, a, "scalar");
         exchange(other, b, mode);
-        check_states(recoil ? 2 : 3);
+        check_states(beam ? 2 : 3);
         const double E = other.get_field(0, low, low, low);
         const double F = other.get_field(1, low, low, low);
         if (!(std::abs(other.get_field(0, low, low, low + 1) / eq - 1.) < 1.e-13))
             throw std::runtime_error("Equilibrium lane changed during fallback");
-        if (recoil) {
-            const double work = 0.5 * b[2][h] * b[2][h] / rho[h];
-            if (!(work > heat && std::abs(E0 - E - work) < 1.e-7 &&
-                  std::abs(std::pow(b[1][h], gamma) - heat) < 1.e-7 &&
-                  std::abs(b[0][h] - heat - work) < 1.e-7 &&
-                  std::abs(F / (light * E) - 1.) < 1.e-14))
-                throw std::runtime_error("Super-streaming beam lost recoil energy");
+        if (beam) {
+            if (!(std::abs(E / E0 - 1.) < 1.e-14 && std::abs(F / F0 - 1.) < 1.e-14 &&
+                  b[0][h] == heat && b[2][h] == 0.))
+                throw std::runtime_error("Zero-duration beam exchange changed the state");
         } else {
             // The usual absolute tolerance alone would accept E=0 here.
             if (!(std::abs(E / lte(heat + E0) - 1.) < 1.e-12 &&

@@ -22,7 +22,6 @@ static void solve_simd(double* data, constants pc) {
     solve(a, pc, y).copy_to(data, alignment);
     for (int d = 0; d < 3; ++d) y.F[d].copy_to(data + (new_fx + d) * width, alignment);
     y.internal.copy_to(data + new_heat * width, alignment);
-    y.limiter.copy_to(data + scale * width, alignment);
 }
 
 // Traverse interior cells in storage order without copying any ghosts.
@@ -83,11 +82,10 @@ void source_batch(std::array<integer, 4> fields, integer offset, const std::vect
             a[vy*n] = y / c;
             a[vz*n] = z / c;
             a[heat*n] = e;
-            a[kp*n] = kappa_p(den, e, mmw[r], X[r], Z[r]) * (dt * c);
-            a[kr*n] = kappa_R(den, e, mmw[r], X[r], Z[r]) * (dt * c);
             a[density*n] = den;
             a[rhoc2*n] = rc2;
             a[temp*n] = to_temp * mmw[r];
+            detail::source_opacities(a, n, e, mmw[r], X[r], Z[r], dt * c, pc);
         }
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
         if (gpu) solve_cuda(cuda, pc);
@@ -110,7 +108,6 @@ void source_batch(std::array<integer, 4> fields, integer offset, const std::vect
             space_vector F;
             if (energy_out > 0. && heat_out > 0.) {
                 for (int d = 0; d < 3; ++d) F[d] = a[(new_fx+d)*n] * (rc2 * c);
-                detail::warn_limited(a[scale*n], den, energy_out);
             } else {
                 space_vector v, F0;
                 v[0] = sx[h] * inv;

@@ -18,7 +18,6 @@
 #include "octotiger/space_vector.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -70,23 +69,18 @@ namespace octotiger { namespace radiation {
                 return;
             }
 
-            // Bracket final E directly. In cold absorbing cells E can be many
-            // orders of magnitude smaller than both E0 and the kinetic energy.
-            real lo = initial > 0 ? 0 : radiation;
-            real hi = initial > 0 ? radiation : radiation + gas;
-            real flo = initial > 0 ? evaluate(lo) : initial;
-            real fhi = initial > 0 ? initial : evaluate(hi);
-            // A trial absorbing the entire beam can require more kinetic
-            // energy than is available in very dilute gas. The recoil makes
-            // the residual nonmonotone there. Move toward the incident
-            // state until we bracket the small, continuous exchange.
-            while (flo > 0 && initial > 0) {
-                const real next = lo + 0.5 * (hi - lo);
-                if (next == lo || next == hi) {
-                    break;
-                }
-                lo = next;
+            const real end = source::bracket_end(radiation, gas, initial, interpolate);
+            real lo = initial > 0. ? end : radiation;
+            real hi = initial > 0. ? radiation : end;
+            real flo = initial > 0. ? evaluate(lo) : initial;
+            real fhi = initial > 0. ? initial : evaluate(hi);
+            while (flo > 0. && lo > 0.) {
+                lo = std::max(0., lo - (radiation - lo));
                 flo = evaluate(lo);
+            }
+            while (fhi < 0. && hi < radiation + gas) {
+                hi = std::min(radiation + gas, hi + (hi - radiation));
+                fhi = evaluate(hi);
             }
             if (flo == 0 || fhi == 0) {
                 return;
@@ -119,15 +113,48 @@ namespace octotiger { namespace radiation {
             }
         }
 
-        inline void warn_limited(real flux_scale, real rho, real E) {
-            if (flux_scale < 1.0) {
-                static std::atomic<unsigned long long> limited{0};
-                const auto n = limited.fetch_add(1, std::memory_order_relaxed) + 1;
-                if ((n & (n - 1)) == 0) {
-                    std::fprintf(stderr, "M1 source limited %llu times locally, latest flux scale=%e rho=%e E=%e\n",
-                        n, flux_scale, rho, E);
-                }
+        // Freeze the two source means at stage entry. The same preparation
+        // feeds the scalar, SIMD and CUDA solvers without a new packet field.
+        inline double source_opacities(double* a, int n, double e, double mmw, double X,
+            double Z, double cdt, source::constants pc) {
+            using namespace source;
+            const double rho = a[density*n];
+            double scattering;
+            const double planck = kappa_p(rho, e, mmw, X, Z);
+            const double rosseland = kappa_R(rho, e, mmw, X, Z, &scattering);
+            a[kp*n] = planck * cdt;
+            a[kf*n] = rosseland * cdt;
+            if (planck <= rosseland - scattering || static_radiation(opts().problem))
+                return scattering;
+
+            // Levermore M1 has isotropic pressure p in the radiation rest
+            // frame. Boost to the gas frame to get J+p and |H|^2/c^2 =
+            // (J+p)(J-3p), including for a saturated moving beam.
+            const double E = a[energy*n];
+            double q2 = 0., g = 0., v2 = 0.;
+            for (int d = 0; d < 3; ++d) {
+                const double q = a[(fx+d)*n], v = a[(vx+d)*n];
+                q2 += q*q;
+                g += v*q;
+                v2 += v*v;
             }
+            if (!(E > 0. && v2 < 1. && q2 < (1. + 2.e-12)*E*E)) {
+                std::fprintf(stderr, "Invalid M1 source input rho=%e E=%e v/c=%e |F|/cE=%.16g\n",
+                    rho, E * a[rhoc2*n], std::sqrt(v2), std::sqrt(q2)/E);
+                std::abort();
+            }
+            const double W = (2.*E + std::sqrt(4.*E*E - 3.*std::min(q2, E*E))) / 3.;
+            const double p = W - E;
+            const double Jp = (W-g)*(W-g) / ((1.-v2)*W);
+            const double J = Jp - p;
+            const double t = a[temp*n] * (e / rho);
+            const double B = pc.planck * (pc.emission * t*t*t*t) / a[rhoc2*n];
+            if (B >= J) return scattering;
+            const double f = std::sqrt(std::clamp(Jp*(J-3.*p)/(J*J), 0., 1.));
+            // Bound only the absorbing part of the flux mean. Scattering
+            // still acts on momentum, and transport keeps its Rosseland depth.
+            a[kf*n] = std::max(rosseland, scattering + f*(1. - B/J)*planck) * cdt;
+            return scattering;
         }
 
         inline std::pair<real, space_vector> implicit_radiation_step(real E0, real& e0,
@@ -139,15 +166,16 @@ namespace octotiger { namespace radiation {
             const double c = pc.c, rc2 = rho * c * c;
             const bool marshak = opts().problem == MARSHAK;
             const constants con{4. * M_PI / c, marshak ? c / 4. / M_PI : pc.sigma / M_PI, marshak};
-            const double a[inputs] = {E0 / rc2,
+            double a[inputs] = {E0 / rc2,
                 F0[0] / (rc2 * c), F0[1] / (rc2 * c), F0[2] / (rc2 * c),
                 u0[0] / c, u0[1] / c, u0[2] / c, e0 / rc2,
-                kappa_p(rho, e0, mmw, X, Z) * (dt * c), kappa_R(rho, e0, mmw, X, Z) * (dt * c),
+                0., 0.,
                 rho, rc2, (grid::get_fgamma() - 1.) * pc.mh / pc.kb * mmw};
+            const double scattering = source_opacities(a, 1, e0, mmw, X, Z, dt * c, con);
             const double gas = a[heat] + 0.5 * (a[vx]*a[vx] + a[vy]*a[vy] + a[vz]*a[vz]);
             trial<double> y;
             double E;
-            solve_energy_exchange(gas, a[energy], a[heat], [&](double candidate) {
+            const auto evaluate = [&](double candidate) {
                 E = candidate;
                 const double f = source::residual<64>(a, con, E, y);
                 if (!y.converged) {
@@ -156,8 +184,24 @@ namespace octotiger { namespace radiation {
                     std::abort();
                 }
                 return f;
-            }, !marshak);
-            warn_limited(y.limiter, rho, E * rc2);
+            };
+            solve_energy_exchange(gas, a[energy], a[heat], evaluate, !marshak);
+            if (!source::causal(E, y)) {
+                // The frozen, stationary bound can be insufficient as the
+                // gas moves or cools. Retry that cell from its unchanged input
+                // with a common absorption coefficient in the four-force.
+                const double common = a[kp] + scattering * (dt * c);
+                if (a[kf] < common) {
+                    a[kf] = common;
+                    solve_energy_exchange(gas, a[energy], a[heat], evaluate, !marshak);
+                }
+                if (!source::causal(E, y)) {
+                    const double q = std::hypot(y.F[0], y.F[1], y.F[2]);
+                    std::fprintf(stderr, "Invalid M1 source solution rho=%e E=%e dt=%e |F|/cE=%.16g\n",
+                        rho, E * rc2, dt, q / E);
+                    std::abort();
+                }
+            }
             e0 = y.internal * rc2;
             space_vector F;
             for (int d = 0; d < NDIM; ++d) F[d] = y.F[d] * (rc2 * c);

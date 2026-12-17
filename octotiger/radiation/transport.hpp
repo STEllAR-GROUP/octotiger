@@ -19,6 +19,7 @@ struct transport_block {
     const double* tau;
     double* flux[3][4];
     double omega, c, uniform_tau;
+    double packet_speed = 0.; // dx / (3 dt), zero for flux-only diagnostics
 };
 
 void scalar_transport(const transport_block&);

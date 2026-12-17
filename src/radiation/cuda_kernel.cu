@@ -113,7 +113,8 @@ struct wave {
     double minus, plus;
 };
 
-__device__ wave physical_flux(moments u, int dim, double c, double vg, double pressure_energy) {
+template<bool waves = true>
+__device__ auto physical_flux(moments u, int dim, double c, double vg, double pressure_energy) {
     const double inv = 1. / (c * u.e);
     const double x = u.x * inv, y = u.y * inv, z = u.z * inv;
     const double f2 = x * x + y * y + z * z;
@@ -121,15 +122,19 @@ __device__ wave physical_flux(moments u, int dim, double c, double vg, double pr
     const double fn = normal * inv;
     const double s = sqrt(4. - 3. * fmin(f2, 1.));
     const double beta = 3. * fn / (2. + s);
-    const double spread = sqrt(fmax((2. / 3.) * (s - 1.) * (s - fn * beta), 0.));
-    const double speed = c / s;
     const double v = c * beta - vg;
     const double pressure = c * c * pressure_energy * ((s - 1.) / 3.);
     moments f{normal - vg * u.e, v * u.x, v * u.y, v * u.z};
     if (dim == 0) f.x += pressure;
     if (dim == 1) f.y += pressure;
     if (dim == 2) f.z += pressure;
-    return {f, speed * (fn - spread) - vg, speed * (fn + spread) - vg};
+    if constexpr (waves) {
+        const double spread = sqrt(fmax((2. / 3.) * (s - 1.) * (s - fn * beta), 0.));
+        const double speed = c / s;
+        return wave{f, speed * (fn - spread) - vg, speed * (fn + spread) - vg};
+    } else {
+        return f;
+    }
 }
 
 __device__ moments hll(moments l, moments r, int dim, double c, double vg,
@@ -157,8 +162,36 @@ __device__ moments hll(moments l, moments r, int dim, double c, double vg,
         solve(a.flux.y, b.flux.y, r.y - l.y), solve(a.flux.z, b.flux.z, r.z - l.z)};
 }
 
+// As in the CPU sweep, test both outgoing updates before changing
+// the shared face flux. Only the original cell moments enter G.
+__device__ moments split_face(moments h, moments ul, moments ur, int dim,
+        double c, double vg, double speed) {
+    const auto gl = physical_flux<false>(ul, dim, c, vg, ul.e);
+    const auto gr = physical_flux<false>(ur, dim, c, vg, ur.e);
+    const moments a{speed * ul.e + gl.e, speed * ul.x + gl.x,
+        speed * ul.y + gl.y, speed * ul.z + gl.z};
+    const moments b{speed * ur.e - gr.e, speed * ur.x - gr.x,
+        speed * ur.y - gr.y, speed * ur.z - gr.z};
+    const auto norm2 = [](double x, double y, double z) { return x * x + y * y + z * z; };
+    const double a2 = norm2(a.x - 2. * h.x, a.y - 2. * h.y, a.z - 2. * h.z);
+    const double b2 = norm2(b.x + 2. * h.x, b.y + 2. * h.y, b.z + 2. * h.z);
+    const double ea = c * (a.e - 2. * h.e), eb = c * (b.e + 2. * h.e);
+    if (!(ea < 0. || eb < 0. || ea * ea < a2 || eb * eb < b2)) return h;
+
+    const double l = fmax(a.e, 0.), r = fmax(b.e, 0.), total = l + r;
+    if (total == 0.) return {0., 0., 0., 0.};
+    const double z = fmin(l, fmax(-r, 2. * h.e));
+    const double x = l - z, y = r + z;
+    const double fraction = fmin(x, y) / total;
+    const auto split = [=](double left, double right) {
+        const double part = fraction * (left + right);
+        return 0.5 * (y < x ? part - right : left - part);
+    };
+    return {0.5 * z, split(a.x, b.x), split(a.y, b.y), split(a.z, b.z)};
+}
+
 // Per-block grid velocities and constants follow the packed moments
-// and depths. A single upload covers every block in a launch.
+// and depths. A uniform opacity needs just one depth in the same slot.
 constexpr int geometry = 2 * n + 2;
 
 // One thread owns one face center. Keep the entire four-cell PLM stencil
@@ -183,7 +216,7 @@ __global__ void integrate(const double* __restrict__ u, double* __restrict__ out
     const int rp = normal < n - 1 ? i + step : high + (normal == n) * 6 * plane;
     const moments ul = load(u, l), ur = load(u, r);
     const double* tau = u + 4 * cells;
-    const double t = inputs > 4 * cells + geometry ? fmin(tau[l], tau[r]) : g[2 * n + 1];
+    const double t = inputs == 4 * cells + 1 + geometry ? tau[0] : fmin(tau[l], tau[r]);
     const double weight = viscosity(ul, ur, t, c);
     const moments before = primitives(load(u, lm)), after = primitives(load(u, rp));
     moments left = primitives(ul), right = primitives(ur);
@@ -193,8 +226,10 @@ __global__ void integrate(const double* __restrict__ u, double* __restrict__ out
     reconstruct(before.z, left.z, right.z, after.z);
     const double floor = fmin(ul.e, ur.e);
     const double vg = dim == 0 ? g[a.j] : dim == 1 ? g[n + a.i] : 0.;
-    const auto f = hll(conserve(left, floor, c), conserve(right, floor, c),
+    auto f = hll(conserve(left, floor, c), conserve(right, floor, c),
         dim, c, vg, weight, ul.e, ur.e);
+    const double speed = g[2 * n + 1];
+    if (speed > 0.) f = split_face(f, ul, ur, dim, c, vg, speed);
     out += blockIdx.z * outputs + dim * 4 * faces;
     out[index] = f.e;
     out[faces + index] = f.x;
@@ -205,7 +240,7 @@ __global__ void integrate(const double* __restrict__ u, double* __restrict__ out
 
 void cuda_transport_batch(const transport_block* const* blocks, int count, int driver) {
     assert(count > 0 && count <= cuda_transport_limit);
-    const int inputs = 4 * cells + (blocks[0]->tau ? depths : 0) + geometry;
+    const int inputs = 4 * cells + (blocks[0]->tau ? depths : 1) + geometry;
     const auto device_size = count * (inputs + outputs);
     const auto host_size = count * std::max(inputs, outputs);
     // Drivers migrate between workers. Keep at most two batch allocations
@@ -224,13 +259,14 @@ void cuda_transport_batch(const transport_block* const* blocks, int count, int d
         double* host = buffer.host() + j * inputs;
         for (int f = 0; f < 4; ++f) pack<halo>(b.u[f], host + f * cells);
         if (b.tau) pack<1>(b.tau, host + 4 * cells);
+        else host[4 * cells] = b.uniform_tau;
         double* g = host + inputs - geometry;
         for (int i = 0; i < n; ++i) {
             g[i] = -b.omega * b.x[1][i];
             g[n + i] = b.omega * b.x[0][i];
         }
         g[2 * n] = b.c;
-        g[2 * n + 1] = b.tau ? 0. : b.uniform_tau;
+        g[2 * n + 1] = b.packet_speed;
     }
     buffer.upload(count * inputs);
     double* u = buffer.device();

@@ -6,6 +6,7 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/radiation/cpu_kernel.hpp"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -49,29 +50,6 @@ bool check_cold_absorption() {
     return true;
 }
 
-bool check_elastic_recoil() {
-    // Isolate the projection of a slightly super-streaming transport
-    // state. With zero source interval, only kinetic energy should change
-    // in the gas, even when that change exceeds the available heat.
-    // E0 > 2 rho c^2 also makes the zero-energy endpoint inadmissible.
-    const real c = physcon().c;
-    const real rho = 6.e-14, E0 = 1.61e8, heat = 27.7;
-    real gas = heat;
-    space_vector beam(0.);
-    beam[0] = 1.002 * c * E0;
-    const auto state = octotiger::radiation::detail::implicit_radiation_step(
-        E0, gas, beam, space_vector(0.), rho, 12./7., 0., 1., 0.);
-    const real impulse = (beam[0] - state.second[0]) / (c * c);
-    const real work = .5 * impulse * impulse / rho;
-    if (!(work > heat && std::abs(gas - heat) < 1.e-7 &&
-          std::abs((E0 - state.first) - work) < 1.e-7 &&
-          std::abs(state.second[0] / (c * state.first) - 1.) < 1.e-14)) {
-        std::cerr << "Elastic recoil work=" << work << " heat=" << gas << '\n';
-        return false;
-    }
-    return true;
-}
-
 bool check_stiff_exchange() {
     // The root lies between adjacent representable values. No trial can
     // satisfy the residual tolerance, even with more bisection iterations.
@@ -87,58 +65,85 @@ bool check_stiff_exchange() {
     return true;
 }
 
+using Vector = std::array<double, NDIM>;
+
+void set_uniform_radiation(rad_grid& block, double E, const Vector& flux) {
+    for (int i = RAD_BW; i < RAD_BW + INX; ++i)
+        for (int j = RAD_BW; j < RAD_BW + INX; ++j)
+            for (int k = RAD_BW; k < RAD_BW + INX; ++k) {
+                block.set_field(E, rad_grid::er_i, i, j, k);
+                for (int d = 0; d < NDIM; ++d)
+                    block.set_field(flux[d], rad_grid::fx_i + d, i, j, k);
+            }
+}
+
+double dot(const Vector& a, const Vector& b) {
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+}
+
+// Directly contract the M1 pressure tensor with beta, independent of
+// the solver's factorization. Here q = F/c.
+Vector pressure_beta(double E, const Vector& q, const Vector& beta) {
+    const double q2 = dot(q, q), f2 = q2 / (E*E);
+    const double chi = (3. + 4.*f2) / (5. + 2.*std::sqrt(4. - 3.*f2));
+    Vector Pb;
+    for (int d = 0; d < NDIM; ++d)
+        Pb[d] = 0.5 * E * ((1. - chi) * beta[d] + (3.*chi - 1.) * q[d] * dot(beta, q) / q2);
+    return Pb;
+}
+
 // Non-equilibrium mixed-frame four-force, He, Wibking & Krumholz (2024),
-// eqs. 3-4. Use the full pressure tensor and independent, oblique v and F.
-bool check_mixed_frame() {
+// eqs. 3-4. Check an oblique flux and a saturated moving beam.
+bool check_mixed_frame(const Vector& q0) {
     constexpr double c = 256., E0 = 1.;
-    constexpr double v0[] = {1., -0.5, 0.25}, q0[] = {0.375, 0.25, -0.125}; // q = F/c
+    constexpr Vector v0 = {1., -0.5, 0.25}, b0 = {v0[0]/c, v0[1]/c, v0[2]/c};
     constexpr double gas0 = 1. + 0.5 * (1. + 0.25 + 0.0625);
     physcon().c = c;
     physcon().sigma = c / 16.; // 4 pi B/c = T^4 / 4
     const double kr = kappa_R(1., 1., 1., 0., 0.), kp = kappa_p(1., 1., 1., 0., 0.);
     const double dt = 0.2 / (c * kr);
+    // In the fluid frame the four-vector gamma (E - beta.q, q - P beta)
+    // is (J, H/c). Its invariant norm gives the incident flux factor.
+    const Vector Pb0 = pressure_beta(E0, q0, b0);
+    const double g2 = 1. / (1. - dot(b0, b0)), bq0 = dot(b0, q0);
+    const double J = g2 * (E0 - 2.*bq0 + dot(b0, Pb0));
+    double norm = -(E0 - bq0)*(E0 - bq0);
+    for (int d = 0; d < NDIM; ++d) norm += (q0[d] - Pb0[d])*(q0[d] - Pb0[d]);
+    const double f0 = std::sqrt(1. + g2 * norm / (J*J));
+    // The bound is active in both cases. Scattering at T=1 is negligible.
+    const double kf = kp * f0 * (1. - 0.25 / J);
+    if (!(kf > kr)) return false;
     rad_grid block(1.);
     std::vector<std::vector<safe_real>> fields(spc_i + 1);
     fields[spc_i].assign(H_N3, 1.);
     block.compute_mmw(fields);
-    for (int i = RAD_BW; i < RAD_BW + INX; ++i)
-        for (int j = RAD_BW; j < RAD_BW + INX; ++j)
-            for (int k = RAD_BW; k < RAD_BW + INX; ++k) {
-                block.set_field(E0, rad_grid::er_i, i, j, k);
-                for (int d = 0; d < NDIM; ++d)
-                    block.set_field(c * q0[d], rad_grid::fx_i + d, i, j, k);
-            }
+    set_uniform_radiation(block, E0, {c*q0[0], c*q0[1], c*q0[2]});
     std::vector<real> gas(H_N3, gas0), tau(H_N3, 1.);
     std::vector<real> sx(H_N3, v0[0]), sy(H_N3, v0[1]), sz(H_N3, v0[2]);
     block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], dt);
 
     constexpr int h = hindex(H_BW, H_BW, H_BW);
     const double E = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
-    const double beta[] = {sx[h]/c, sy[h]/c, sz[h]/c};
+    const Vector beta = {sx[h]/c, sy[h]/c, sz[h]/c};
     const double T = std::pow(tau[h], grid::get_fgamma()); // unit rho and mu
-    double q[NDIM], q2 = 0., b2 = 0., bq = 0.;
+    Vector q;
     for (int d = 0; d < NDIM; ++d) {
         q[d] = block.get_field(rad_grid::fx_i + d, RAD_BW, RAD_BW, RAD_BW) / c;
-        q2 += q[d]*q[d];
-        b2 += beta[d]*beta[d];
-        bq += beta[d]*q[d];
+        if (!(std::abs(c*beta[d] - v0[d] + (q[d] - q0[d])/c) < 1.e-14)) return false;
     }
-    const double f2 = q2 / (E*E);
-    if (!(kp > 3.*kr && E > 0. && E < 0.95 && f2 > 0. && f2 < 0.9)) return false;
-    const double chi = (3. + 4.*f2) / (5. + 2.*std::sqrt(4. - 3.*f2));
-    double Pb[NDIM], bPb = 0.;
-    for (int d = 0; d < NDIM; ++d) {
-        Pb[d] = 0.5 * E * ((1. - chi) * beta[d] + (3.*chi - 1.) * q[d] * bq / q2);
-        bPb += beta[d] * Pb[d];
-    }
+    const double b2 = dot(beta, beta), bq = dot(beta, q), f2 = dot(q, q) / (E*E);
+    if (!(E > 0. && E < 0.95 && f2 > 0. && f2 < 1. &&
+          std::abs(gas[h] + E - gas0 - E0) < 1.e-14)) return false;
+    const Vector Pb = pressure_beta(E, q, beta);
+    const double bPb = dot(beta, Pb);
     const double gamma = 1. + 0.5*b2;
     const double Ecom = (1. + b2) * (E - 2.*bq + bPb);
     const double exchange = kp * (Ecom - 0.25*T*T*T*T);
-    const double dE = E - E0 + c*dt*gamma * (exchange + kr * (E - bq - Ecom));
+    const double dE = E - E0 + c*dt*gamma * (exchange + kf * (E - bq - Ecom));
     double dq2 = 0.;
     for (int d = 0; d < NDIM; ++d) {
         const double dq = q[d] - q0[d] + c*dt*gamma *
-            (exchange * beta[d] + kr * (q[d] - Pb[d] - beta[d] * Ecom));
+            (exchange * beta[d] + kf * (q[d] - Pb[d] - beta[d] * Ecom));
         dq2 += dq*dq;
     }
     // The energy root tolerates 1e-9. At this speed beta^4 < 5e-10,
@@ -163,14 +168,7 @@ bool check_momentum() {
     fields[spc_i].assign(H_N3, 1.);
     block.compute_mmw(fields);
     const real E0 = 0.25, Fx0 = 0.125;
-    for (int i = RAD_BW; i < RAD_NX - RAD_BW; ++i)
-        for (int j = RAD_BW; j < RAD_NX - RAD_BW; ++j)
-            for (int k = RAD_BW; k < RAD_NX - RAD_BW; ++k) {
-                block.set_field(E0, rad_grid::er_i, i, j, k);
-                block.set_field(Fx0, rad_grid::fx_i, i, j, k);
-                block.set_field(0., rad_grid::fy_i, i, j, k);
-                block.set_field(0., rad_grid::fz_i, i, j, k);
-            }
+    set_uniform_radiation(block, E0, {Fx0, 0., 0.});
     std::vector<real> gas(H_N3, 1.), tau(H_N3, 1.);
     std::vector<real> sx(H_N3, 0.), sy(H_N3, 0.), sz(H_N3, 0.);
     const real dt = 1. / (c * kappa_R(1., 1., 1., 0., 0.));
@@ -186,26 +184,95 @@ bool check_momentum() {
                   << " E=" << E << " gas=" << gas[h] << '\n';
         return false;
     }
-    // A stronger energy mean absorbs this near-streaming beam faster
-    // than the flux mean. Check both the bound and the gas recoil.
     opts().clight_retard = 1.;
+    return true;
+}
+
+// At rest with negligible acceleration the source is backward Euler in
+// E and F. The gas heats up, so use T_out for emission but T_in for the
+// flux opacity. A post-solve clip would give f=1 for the cold f=0.8 case.
+bool check_beam(double f, double B_over_E, double depth, double T0 = 1.) {
+    constexpr double c = 0x1p16, E0 = 1. / c; // E0/(rho c^2) = 2^-48
+    physcon().c = c;
+    physcon().mh = 2. * T0;
+    physcon().sigma = 0.25 * B_over_E / (T0*T0*T0*T0);
     opts().Z[0] = 1.;
-    physcon().sigma = 1.e-10;
+    const double kr = kappa_R(1., 1., 1., 0., 1.);
+    const double kP = depth * kappa_p(1., 1., 1., 0., 1.) / kr;
+    // The hot case has comparable scattering and Rosseland absorption.
+    // Even when the bound dominates, scattering must still add to drag.
+    const double scatter = 0.2 * T0*T0 / ((T0*T0 + 2.7e11) * (1. + std::pow(T0 / 4.5e8, 0.86)));
+    const double kF = kP * f * (1. - B_over_E) + depth * scatter / kr;
+    if (depth > 0. && !(kF > depth)) return false;
+    rad_grid block(1.);
+    std::vector<std::vector<safe_real>> fields(spc_i + 1);
+    fields[spc_i].assign(H_N3, 1.);
     block.compute_mmw(fields);
-    const real beam = 0.9 * c * E0;
-    const real sub_dt = .1 / (c * kappa_R(1., 1., 1., 0., 1.));
-    block.set_field(E0, rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
-    block.set_field(beam, rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW);
-    gas[h] = tau[h] = 1.;
-    sx[h] = 0.;
-    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], sub_dt);
+    set_uniform_radiation(block, E0, {f, 0., 0.});
+    std::vector<real> gas(H_N3, 1.), tau(H_N3, 1.);
+    std::vector<real> sx(H_N3, 0.), sy(H_N3, 0.), sz(H_N3, 0.);
+    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], depth / (c * kr));
+    constexpr int h = hindex(H_BW, H_BW, H_BW);
     const real energy = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
     const real flux = block.get_field(rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW);
-    if (!(energy > 0. && flux <= c * energy && flux > (1. - tol) * c * energy &&
-            std::abs(sx[h] + (flux - beam) / (c * c)) < tol &&
-            std::abs(gas[h] + energy - (1. + E0)) < tol &&
-            std::abs(std::pow(tau[h], grid::get_fgamma()) + 0.5 * sx[h] * sx[h] - gas[h]) < tol)) {
-        std::cerr << "Inconsistent limited source E=" << energy << " F=" << flux << '\n';
+    const double t = std::pow(tau[h], grid::get_fgamma()); // T_out/T_in = heat_out
+    const double expected = E0 * (1. + kP * B_over_E * t*t*t*t) / (1. + kP);
+    if (!(energy > 0. && flux <= c * energy &&
+          std::abs(energy / expected - 1.) < 2.e-9 &&
+          std::abs(flux * (1. + kF) / f - 1.) < 2.e-9 &&
+          std::abs(sx[h] * (c*c) + flux - f) < 1.e-14 &&
+          std::abs(gas[h] + energy - (1. + E0)) < 1.e-14 &&
+          std::abs(t + 0.5 * sx[h] * sx[h] - gas[h]) < 1.e-14 &&
+          (depth != 0. || (energy == E0 && flux == f && sx[h] == 0. && gas[h] == 1.)))) {
+        std::cerr << "Beam f=" << f << " B/E=" << B_over_E << " depth=" << depth
+                  << " E=" << energy << " F=" << flux << " expected " << expected << ' ' << f/(1. + kF) << '\n';
+        return false;
+    }
+    return true;
+}
+
+// For this moving absorber the incident comoving flux factor is 0.389.
+// Freezing the corresponding lower bound gives |F_out|/(c E_out) ~ 1.005.
+// Check the retry against the full absorption force in both equations.
+bool check_moving_absorber() {
+    constexpr double c = 256., v0 = 0.01 * c, E0 = 1., q0 = 0.4 * E0, kP = 1000.;
+    constexpr double gas0 = 1. + 0.5 * v0 * v0;
+    physcon().c = c;
+    physcon().mh = 2.;
+    physcon().sigma = 0.;
+    opts().Z[0] = 1.;
+    const double dt = kP / (c * kappa_p(1., 1., 1., 0., 1.));
+    rad_grid block(1.);
+    std::vector<std::vector<safe_real>> fields(spc_i + 1);
+    fields[spc_i].assign(H_N3, 1.);
+    block.compute_mmw(fields);
+    set_uniform_radiation(block, E0, {c*q0, 0., 0.});
+    std::vector<real> gas(H_N3, gas0), tau(H_N3, 1.);
+    std::vector<real> sx(H_N3, v0), sy(H_N3, 0.), sz(H_N3, 0.);
+    block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], dt);
+
+    constexpr int h = hindex(H_BW, H_BW, H_BW);
+    const double E = block.get_field(rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
+    const double q = block.get_field(rad_grid::fx_i, RAD_BW, RAD_BW, RAD_BW) / c;
+    if (!(q > 0. && q < E && sy[h] == 0. && sz[h] == 0. &&
+          block.get_field(rad_grid::fy_i, RAD_BW, RAD_BW, RAD_BW) == 0. &&
+          block.get_field(rad_grid::fz_i, RAD_BW, RAD_BW, RAD_BW) == 0.)) {
+        std::cerr << "Invalid moving absorption state E=" << E << " F_x/c=" << q << '\n';
+        return false;
+    }
+    const double beta = sx[h] / c, gamma = 1. + 0.5 * beta * beta;
+    // At T_in=1 scattering is negligible. With kF=kP and B=0 the
+    // comoving energy terms cancel out of the mixed-frame four-force.
+    const double Pb = pressure_beta(E, {q, 0., 0.}, {beta, 0., 0.})[0];
+    const double dE = E - E0 + gamma * kP * (E - beta*q);
+    const double dq = q - q0 + gamma * kP * (q - Pb);
+    const double heat = std::pow(tau[h], grid::get_fgamma());
+    if (!(heat > 0. && std::abs(dE) < 2.e-9 && std::abs(dq) < 2.e-9 &&
+          std::abs(gas[h] + E - gas0 - E0) < 1.e-14 &&
+          std::abs(sx[h] - v0 + (q - q0)/c) < 1.e-14 &&
+          std::abs(heat + 0.5*sx[h]*sx[h] - gas[h]) < 1.e-14)) {
+        std::cerr << "Moving absorption retry E=" << E << " F/c=" << q
+                  << " dE=" << dE << " dF/c=" << dq << '\n';
         return false;
     }
     return true;
@@ -231,11 +298,14 @@ int hpx_main(int argc, char** argv) {
     grid::set_fgamma(1.5);
     physcon().mh = 2.;
     physcon().kb = 1.;
-    const bool ok = check_equilibrium() && check_stiff_exchange() && check_mixed_frame() && check_momentum();
+    const bool ok = check_equilibrium() && check_stiff_exchange() &&
+        check_mixed_frame({0.375, 0.25, -0.125}) && check_mixed_frame({1., 0., 0.}) &&
+        check_momentum() && check_beam(1., 0., 0.) && check_beam(0.8, 0., 5.) &&
+        check_beam(1., 0.5, 5., 0x1p25) && check_moving_absorber();
     physcon().kb = 1.380658e-16;
     physcon().mh = 1.6733e-24;
     grid::set_fgamma(5./3.);
-    const bool cold = check_cold_absorption() && check_elastic_recoil();
+    const bool cold = check_cold_absorption();
     hpx::finalize();
     return ok && cold ? 0 : 1;
 }

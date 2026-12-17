@@ -16,10 +16,10 @@ namespace octotiger::radiation { class cuda_buffer; }
 namespace octotiger::radiation::source {
 
 // Structure of arrays, one vector on the host or one block on the GPU.
-// The six outputs replace the first six inputs. The raw heat is retained
+// The five outputs replace the first five inputs. The raw heat is retained
 // on the host for the mean gas state in the PD-ARS predictor.
-enum field { energy, fx, fy, fz, vx, vy, vz, heat, kp, kr, density, rhoc2, temp, inputs };
-enum output { new_energy, new_fx, new_fy, new_fz, new_heat, scale, outputs };
+enum field { energy, fx, fy, fz, vx, vy, vz, heat, kp, kf, density, rhoc2, temp, inputs };
+enum output { new_energy, new_fx, new_fy, new_fz, new_heat, outputs };
 
 struct constants {
     double planck, emission;
@@ -32,9 +32,16 @@ M1_LOCAL double choose(bool mask, double yes, double no) { return mask ? yes : n
 
 template <typename T>
 struct trial {
-    T F[3], internal, limiter;
+    T F[3], internal;
     decltype(T(0.) < T(1.)) converged;
 };
+
+// Allow roundoff at the streaming boundary. This check runs only on
+// candidate solutions, never on intermediate points of the bracket.
+template <typename T>
+M1_LOCAL auto causal(T E, const trial<T>& y) {
+    return y.F[0]*y.F[0] + y.F[1]*y.F[1] + y.F[2]*y.F[2] < (1. + 2.e-12)*E*E;
+}
 
 // Mixed-frame four-force, He, Wibking & Krumholz (2024), eqs. 3-4.
 // E and F are in units of rho*c^2 and rho*c^3. For Levermore M1,
@@ -46,8 +53,8 @@ M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
     using std::sqrt;
     const T de = E - a[energy];
     const T zero(0.), one(1.);
-    T drag = a[kr], advect = (4. / 3.) * drag * E;
-    T work(0.), recoil(0.), udotF(0.), gamma(1.), shift(0.);
+    T drag = a[kf], advect = (4. / 3.) * drag * E;
+    T work(0.), udotF(0.), gamma(1.), shift(0.);
     auto active = zero == zero;
     y.converged = active;
     // With beta = v/c the implicit momentum equation reads
@@ -61,22 +68,6 @@ M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
             y.F[d] = (a[fx+d] + advect * (a[vx+d] + a[fx+d])) * inv;
             flux2 += y.F[d] * y.F[d];
         }
-        // Preserve the existing elastic limiter separately from the
-        // physical four-force. Its impulse and work are still a modeling
-        // assumption, discussed in test_problems/dwd_m1/README.md.
-        recoil = zero;
-        y.limiter = one;
-        const auto limited = E * E < flux2;
-        if (any_of(limited)) {
-            constexpr double margin = 1. - 8. * DBL_EPSILON;
-            y.limiter = choose(limited, margin * E / sqrt(choose(limited, flux2, one)), one);
-            for (int d = 0; d < 3; ++d) {
-                const T before = a[vx+d] + (a[fx+d] - y.F[d]);
-                const T kick = (one - y.limiter) * y.F[d];
-                recoil += kick * (before + 0.5 * kick);
-                y.F[d] *= y.limiter;
-            }
-        }
         T beta2(0.);
         work = udotF = zero;
         for (int d = 0; d < 3; ++d) {
@@ -88,19 +79,20 @@ M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
         }
         // The Marshak benchmark prescribes stationary material.
         if (pc.marshak) break;
-        const T W = (2. * E + sqrt(4. * E * E - 3. * choose(limited, E * E, flux2))) / 3.;
+        // Bracket trials can put E below |F|. Extend just the angular
+        // closure to the streaming boundary. Never change y.F or the gas
+        // impulse to evaluate a trial. Check the accepted moments separately.
+        const auto outside = E * E < flux2;
+        if (any_of(outside))
+            udotF *= choose(outside, E / sqrt(choose(outside, flux2, one)), one);
+        const T W = (2. * E + sqrt(4. * E * E - 3. * choose(outside, E * E, flux2))) / 3.;
         const T t = one - udotF / choose(zero < W, W, one);
         // Expand the Lorentz factors through second order. Factoring
         // before expanding avoids subtracting two large scattering rates.
         gamma = one + 0.5 * beta2;
         shift = (one + beta2) * t * (udotF - W * beta2);
-        const T next_drag = a[kr] * gamma * t;
-        // The beta S_E term uses only the physical exchange. Add the
-        // limiter work back to the net change in radiation energy.
-        const T exchange = choose((zero < a[kp]) || (zero < a[kr]), de + recoil, zero);
-        const T next_advect = next_drag * W + exchange;
-        // At the zero-energy bracket endpoint the projected flux is
-        // zero. Resolve its recoil relative to the incident energy.
+        const T next_drag = a[kf] * gamma * t;
+        const T next_advect = next_drag * W + de;
         const T scale_E = choose(zero < E, E, a[energy]);
         const T correction = abs(next_drag - drag) * E + abs(next_advect - advect) * sqrt(beta2);
         active = active && (1.e-12 * (one + next_drag) * scale_E < correction);
@@ -122,9 +114,9 @@ M1_LOCAL T residual(const T* a, constants pc, T E, trial<T>& y) {
     }
     const T b = pc.planck * B / a[rhoc2];
     if (pc.marshak)
-        return (de + recoil) + (a[kp] * (E - b) + (a[kr] - 2. * a[kp]) * udotF);
+        return de + (a[kp] * (E - b) + (a[kf] - 2. * a[kp]) * udotF);
     // E_com = E - v.F - shift. Only the flux mean includes scattering.
-    return (de + recoil) + gamma * (a[kp] * ((E - b) - udotF - shift) + a[kr] * shift);
+    return de + gamma * (a[kp] * ((E - b) - udotF - shift) + a[kf] * shift);
 }
 
 // The stiff residual is nearly linear in radiation energy when the
@@ -147,9 +139,26 @@ M1_LOCAL T trial_energy(T lo, T hi, T flo, T fhi, int iteration, bool interpolat
     return choose((lo < next) && (next < hi), next, mid);
 }
 
+// In thin cells E can greatly exceed rho c^2. Start close to the
+// incident state so a remote trial does not imply relativistic gas motion.
+// The stationary Marshak benchmark uses its original full interval.
+template <typename T>
+M1_LOCAL T bracket_end(T E, T gas, T initial, bool local) {
+    using std::abs;
+    const T zero(0.);
+    const auto absorb = zero < initial;
+    const T top = E + gas;
+    if (!local) return choose(absorb, zero, top);
+    const T delta = 2. * abs(initial);
+    const T floor = 4. * DBL_EPSILON * E;
+    const T distance = choose(delta < floor, floor, delta);
+    return choose(absorb, choose(distance < E, E - distance, zero),
+        choose(distance < gas, E + distance, top));
+}
+
 // Each independent cell accepts its own first converged iterate.
 // A negative marker asks the host to use the full scalar bracket search
-// for this cell only, including nonmonotone recoil and diagnostic handling.
+// for this cell only, including bracket expansion and diagnostic handling.
 template <typename T>
 M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     using std::abs;
@@ -159,11 +168,11 @@ M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     // the energy residual. Retry its entire bracket in the scalar solve.
     auto failed = !y.converged || !(abs(initial) < T(HUGE_VAL));
     auto live = !failed && (1.e-9 * choose(E < e, E, e) < abs(initial));
-    if (!any_of(live)) return choose(failed, T(-1.), E);
+    if (!any_of(live)) return choose(failed || !causal(E, y), T(-1.), E);
 
     const auto absorb = zero < initial;
     const T gas = e + 0.5 * (a[vx]*a[vx] + a[vy]*a[vy] + a[vz]*a[vz]);
-    const T end = choose(live, choose(absorb, zero, E + gas), E);
+    const T end = choose(live, bracket_end(E, gas, initial, !pc.marshak), E);
     const T other = residual(a, pc, end, y);
     T lo = choose(absorb, end, E), hi = choose(absorb, E, end);
     T flo = choose(absorb, other, initial), fhi = choose(absorb, initial, other);
@@ -188,7 +197,7 @@ M1_LOCAL T solve(const T* a, constants pc, trial<T>& y) {
     failed = failed || live;
     root = choose(failed, E, root);
     residual(a, pc, root, y);
-    return choose(failed || !y.converged, T(-1.), root);
+    return choose(failed || !y.converged || !causal(root, y), T(-1.), root);
 }
 
 #if defined(OCTOTIGER_HAVE_RADIATION_CUDA) || defined(__CUDACC__)

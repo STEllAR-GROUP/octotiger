@@ -46,11 +46,16 @@ inline void store_lanes(double* p, const V& value) {
 }
 
 template<int spacing, class V>
-inline moments<V> primitives(const transport_block& b, int i) {
-    moments<V> q;
-    q[0] = load_lanes<spacing, V>(b.u[0] + i);
+inline moments<V> load(const transport_block& b, int i) {
+    moments<V> u;
+    for (int f = 0; f < NRF; ++f) u[f] = load_lanes<spacing, V>(b.u[f] + i);
+    return u;
+}
+
+template<class V>
+inline moments<V> primitives(moments<V> q) {
     const V inv = V(1.) / q[0];
-    for (int f = 1; f < NRF; ++f) q[f] = load_lanes<spacing, V>(b.u[f] + i) * inv;
+    for (int f = 1; f < NRF; ++f) q[f] *= inv;
     return q;
 }
 
@@ -77,16 +82,16 @@ inline void conserve(moments<V>& q, double c) {
 }
 
 template<int spacing, class V>
-inline V dissipation(const transport_block& b, int l, int r, V el, V er) {
+inline V dissipation(const transport_block& b, int l, int r, const moments<V>& ul, const moments<V>& ur) {
     const V tau = b.tau ? min(load_lanes<spacing, V>(b.tau + l), load_lanes<spacing, V>(b.tau + r))
                         : V(b.uniform_tau);
     const auto thick = V(1.) < tau;
     if (!any_of(thick)) return V(1.);
-    const V faint = min(el, er);
+    const V el = ul[0], er = ur[0], faint = min(el, er);
     const V cap = b.c * faint;
     V f2 = 0.;
     for (int f = 1; f < NRF; ++f) {
-        const V flux = choose(er < el, load_lanes<spacing, V>(b.u[f] + l), load_lanes<spacing, V>(b.u[f] + r));
+        const V flux = choose(er < el, ul[f], ur[f]);
         f2 += flux * flux;
     }
     const auto resolved = !(18. * faint < max(el, er) - faint) && !(cap * cap < f2);
@@ -99,8 +104,8 @@ template<class V> struct physical_flux {
     V minus, plus;
 };
 
-template<int axis, class V>
-inline physical_flux<V> m1(const moments<V>& q, V vg, double c, V pressure_energy) {
+template<int axis, bool waves = true, class V>
+inline auto m1(const moments<V>& q, V vg, double c, V pressure_energy) {
     const V inv = V(1.) / (c * q[0]);
     V f2 = 0.;
     for (int f = 1; f < NRF; ++f) {
@@ -110,21 +115,22 @@ inline physical_flux<V> m1(const moments<V>& q, V vg, double c, V pressure_energ
     const V fn = q[axis + 1] * inv;
     const V s = sqrt(4. - 3. * min(f2, V(1.)));
     const V beta = 3. * fn / (2. + s);
-    const V spread = sqrt(max((2. / 3.) * (s - 1.) * (s - fn * beta), V(0.)));
-    const V speed = c / s;
-    physical_flux<V> p;
-    p.minus = speed * (fn - spread) - vg;
-    p.plus = speed * (fn + spread) - vg;
-    p.flux[0] = q[axis + 1] - vg * q[0];
-    for (int f = 1; f < NRF; ++f) p.flux[f] = (c * beta - vg) * q[f];
-    p.flux[axis + 1] += c * c * pressure_energy * ((s - 1.) / 3.);
-    return p;
+    moments<V> flux;
+    flux[0] = q[axis + 1] - vg * q[0];
+    for (int f = 1; f < NRF; ++f) flux[f] = (c * beta - vg) * q[f];
+    flux[axis + 1] += c * c * pressure_energy * ((s - 1.) / 3.);
+    if constexpr (waves) {
+        const V spread = sqrt(max((2. / 3.) * (s - 1.) * (s - fn * beta), V(0.)));
+        const V speed = c / s;
+        return physical_flux<V>{flux, speed * (fn - spread) - vg, speed * (fn + spread) - vg};
+    } else {
+        return flux;
+    }
 }
 
-template<int axis, int spacing, class V>
-inline void hll(const transport_block& b, int i, const moments<V>& left, const moments<V>& right,
-    V el, V er, V viscosity, V vg) {
-    const double c = b.c;
+template<int axis, class V>
+inline moments<V> hll(const moments<V>& left, const moments<V>& right,
+    V el, V er, V viscosity, V vg, double c) {
     // Recover the centered pressure gradient as optical depth grows.
     // Limiting E at a smooth maximum otherwise biases the implicit drag.
     const V center = 0.5 * (el + er);
@@ -137,6 +143,7 @@ inline void hll(const transport_block& b, int i, const moments<V>& left, const m
     const V gap = plus - minus;
     const auto tangent = gap == V(0.);
     const V denominator = choose(tangent, V(1.), gap);
+    moments<V> h;
     for (int f = 0; f < NRF; ++f) {
         const V central = plus * l.flux[f] - minus * r.flux[f];
         const V jump = right[f] - left[f];
@@ -152,7 +159,46 @@ inline void hll(const transport_block& b, int i, const moments<V>& left, const m
                 flux = choose(cap, min(max(flux, min(lower, base)), max(upper, base)), flux);
             }
         }
-        store_lanes<spacing>(b.flux[axis][f] + i, flux);
+        h[f] = flux;
+    }
+    return h;
+}
+
+// For S = dx/(3 dt), the six packets S U +/- (G - 2 H) sum to
+// 6 S times the forward Euler update. G is the cell-centered physical
+// flux. Keep the shared HLL flux H wherever both packets are realizable.
+template<class V>
+inline void split_face(moments<V>& h, const moments<V>& ul, const moments<V>& ur,
+    const moments<V>& gl, const moments<V>& gr, double speed, double c) {
+    moments<V> a, b;
+    V a2 = 0., b2 = 0.;
+    for (int f = 0; f < NRF; ++f) {
+        a[f] = speed * ul[f] + gl[f];
+        b[f] = speed * ur[f] - gr[f];
+        if (f > 0) {
+            const V x = a[f] - 2. * h[f], y = b[f] + 2. * h[f];
+            a2 += x * x;
+            b2 += y * y;
+        }
+    }
+    const V ea = c * (a[0] - 2. * h[0]), eb = c * (b[0] + 2. * h[0]);
+    const auto unsafe = (ea < V(0.)) || (eb < V(0.)) || (ea * ea < a2) || (eb * eb < b2);
+    if (!any_of(unsafe)) return;
+
+    // Split a+b in proportion to the two remaining energies. Solve
+    // for H using the smaller fraction to avoid subtracting two large
+    // nearly equal terms next to a faint cell. A zero sum gives H=0.
+    const V l = max(a[0], V(0.)), r = max(b[0], V(0.));
+    const V z = min(l, max(-r, 2. * h[0]));
+    const V x = l - z, y = r + z, total = l + r;
+    const auto nonzero = V(0.) < total;
+    const V fraction = min(x, y) / choose(nonzero, total, V(1.));
+    const auto right = y < x;
+    h[0] = choose(unsafe, choose(nonzero, 0.5 * z, V(0.)), h[0]);
+    for (int f = 1; f < NRF; ++f) {
+        const V part = fraction * (a[f] + b[f]);
+        const V twice = choose(right, part - b[f], a[f] - part);
+        h[f] = choose(unsafe, choose(nonzero, 0.5 * twice, V(0.)), h[f]);
     }
 }
 
@@ -173,18 +219,23 @@ void sweep(const transport_block& b, int start, int line, int offset) {
         vg = (axis == 0 ? -b.omega : b.omega) * b.x[1 - axis][line];
     }
 
-    const auto outer = primitives<spacing, V>(b, start - 2 * stride);
-    const auto inner = primitives<spacing, V>(b, start - stride);
-    auto q = primitives<spacing, V>(b, start);
+    const auto outer = primitives(load<spacing, V>(b, start - 2 * stride));
+    auto ul = load<spacing, V>(b, start - stride);
+    auto ur = load<spacing, V>(b, start);
+    const auto inner = primitives(ul);
+    auto q = primitives(ur);
     moments<V> backward, left;
     for (int f = 0; f < NRF; ++f) {
         backward[f] = q[f] - inner[f];
         left[f] = inner[f] + half_slope(inner[f] - outer[f], backward[f]);
     }
-    V el = inner[0];
+    const double speed = b.packet_speed;
+    moments<V> gl;
+    if (speed > 0.) gl = m1<axis, false>(ul, vg, b.c, ul[0]);
     for (int n = 0; n <= INX; ++n) {
         const int i = start + n * stride;
-        const auto next = primitives<spacing, V>(b, i + stride);
+        const auto after = load<spacing, V>(b, i + stride);
+        const auto next = primitives(after);
         moments<V> right, carry;
         for (int f = 0; f < NRF; ++f) {
             const V forward = next[f] - q[f];
@@ -195,14 +246,23 @@ void sweep(const transport_block& b, int start, int line, int offset) {
         }
         // At extreme contrast subtraction can round the dimmer trace
         // to zero. Bound it by the smaller of the two cell averages.
-        const V er = q[0], faint = min(el, er);
+        const V faint = min(ul[0], ur[0]);
         left[0] = max(left[0], faint);
         right[0] = max(right[0], faint);
         conserve(left, b.c);
         conserve(right, b.c);
-        const V viscosity = dissipation<spacing>(b, i - stride, i, el, er);
-        hll<axis, face_spacing>(b, first + n * face_stride, left, right, el, er, viscosity, vg);
-        el = er;
+        const V viscosity = dissipation<spacing>(b, i - stride, i, ul, ur);
+        auto h = hll<axis>(left, right, ul[0], ur[0], viscosity, vg, b.c);
+        if (speed > 0.) {
+            // The next face uses this same cell flux, including grid motion.
+            const auto gr = m1<axis, false>(ur, vg, b.c, ur[0]);
+            split_face(h, ul, ur, gl, gr, speed, b.c);
+            gl = gr;
+        }
+        for (int f = 0; f < NRF; ++f)
+            store_lanes<face_spacing>(b.flux[axis][f] + first + n * face_stride, h[f]);
+        ul = ur;
+        ur = after;
         q = next;
         left = carry;
     }

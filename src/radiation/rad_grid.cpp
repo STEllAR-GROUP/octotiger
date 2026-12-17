@@ -387,7 +387,7 @@ void node_server::compute_radiation(real dt, real omega) {
 			// from the children. Keep all moment and depth communications.
 			if (is_refined && !reflux) continue;
 			if (predictor) rgrid.store();
-			rgrid.compute_flux(omega, uniform_chi, depths);
+			rgrid.compute_flux(omega, uniform_chi, depths, this_dt);
 			if (reflux) GET(exchange_rad_flux_corrections());
 			rgrid.advance(this_dt, beta);
 			if (inject) {
@@ -541,7 +541,7 @@ public:
 } // namespace
 #endif
 
-void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
+void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths, real dt) {
 	PROFILE();
 	const auto c = physcon().c / opts().clight_retard;
 	if (!flux) {
@@ -564,6 +564,8 @@ void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths) {
 	b.x[1] = X[1].data();
 	b.omega = omega;
 	b.c = c;
+	// The corrector averages a full Euler step with the stored state.
+	b.packet_speed = dt > 0. ? dx / (NDIM * dt) : 0.;
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
 	if (opts().rad_kernel == "cuda") {
 		using namespace octotiger::radiation;

@@ -23,15 +23,19 @@ U temperature(U rho, U e, U mmw) {
 // The opacity fits take density in g/cm^3 and temperature in Kelvin.
 // Convert their inverse lengths back to the grid's inverse length unit.
 template<class U>
-U kappa_R(U rho, U e, U mmw, real X, real Z) {
+U kappa_R(U rho, U e, U mmw, real X, real Z, U* scattering = nullptr) {
+	if (scattering) *scattering = U(0.);
 	if (opts().problem == MARSHAK) {
 		return MARSHAK_OPAC;
 	}
 	const auto p = opts().problem;
 	if (radiation_shock(p)) return rho * shock_opacity;
 	if (static_radiation(p)) {
-		return p == RADIATION_GAUSSIAN_PULSE ? U(radiation_static::gaussian_chi) :
+		const U extinction = p == RADIATION_GAUSSIAN_PULSE ? U(radiation_static::gaussian_chi) :
 			rho * radiation_static::sphere_extinction(1.);
+		if (scattering) *scattering = p == RADIATION_GAUSSIAN_PULSE ? extinction :
+			extinction * (1. - radiation_static::absorption_fraction(p));
+		return extinction;
 	}
 	const U T = temperature(rho, e, mmw);
 	const real cm = opts().code_to_cm;
@@ -40,6 +44,7 @@ U kappa_R(U rho, U e, U mmw, real X, real Z) {
 	const U f2 = U(1.0) + std::pow(T / U(4.5e+8), U(0.86));
 	const U k_ff_bf = U(4.0e+25) * (U(1) + X) * (Z + U(0.001)) * rho_cgs * POWER(SQRT(INVERSE(T)), U(7));
 	const U k_T = (U(1.0) + X) * U(0.2) * T * T / (f1 * f2);
+	if (scattering) *scattering = (cm * rho_cgs) * k_T;
 	return (cm * rho_cgs) * (k_ff_bf + k_T);
 }
 

@@ -115,14 +115,11 @@ a different timing regime.
 
 The [mixed-frame source solve](../marshak/PD-ARS.md#mixed-frame-coupling-through-second-order-in-vc)
 includes the quadratic velocity terms needed in dynamic diffusion.
-It brackets final radiation energy directly and retains
-the accepted moments and heat. When a trial has |F| > c E, the source
-limits flux and applies the opposite impulse to the gas. It charges the
-additional kinetic work to radiation as an elastic exchange. This last
-step is a numerical closure choice. The local limiter count is logged at
-powers of two. Covered cells receive restricted moments and never supply
-a second implicit gas solve. Source tests include cold absorption, an
-absorbing beam, and elastic recoil in very dilute gas.
+It brackets final radiation energy directly. The gas receives only
+the energy and momentum exchanged by the physical source. A shared
+[face correction](../marshak/PD-ARS.md#conservative-face-correction)
+handles unsafe transport fluxes before the matter solve. Covered cells
+receive restricted moments and never supply a second implicit gas solve.
 
 The original split-solver runs kept the default dual-energy switches. At 0.025 s
 on MrCharlie the standard run reached 8.89e7 K, while the tracer control
@@ -132,32 +129,23 @@ curve would also need to distinguish the artificial filler from stellar
 material. The checker splits cells by which supplies at least half the
 mass, assigning ties to filler.
 
-### Open physics review — recoil from the M1 flux limiter
+### Grey opacity and the atmosphere
 
-**The elastic treatment of the limiter impulse remains unvalidated.**
-When an implicit trial exceeds `|F| = c E`, the
-[shared source solver](../../octotiger/radiation/source_solve.hpp) reduces the
-flux magnitude and transfers the corresponding momentum to the gas.
-Commit `589c35bb2` assigns the extra kinetic work to radiation. This
-changes the source equations whenever the limiter activates.
+The stellar fits give χ_P / χ_R,abs ≈ 30 for a carbon–oxygen core.
+In cold gas at rest the implicit energy can then decay faster than the
+flux, driving a beam beyond |F| = c E. The [flux mean](../marshak/PD-ARS.md#flux-mean-in-the-material-source)
+raises momentum absorption for an incident anisotropic field when
+absorption exceeds emission. Scattering still adds to momentum extinction.
+The source no longer clips the solved flux or assigns extra kinetic
+work to the gas. An inadmissible solution triggers a local retry with
+a common absorption mean, followed by a hard error if necessary.
 
-Even at rest, for fixed temperature, a backward Euler source step gives
-E′ = (E + k_P aᵣ T⁴)/(1 + k_P) and F′ = F/(1 + k_R), with k = c Δt χ.
-For sufficiently weak emission and k_P > k_R, a realizable input
-can therefore yield |F′| > c E′. Adding the velocity terms preserves
-moving LTE but cannot remove this static source of limiter activations.
-
-The original level-3 carbon run failed at step 28. At a density of
-1.19e-12 g/cm³, the impulse drove the selected gas heat from 27.69 to
-−12.58 erg/cm³. The [elastic recoil test](../marshak/implicit.cpp)
-checks the accounting under the chosen assumption. Whether a numerical
-flux correction should impart that impulse to the gas is still open.
-
-Before interpreting atmospheric acceleration or luminosity, trace the
-first violation through the transport stages and the unconstrained source
-update. Measure the momentum and work due solely to limiting, separately
-for stellar material and filler, and compare with a discretization that
-preserves the flux bound without this correction.
+This is a grey model. Its effect on atmospheric acceleration and luminosity
+needs a spectral comparison. The [source tests](../marshak/implicit.cpp)
+check cold and emitting beams, scattering, motion and conservation.
+The [IMEX tests](../marshak/imex.cpp) check the diffusive response in
+both stages. A successful evolution does not resolve the separate gas
+energy issue described above.
 
 ## Level 4 with carbon–oxygen cores and helium envelopes
 

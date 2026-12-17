@@ -22,7 +22,6 @@ __global__ void exchange(double* data, constants pc) {
 #pragma unroll
     for (int d = 0; d < 3; ++d) data[(new_fx + d) * cells + i] = y.F[d];
     data[new_heat * cells + i] = y.internal;
-    data[scale * cells + i] = y.limiter;
 }
 } // namespace
 

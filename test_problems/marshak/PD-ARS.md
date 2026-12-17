@@ -38,29 +38,29 @@ Hydro and gravity retain their separate update.
 The [shared source solve](../../octotiger/radiation/source_solve.hpp)
 uses the mixed-frame terms in [He et al., equations 3 and 4](https://arxiv.org/pdf/2404.08247#page=2).
 We set the energy mean equal to the Planck mean χ_P. Coherent scattering
-contributes only to the comoving momentum extinction χ_R, as in
+contributes only to the comoving momentum extinction χ_F, as in
 [Sądowski et al., equation 17](https://arxiv.org/pdf/1212.5050#page=3).
 With q = F/c, β = v/c, g = β·q, and B = aᵣ T⁴, the lab-frame *radiation*
 sources expanded through quadratic order are
 
-    S_E/c = χ_P (B − E) (1 + β²/2) + (2 χ_P − χ_R) g
-          + (χ_R − χ_P) (β² E + β·P·β)
-    S_q/c = −χ_R (1 + β²/2) q + χ_R P·β
-          + [χ_P B + (χ_R − χ_P) (E − 2 g)] β
+    S_E/c = χ_P (B − E) (1 + β²/2) + (2 χ_P − χ_F) g
+          + (χ_F − χ_P) (β² E + β·P·β)
+    S_q/c = −χ_F (1 + β²/2) q + χ_F P·β
+          + [χ_P B + (χ_F − χ_P) (E − 2 g)] β
 
 For Levermore M1, W = (2 E + √(4 E² − 3 |q|²))/3 and
 P = (W − E) I + qq/W. To preserve the cancellation in moving LTE, the
 code factors the four-force before expanding the Lorentz factors. Set
 
     t = 1 − g/W
-    J = (1 + β²) t (g − W β²)
-    S_E/c = (1 + β²/2) [χ_P (B − E + g + J) − χ_R J]
-    S_q/c = β S_E/c − (1 + β²/2) χ_R t (q − W β)
+    D = (1 + β²) t (g − W β²)
+    S_E/c = (1 + β²/2) [χ_P (B − E + g + D) − χ_F D]
+    S_q/c = β S_E/c − (1 + β²/2) χ_F t (q − W β)
 
 The products retain some higher-order terms. These are Newtonian gas
 equations with mixed-frame radiation. In a uniform boosted blackbody,
 q = W β and E − g = B, so both sources vanish even for unequal means.
-The old energy source left a spurious 4 c B (χ_P − χ_R) β²/3 at leading
+The old energy source left a spurious 4 c B (χ_P − χ_F) β²/3 at leading
 order in this state.
 
 At each trial energy, momentum conservation gives the updated velocity.
@@ -75,10 +75,51 @@ If a trial fails to converge, that cell retries the entire bracket in the
 scalar solver with up to 64 momentum iterations per trial. The solver
 stops with a diagnostic if the scalar solve fails to converge.
 
-The first eight energy trials use bracketed linear interpolation where
-possible, followed by bisection. The separate [flux limiter recoil](../dwd_m1/README.md#open-physics-review--recoil-from-the-m1-flux-limiter)
-remains a numerical assumption. The prescribed stationary Marshak
-benchmark retains its original source treatment and bisection sequence.
+In thin gas with E ≫ ρ c², testing complete absorption can imply a
+relativistic trial velocity even when the physical exchange is tiny.
+Start the energy bracket within twice the initial residual, subject
+to floating-point resolution and available energy. The scalar solver
+expands this distance as needed. The first eight energy trials use
+bracketed linear interpolation where possible, followed by bisection.
+The prescribed stationary Marshak benchmark retains its full bracket
+and bisection sequence.
+
+## Flux mean in the material source
+
+For a fixed temperature and stationary gas let k = c Δt χ, r = B/E
+and f = |F|/(c E) at stage entry. Backward Euler gives
+
+    f_out = f (1 + k_P) / [(1 + k_F) (1 + r k_P)].
+
+For cold gas with k_P > k_F this can exceed one even for a causal
+input. Our grey model for stellar material sets
+
+    χ_F = χ_s + max(χ_R,abs, f₀ χ_P max(0, 1 − B/J)).
+
+Here χ_s is the scattering extinction and χ_R,abs is the absorbing part
+of the Rosseland extinction. J and f₀ are the incoming energy and
+reduced flux in the gas frame. With p = W − E, the M1 boost gives
+
+    J + p = (W − g)² / [(1 − β²) W]
+    f₀² = (J + p) (J − 3p) / J².
+
+The solver freezes this flux mean at the start of each implicit stage.
+For 0 ≤ r ≤ 1 in the stationary example, the denominator in f_out
+is at least 1 + [r + f (1 − r)] k_P ≥ f (1 + k_P).
+For r ≥ 1 emission alone suffices. Near thermal equilibrium or at low
+reduced flux the drag returns to the Rosseland value. The transport
+depth, trapped pressure estimate and prescribed benchmark opacities
+are unchanged. [Vaytet et al., Appendix A](https://arxiv.org/pdf/1303.1385#page=16)
+also use reduced flux to transition between opacity means. The specific
+emission-dependent bound here is a modelling choice.
+
+In moving gas with evolving temperature the stationary argument is
+insufficient. If a candidate solution exceeds the cone by more than
+a relative 10⁻¹², retry the cell from its original state with
+χ_F = χ_s + χ_P. Stop if the new solution still violates the bound.
+For off-cone trial energies only, evaluate the closure at the streaming
+boundary. Neither trial evaluation nor acceptance rescales the solved
+moments or applies a separate impulse to the gas.
 
 ## Spatial diffusion
 
@@ -133,6 +174,33 @@ one additional optical depth per face cell. The fine block uses its own
 cell width on both sides of the face. The second stage reuses the same
 face weights. Uniform-opacity Marshak runs need no additional data.
 Only the interior radiation moments are saved across stages.
+
+## Conservative face correction
+
+Both stages use the full substep h for the explicit Euler part. For
+each face let U = (E,F), G be the physical normal flux at the cell
+average including mesh motion, and H be the candidate shared HLL flux.
+Define S = Δx/(3h), A = S U_L + G_L and B = S U_R − G_R. Keep H
+if both A − 2H and B + 2H have nonnegative energy and |F| ≤ c E.
+Otherwise form a shared flux from
+
+    z = clamp(2 H_E, −B_E, A_E)
+    θ = (A_E − z) / (A_E + B_E)
+    2 H_new = A − θ (A + B).
+
+For zero total energy use zero flux. The split keeps the original energy
+transfer whenever it fits, and assigns both sides nonnegative multiples
+of A + B. At the transport CFL bound S ≥ c + |v_grid,n|, A and B are
+causal for causal inputs. The six contributions to a cell on a uniform
+mesh sum to 6 S times its forward Euler update. The corrector averages
+this update with the initial state. Each face transfer enters its two
+neighbors with opposite signs. No gas impulse is involved.
+
+This is a local construction motivated by
+[convex limiting for M1](https://arxiv.org/abs/2509.07689). The argument
+does not cover a coarse cell receiving several fine fluxes by reflux.
+The correction can change pressure transport at a steep radiation front,
+even on an optically thick mesh. Smooth diffusion is tested separately.
 
 ## Timestep and controls
 

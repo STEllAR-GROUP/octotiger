@@ -128,6 +128,72 @@ bool check_reconstruction() {
     return true;
 }
 
+// Unit beams point in -y, +x and +y in successive columns. PLM gives
+// the middle beam a transverse slope. The raw HLL update leaves it
+// outside the M1 cone even though its reconstructed trace is causal.
+bool check_face_split() {
+    constexpr int mid = RAD_BW + INX / 2;
+    constexpr double dt = 1. / 3.; // S = dx/(3 dt) = c = 1
+    physcon().c = opts().clight_retard = 1.;
+    rad_grid block(1.);
+    block.set_X(coordinates());
+    const auto face = [&](double step) {
+        block.compute_flux(0., 0., nullptr, step);
+        return block.get_flux_restrict({mid, RAD_BW, RAD_BW}, {mid + 1, RAD_BW + 2, RAD_BW + 2}, 0);
+    };
+    for (bool outward : {false, true}) {
+        for (int i = 0; i < RAD_NX; ++i) {
+            const double e = outward && i < mid ? 49. : 1.;
+            const double fx = outward ? (i < mid ? -e : e) : (i == mid - 1 ? 1. : 0.);
+            const double fy = outward ? 0. : (i < mid - 1 ? -1. : i == mid - 1 ? 0. : 1.);
+            for (int j = 0; j < RAD_NX; ++j)
+                for (int k = 0; k < RAD_NX; ++k) {
+                    block.set_field(e, rad_grid::er_i, i, j, k);
+                    block.set_field(fx, rad_grid::fx_i, i, j, k);
+                    block.set_field(fy, rad_grid::fy_i, i, j, k);
+                    block.set_field(0., rad_grid::fz_i, i, j, k);
+                }
+        }
+        if (outward) {
+            // Oppositely directed beams recede from the face. Both
+            // incident packets have zero energy, even at unequal E.
+            for (double h : face(dt)) {
+                if (h != 0.) {
+                    std::cerr << "Nonzero flux between receding beams: " << h << '\n';
+                    return false;
+                }
+            }
+            continue;
+        }
+        block.store();
+        const auto raw = face(0.);
+        const auto h = face(dt);
+        // The two incident packets are (1,1,0)*2 and (1,0,1).
+        // The split keeps the energy transfer and returns a fraction
+        // theta of their sum to the left cell.
+        const double theta = (2. - 2.*raw[0]) / 3.;
+        if (!(std::hypot(1. - dt*raw[1], dt*raw[2]) > 1. - dt*raw[0] &&
+              near(h[0], raw[0]) && near(h[1], 1. - theta) && near(h[2], -0.5*theta) && near(h[3], 0.))) {
+            std::cerr << "Incorrect beam split at the shared face\n";
+            return false;
+        }
+        block.advance(dt, 1.);
+        // The two outer faces have zero physical and numerical flux.
+        for (int i : {mid - 1, mid}) {
+            const auto u = [&](int f) { return block.get_field(f, i, mid, mid); };
+            const bool left = i < mid;
+            const double sign = left ? -1. : 1.;
+            if (!(std::hypot(u(1), u(2), u(3)) <= u(0) &&
+                  near(u(0), 1. + sign*dt*h[0]) && near(u(1), (left ? 1. : 0.) + sign*dt*h[1]) &&
+                  near(u(2), (left ? 0. : 1.) + sign*dt*h[2]) && near(u(3), 0.))) {
+                std::cerr << "Noncausal or nonconservative beam update at i=" << i << '\n';
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool check_amr() {
     // Upper x child, lower y and z. The four coarse x planes have
     // (E,Fx) = (1,0.9), (2,1.95), (4,1.95), (4,1.95) at unit speed.
@@ -170,7 +236,7 @@ bool check_amr() {
         return false;
     }
     fine.store();
-    fine.compute_flux(0.);
+    fine.compute_flux(0., 0., nullptr, 0.01);
     fine.advance(0.01, 1.);
     for (int f = rad_grid::er_i; f <= rad_grid::fz_i; ++f) {
         if (!std::isfinite(fine.get_field(f, edge - 1, mid, mid))) {
@@ -182,7 +248,8 @@ bool check_amr() {
 }
 }
 
-int hpx_main() {
+int hpx_main(int argc, char** argv) {
+    if (argc == 2) opts().rad_kernel = argv[1];
     const double a = 1. / std::sqrt(3.);
     // Reference wave speeds are the extreme eigenvalues of the Jacobian
     // of (Fx, Pxx, Pxy) with respect to (E, Fx, Fy) at unit light speed.
@@ -192,7 +259,7 @@ int hpx_main() {
         check_flux(0., 0.9, 0.08433213620472224, 0., -0.3668906426828734, 0.3668906426828734) &&
         check_flux(0.6, 0.3, 0.5069883721820136, 0.14884717615601167,
             -0.08980427599348773, 0.8269584161942292) &&
-        check_reconstruction() && check_amr();
+        check_reconstruction() && check_face_split() && check_amr();
     hpx::finalize();
     return ok ? 0 : 1;
 }

@@ -68,7 +68,7 @@ struct Material {
 
     void stage(rad_grid& block, double dt, int rk, double chi, const real* depths = nullptr) {
         const double beta = rk == 0 ? 1. : 0.5;
-        block.compute_flux(0., chi, depths);
+        block.compute_flux(0., chi, depths, dt);
         block.advance(dt, beta);
         block.rad_imp(gas, tau, sx, sy, sz, fields[spc_i], beta * dt, rk == 0, rk != 0);
     }
@@ -164,7 +164,7 @@ double streaming_error(double dt) {
     rad_grid block(1.);
     initialize(block, 1., energy, energy);
     for (double beta : {1., 0.5}) {
-        block.compute_flux(0.);
+        block.compute_flux(0., 0., nullptr, dt);
         block.advance(dt, beta);
     }
     const double z = -dt * (2. / 3.);
@@ -188,7 +188,7 @@ bool receding_beam() {
         rad_grid block(1.);
         initialize(block, 1., [=](int x) { return sign*x < 0 ? 1. : 0.25; },
             [=](int x) { return sign*x < 0 ? -0.25 * sign : 0.; });
-        block.compute_flux(0., 1.e6);
+        block.compute_flux(0., 1.e6, nullptr, 1. / 3.);
         block.advance(1. / 3., 1.);
         const auto e = block.get_field(rad_grid::er_i, mid, mid, mid);
         if (!(e > 0.22 && e < 0.222)) {
@@ -200,15 +200,15 @@ bool receding_beam() {
 }
 
 // At a discontinuous, moving radiation front, using only the central
-// pressure flux can impart momentum with too little energy for recoil.
-// Compare the shared interface against the unmodified HLL control.
+// pressure flux can transport momentum without enough radiation energy.
+// Compare the shared interface against the thin HLL control.
 bool moving_front() {
     physcon().c = 1.;
     const auto probe = [](double depth, double flux) {
         rad_grid block(1.);
         initialize(block, 1., [](int x) { return x < 0 ? 1. : 1.e-9; },
             [=](int x) { return x < 0 ? flux : 0.; });
-        block.compute_flux(0., depth);
+        block.compute_flux(0., depth, nullptr, courant);
         block.advance(courant, 1.);
         return block.get_field(rad_grid::er_i, mid, mid, mid);
     };
@@ -285,6 +285,41 @@ bool boosted_equilibrium() {
             }
         }
     }
+    return ok;
+}
+
+// In thermal equilibrium the incident flux, e.g. after a pressure
+// gradient, may exceed c E chi_R/chi_P. Both stages must still damp
+// with chi_R. For uniform flux, (F0 + F1)/(2 + z) = F1 = F0/(1 + z).
+bool equilibrium_drag() {
+    opts().problem = STAR;
+    opts().Z[0] = 1.;
+    const double c = physcon().c = 0x1p16;
+    physcon().kb = 1.;
+    physcon().mh = 2.;
+    physcon().sigma = 0.25; // T = 1, E = 1/c, E/(rho c^2) = 2^-48
+    const double chi = kappa_R(1., 1., 1., 0., 1.);
+    constexpr double z = 1.e5;
+    const double dx = z / (courant * chi);
+    bool ok = kappa_p(1., 1., 1., 0., 1.) > 30. * chi;
+    for (double f0 : {0.01, 0.1}) {
+        rad_grid block(dx);
+        initialize(block, dx, [=](int) { return 1. / c; }, [=](int) { return f0; });
+        Material gas(block, [](int) { return 1.; });
+        for (int stage = 0; stage < 2; ++stage) {
+            gas.stage(block, courant * dx / c, stage, chi);
+            const double e = block.get_field(rad_grid::er_i, mid, mid, mid);
+            const double f = block.get_field(rad_grid::fx_i, mid, mid, mid);
+            const double w = stage == 0 ? 0.5 : 1.;
+            const double ratio = f * (1. + z) / f0;
+            std::cout << "Equilibrium f_in=" << f0 << " stage " << stage
+                      << " F / Rosseland prediction " << ratio << '\n';
+            ok &= std::abs(ratio - 1.) < 2.e-9 && std::abs(c * e - 1.) < 2.e-9
+                && std::abs(gas.gas[hmid] - 1. + w * (e - 1./c)) < 1.e-14
+                && std::abs(gas.sx[hmid] * (c*c) + w * (f - f0)) < 1.e-14;
+        }
+    }
+    opts().Z[0] = 0.;
     return ok;
 }
 
@@ -463,10 +498,10 @@ int hpx_main(int argc, char** argv) {
     opts().dual_energy_sw2 = 0.1;
     grid::set_fgamma(1.5);
     const bool thick = thick_limit(), thin = thin_limit(), positive = receding_beam() && moving_front(), conserved = exchange();
-    const bool boosted = boosted_equilibrium(), moving = moving_diffusion(), relaxation = source_relaxation();
+    const bool boosted = boosted_equilibrium(), drag = equilibrium_drag(), moving = moving_diffusion(), relaxation = source_relaxation();
     const bool acoustic = acoustic_limit();
     hpx::finalize();
-    return acoustic && thick && thin && positive && conserved && boosted && moving && relaxation ? 0 : 1;
+    return acoustic && thick && thin && positive && conserved && boosted && drag && moving && relaxation ? 0 : 1;
 }
 
 int main(int argc, char** argv) {

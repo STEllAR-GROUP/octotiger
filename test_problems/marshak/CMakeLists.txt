@@ -30,7 +30,7 @@ add_hpx_executable(marshak_kernels_test
 target_compile_options(marshak_kernels_test PRIVATE ${marshak_arch_options})
 list(APPEND marshak_targets marshak_kernels_test)
 function(check_m1_kernels backend label)
-  set(cases kernels implicit)
+  set(cases kernels implicit transport)
   if(TARGET marshak_imex_test)
     list(APPEND cases imex)
   endif()

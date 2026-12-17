@@ -9,7 +9,65 @@ unchanged external file `octotiger-testdata/marshak.silo` still supplies
 the other fields and mesh. Its SHA-256 is
 `44ea1b592dccc4805f938f84fd43cf39d20d4152b994e7e9cb991396463eaa1f`.
 
-## Current regression
+## Conservative M1 face correction
+
+The new profile differs from `862a71b51` because of the
+[shared face correction](PD-ARS.md#conservative-face-correction).
+The old profile reflects the unrestricted HLL pressure flux at the
+steep front. Even if a cell receives enough energy from its other
+faces, an individual face can transport too much momentum for its
+energy budget. The new split uses one flux for both neighbors. It
+retains the energy transfer when possible and produces two admissible
+contributions. The [beam test](transport.cpp) checks the split against
+hand-computed fluxes and confirms equal and opposite transfers.
+
+On MrCharlie both revisions used GCC 13, Release, FP contraction off,
+8³ interiors and the same level-2 input at t = 1 with four HPX threads.
+The scalar run used the prescribed stationary opacity and bisection
+sequence. To reproduce the original comparison, put the original
+`test_problems/marshak/profile.dat` from `862a71b51` in both trees,
+then repeat with the new profile on the new revision.
+
+~~~sh
+cmake --build "$BUILD" --target radiation_tests
+OMP_NUM_THREADS=1 taskset -c 0-11 ctest --test-dir "$BUILD" -V -R '^test_problems.cpu.marshak.diff$'
+~~~
+
+The criterion was unchanged at |new − ref| > 1e−12 (1 + |new| + |ref|).
+Each entry gives mismatches out of 32,768 zones and maximum absolute
+difference against the original profile.
+
+| Field | Original | New | New solver with only the face check disabled |
+| --- | ---: | ---: | ---: |
+| egas | 0 / 0 | 7,168 / 0.00102600 | 0 / 0 |
+| tau | 0 / 0 | 9,216 / 0.000504823 | 0 / 0 |
+| er | 0 / 0 | 7,168 / 0.00102318 | 0 / 0 |
+| fx | 0 / 0 | 7,168 / 0.000141818 | 0 / 0 |
+
+For the control build change only `const double speed = b.packet_speed;`
+in `src/radiation/transport_simd.cpp` to `const double speed = 0.;`
+and rebuild the library. Run the same scalar executable and profile
+checker from an empty output directory.
+
+~~~sh
+OMP_NUM_THREADS=1 taskset -c 0-11 "$BUILD/octotiger" --hpx:threads=4 --hpx:bind=none \
+  --config_file="$SOURCE/test_problems/marshak/marshak.ini"
+"$BUILD/test_problems/marshak/marshak_profile_test" "$OLD_PROFILE" final.silo.data/0.silo
+~~~
+
+Disabling the face correction alone recovered the original profile
+byte for byte. With the correction enabled, the relative L1 changes
+were 0.07486% for er and 0.08568% for fx. All transverse copies
+of each new profile value agreed exactly. We saved the 32 rows with
+17 significant digits. The rerun
+passed both the new profile and the unchanged external SILO comparison.
+This is a regression reference for the discrete update. The independent
+diffusion checks at cell depth 10,000 still give ratios to c/(3χ)
+of 0.999268 on the slope, 0.999709 at a center maximum and 0.999861 at
+a face maximum. These smooth profiles do not measure the accuracy of
+the steep front.
+
+## Removal of optional integrators and reconstructions
 
 Radiation uses van Leer PLM and PD-ARS. For two substeps starting at
 0.05 with length 0.05 the [boundary test](boundary.cpp) samples at
