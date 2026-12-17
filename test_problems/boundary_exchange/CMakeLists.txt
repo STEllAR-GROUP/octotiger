@@ -31,3 +31,21 @@ if(HPX_WITH_NETWORKING AND HPX_WITH_PARCELPORT_TCP)
       PROCESSORS 6 RUN_SERIAL TRUE TIMEOUT 120 LABELS "cpu;boundary_exchange;distributed")
   endif()
 endif()
+
+# GPU hydro alone leaves boundary interpolation on the CPU.
+function(add_analytic_boundary_test name backend kernel)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${kernel}")
+  add_test(NAME ${name}
+    COMMAND ${CMAKE_COMMAND} -DSOLVER=$<TARGET_FILE:octotiger> -DKERNEL=${kernel}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/analytic.cmake)
+  set_tests_properties(${name} PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${kernel}"
+    PROCESSORS 3 TIMEOUT 120 LABELS "${backend};boundary_exchange")
+endfunction()
+
+if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+  add_analytic_boundary_test(boundary_exchange.analytic cpu AMR_OPTIMIZED)
+  if(OCTOTIGER_WITH_CUDA)
+    add_analytic_boundary_test(test_problems.gpu.boundary_exchange.amr_cuda gpu AMR_CUDA)
+  endif()
+endif()

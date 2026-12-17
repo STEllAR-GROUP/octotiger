@@ -282,13 +282,18 @@ static void check_tree(bool direct, bool legacy, bool distributed) {
         std::fill(field.begin(), field.end(), 1.);
     }
     auto regrid = [&] { return root->regrid(id, 0., -1., false, false); };
-    if (regrid().leaf != 8) throw std::runtime_error("Expected eight level-one leaves");
+    const auto uniform = regrid();
+    if (uniform.leaf != 8) throw std::runtime_error("Expected eight level-one leaves");
+    check(uniform.amr_bnd == 0, "Physical boundaries counted as AMR interfaces");
     // Octant 1 moves from position 2 to 10, crossing localities in the TCP test.
     {
         auto p = node_registry::get(node_location{}.get_child(1)).get_ptr().get();
         p->get_hydro_grid().get_rad_grid()->set_field(42., rad_grid::er_i, RAD_BW, RAD_BW, RAD_BW);
     }
-    if (regrid().leaf != 15) throw std::runtime_error("Expected only octant zero to split");
+    const auto mixed = regrid();
+    if (mixed.leaf != 15) throw std::runtime_error("Expected only octant zero to split");
+    // Each of the three internal faces of the split octant has four fine neighbors.
+    check(mixed.amr_bnd == 12, "Wrong number of coarse-fine interfaces");
     on_all<exchange_boundaries_action>(true);
     auto parent = node_registry::get(node_location{}.get_child(0)).get_ptr().get();
     auto rad = parent->get_hydro_grid().get_rad_grid();
