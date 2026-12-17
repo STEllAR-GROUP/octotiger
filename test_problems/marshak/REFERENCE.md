@@ -11,7 +11,7 @@ the other fields and mesh. Its SHA-256 is
 
 ## Conservative M1 face correction
 
-The new profile differs from `862a71b51` because of the
+The profile in `ad2b43c48` differs from `862a71b51` because of the
 [shared face correction](PD-ARS.md#conservative-face-correction).
 The old profile reflects the unrestricted HLL pressure flux at the
 steep front. Even if a cell receives enough energy from its other
