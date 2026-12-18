@@ -6,6 +6,7 @@ import json
 import math
 import sys
 from collections import defaultdict
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
@@ -63,7 +64,9 @@ def main():
                for path in (args.initial, args.previous, args.corrected)]
     shells = defaultdict(lambda: np.zeros(6))
     times = None
-    for blocks in zip(*streams, strict=True):
+    for blocks in zip_longest(*streams):
+        if any(block is None for block in blocks):
+            raise ValueError('Checkpoints have different leaf counts')
         if len({key for key, _ in blocks}) != 1:
             raise ValueError('Checkpoints have different leaf IDs')
         leaf_times = tuple(block['time_s'] for _, block in blocks)
