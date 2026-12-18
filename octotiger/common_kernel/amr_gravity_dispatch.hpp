@@ -6,13 +6,13 @@
 namespace octotiger::fmm::amr_gravity {
 
 struct boundary_input {
-    plan const *pairs;
-    real const *packed_masses;
+    const plan* pairs;
+    const real* packed_masses;
     bool target_is_fine;
 };
 
-OCTOTIGER_EXPORT void apply_boundaries(std::vector<boundary_input> const &inputs, real leaf_dx,
-                                       std::vector<expansion> &local);
+OCTOTIGER_EXPORT void apply_boundaries(const std::vector<boundary_input>& inputs,
+    real leaf_dx, fmm_field<20>& local);
 
 OCTOTIGER_EXPORT void clear_device_plans();
 

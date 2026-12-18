@@ -3,28 +3,6 @@
 //  Distributed under the Boost Software License, Version 1.0. (See accompanying
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <fstream>
-#include <iostream>
-#include <limits>
-#include <mutex>
-#include <streambuf>
-
-#include <hpx/async_combinators/when_all.hpp>
-#include <hpx/include/performance_counters.hpp>
-#include <hpx/include/lcos.hpp>
-#include <hpx/include/util.hpp>
-#include <sys/stat.h>
-#if !defined(_MSC_VER)
-#include <unistd.h>
-#endif
-
-#ifdef HPX_HAVE_APEX
-#include <apex_api.hpp>
-#endif
-
 #include "octotiger/defs.hpp"
 #include "octotiger/future.hpp"
 #include "octotiger/node_registry.hpp"
@@ -41,6 +19,26 @@
 
 #include "octotiger/unitiger/hydro_impl/hydro_boundary_exchange.hpp"
 
+#include <hpx/async_combinators/when_all.hpp>
+#include <hpx/include/performance_counters.hpp>
+#include <hpx/include/lcos.hpp>
+#include <hpx/include/util.hpp>
+
+#include <algorithm>
+#include <array>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <mutex>
+#include <streambuf>
+#include <sys/stat.h>
+#if !defined(_MSC_VER)
+#include <unistd.h>
+#endif
+
+#ifdef HPX_HAVE_APEX
+#include <apex_api.hpp>
+#endif
 HPX_REGISTER_COMPONENT(hpx::components::managed_component<node_server>, node_server);
 
 hpx::mutex node_server::node_count_mtx;
@@ -595,15 +593,39 @@ node_server::node_server(const node_location &_my_location, integer _step_num, b
 }
 
 namespace {
+integer octant_offset(const geo::octant& ci) {
+	return (ci.get_side(XDIM) * INX * INX + ci.get_side(YDIM) * INX +
+		ci.get_side(ZDIM)) * (INX / 2);
+}
+
+// Each octant is contiguous in z, in both the child payload and the parent block.
+template <integer SrcWidth, integer DstWidth, std::size_t Components>
+void copy_octant(const fmm_field<Components>& src, integer src_offset,
+		fmm_field<Components>& dst, integer dst_offset) {
+	assert(src.components() == dst.components());
+	for (std::size_t c = 0; c < src.components(); ++c) {
+		const real* from = src.component(c) + src_offset;
+		real* to = dst.component(c) + dst_offset;
+		for (integer x = 0; x < INX / 2; ++x) {
+			for (integer y = 0; y < INX / 2; ++y) {
+				std::copy_n(from + (x * SrcWidth + y) * SrcWidth, INX / 2,
+					to + (x * DstWidth + y) * DstWidth);
+			}
+		}
+	}
+}
+}
+
+namespace {
 namespace amr = octotiger::fmm::amr_gravity;
 
-amr_mass_packet pack_gravity_masses(std::vector<real> const & masses,
-		std::vector<amr::cell_index> const & cells, amr::cell_index const * wire_index = nullptr) {
-	amr_mass_packet packet(cells.size());
-	for (size_t i = 0; i < cells.size(); ++i) {
-		auto const index = wire_index ? wire_index[cells[i]] : cells[i];
+fmm_field<1> pack_gravity_masses(const std::vector<real>& masses,
+		const std::vector<amr::cell_index>& cells, const amr::cell_index* wire_index = nullptr) {
+	fmm_field<1> packet(cells.size());
+	for (std::size_t i = 0; i < cells.size(); ++i) {
+		const auto index = wire_index ? wire_index[cells[i]] : cells[i];
 		assert(index < masses.size());
-		packet[i] = masses[index];
+		packet.data()[i] = masses[index];
 	}
 	return packet;
 }
@@ -614,7 +636,7 @@ template <class F>
 void for_open_children(geo::direction parent_to_coarse, F&& visit) {
 	for (auto ci : geo::octant::full_set()) {
 		if (gravity_child_touches(ci, parent_to_coarse)) {
-			auto const & pairs = amr::get_plan(parent_to_coarse.flip(), ci);
+			const auto& pairs = amr::get_plan(parent_to_coarse.flip(), ci);
 			if (!pairs.coarse_cells.empty()) visit(ci, pairs);
 		}
 	}
@@ -625,17 +647,17 @@ void for_gravity_aunts(std::uint32_t mask, geo::octant ci, F&& visit) {
 	if (!mask) return;
 	for (auto dir : geo::direction::full_set()) {
 		if (mask & gravity_direction_bit(dir)) {
-			auto const & pairs = amr::get_plan(dir.flip(), ci);
+			const auto& pairs = amr::get_plan(dir.flip(), ci);
 			if (!pairs.coarse_cells.empty()) visit(pairs);
 		}
 	}
 }
 
-void forward_coarse_masses(grid& owner, geo::direction dir, std::vector<real> const & masses,
+void forward_coarse_masses(grid& owner, geo::direction dir, const std::vector<real>& masses,
 		std::vector<amr_mass_packets>& child_packets) {
 	// A local peer lends the complete field. An off-locality peer sends only
 	// boundary cells in interaction-list order.
-	amr::cell_index const * wire_index = nullptr;
+	const amr::cell_index* wire_index = nullptr;
 	if (masses.size() != G_N3) {
 		struct indices {
 			std::once_flag initialized;
@@ -644,19 +666,17 @@ void forward_coarse_masses(grid& owner, geo::direction dir, std::vector<real> co
 		static indices cache[geo::direction::count()];
 		auto& map = cache[dir];
 		std::call_once(map.initialized, [&] {
-			auto const & list = owner.get_ilist_n_bnd(dir);
+			const auto& list = owner.get_ilist_n_bnd(dir);
 			assert(list.size() == masses.size());
 			map.values.resize(G_N3);
 #ifndef NDEBUG
 			std::fill(map.values.begin(), map.values.end(), std::numeric_limits<amr::cell_index>::max());
 #endif
-			for (size_t i = 0; i < list.size(); ++i) {
-				map.values[list[i].second] = i;
-			}
+			for (std::size_t i = 0; i < list.size(); ++i) map.values[list[i].second] = i;
 		});
 		wire_index = map.values.data();
 	}
-	for_open_children(dir, [&](auto ci, auto const & pairs) {
+	for_open_children(dir, [&](auto ci, const auto& pairs) {
 		child_packets[ci].push_back(pack_gravity_masses(masses, pairs.coarse_cells, wire_index));
 	});
 }
@@ -670,15 +690,12 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
   auto timer = apex::start("gravity_solver");
 #endif
 
-	future<void> parent_fut;
 	if (energy_account) {
 		grid_ptr->egas_to_etot();
 	}
 	multipole_pass_type m_out;
 	std::vector<amr_mass_packets> child_packets;
 	if (gravity_leaf_neighbors) child_packets.resize(NCHILD);
-	m_out.first.resize(INX * INX * INX);
-	m_out.second.resize(INX * INX * INX);
 
 #ifdef HPX_HAVE_APEX
   auto step_1_timer = apex::start("gravity_solver_step1");
@@ -690,34 +707,30 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 
 	if (is_refined) {
+		m_out.first.resize(INX * INX * INX, opts().fmm_source_components());
+		if (type == RHO) {
+			m_out.second.resize(INX * INX * INX);
+		}
 		std::array<future<void>, geo::octant::count()> futs;
 		integer index = 0;
 		for (auto &ci : geo::octant::full_set()) {
 			future<multipole_pass_type> m_in_future = child_gravity_channels[ci].get_future();
 
-			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, &child_packets, ci](future<multipole_pass_type> &&fut) {
-				const integer x0 = ci.get_side(XDIM) * INX / 2;
-				const integer y0 = ci.get_side(YDIM) * INX / 2;
-				const integer z0 = ci.get_side(ZDIM) * INX / 2;
+			futs[index++] = m_in_future.then(hpx::annotated_function([&m_out, &child_packets, ci, type](future<multipole_pass_type> &&fut) {
+				const integer offset = octant_offset(ci);
 				auto m_in = fut.get();
 				if (!child_packets.empty()) child_packets[ci] = std::move(m_in.near_masses);
-				for (integer i = 0; i != INX / 2; ++i) {
-					for (integer j = 0; j != INX / 2; ++j) {
-						for (integer k = 0; k != INX / 2; ++k) {
-							const integer ii = i * INX * INX / 4 + j * INX / 2 + k;
-							const integer io = (i + x0) * INX * INX + (j + y0) * INX + k + z0;
-							m_out.first[io] = m_in.first[ii];
-							m_out.second[io] = m_in.second[ii];
-						}
-					}
+				copy_octant<INX / 2, INX>(m_in.first, 0, m_out.first, offset);
+				if (type == RHO) {
+					copy_octant<INX / 2, INX>(m_in.second, 0, m_out.second, offset);
 				}
 			}, "node_server::compute_fmm::gather_from::child_gravity_channels"));
 		}
 		wait_all_and_propagate_exceptions(std::move(futs));
-		m_out = grid_ptr->compute_multipoles(type, &m_out);
+		m_out = grid_ptr->compute_multipoles(type, std::move(m_out));
 	} else {
 		m_out = grid_ptr->compute_multipoles(type);
-		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](auto const & pairs) {
+		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](const auto& pairs) {
 			m_out.near_masses.push_back(pack_gravity_masses(grid_ptr->get_mon(), pairs.fine_cells));
 		});
 	}
@@ -736,7 +749,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 				const bool is_local = neighbors[dir].is_local();
 				auto data = grid_ptr->get_gravity_boundary(dir, is_local);
 				if (gravity_leaf_neighbors & gravity_direction_bit(dir)) {
-					for_open_children(dir, [&](auto ci, auto const &) {
+					for_open_children(dir, [&](auto ci, const auto&) {
 						data.near_masses.push_back(std::move(child_packets[ci].at(next_packet[ci]++)));
 					});
 				}
@@ -756,6 +769,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	// all neighbors and placeholder for yourself
 	bool contains_multipole = false;
 	std::vector<neighbor_gravity_type> all_neighbor_interaction_data;
+	all_neighbor_interaction_data.reserve(geo::direction::count());
 	for (geo::direction const &dir : geo::direction::full_set()) {
 		if (!neighbors[dir].empty()) {
 			all_neighbor_interaction_data.push_back(neighbor_gravity_channels[dir].get_future(gcycle).get());
@@ -781,21 +795,25 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	/* new-style interaction calculation */
 
 	// Get all input structures we need as input
-	std::vector<multipole> &M_ptr = grid_ptr->get_M();
+	auto &M_ptr = grid_ptr->get_M();
 	std::vector<real> &mon_ptr = grid_ptr->get_mon();
-	std::vector<std::shared_ptr<std::vector<space_vector>>> &com_ptr = grid_ptr->get_com_ptr();
+	auto &com_ptr = grid_ptr->get_com_ptr();
 
 	// initialize to zero
-	std::vector<expansion> &L = grid_ptr->get_L();
-	std::vector<space_vector> &L_c = grid_ptr->get_L_c();
-	std::fill(std::begin(L), std::end(L), ZERO);
-	std::fill(std::begin(L_c), std::end(L_c), ZERO);
+	auto &L = grid_ptr->get_L();
+	auto &L_c = grid_ptr->get_L_c();
+	L.fill(0.0);
+	if (type == RHO) {
+		L_c.fill(0.0);
+	}
 
 	// Check if we are a multipole
 #ifdef HPX_HAVE_APEX
   auto step_2_timer = apex::start("gravity_solver_step2");
 #endif
-	if (!grid_ptr->get_leaf()) {
+	if (opts().fmm_expansion_degree >= 4) {
+		grid_ptr->compute_higher_order_interactions(type, all_neighbor_interaction_data);
+	} else if (!grid_ptr->get_leaf()) {
 		// Input structure, needed for multipole-monopole interactions
 		std::array<real, NDIM> Xbase = {
 		grid_ptr->get_X()[0][hindex(H_BW, H_BW, H_BW)],
@@ -812,9 +830,7 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
   apex::stop(step_2_timer);
 #endif
 
-	for (auto& packets : child_packets) {
-		packets.clear();
-	}
+	for (auto& packets : child_packets) packets.clear();
 	std::vector<amr::boundary_input> near;
 	// Move each owned packet before releasing locally borrowed same-level fields.
 	amr_mass_packets near_storage;
@@ -827,8 +843,8 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 		if (gravity_leaf_neighbors & gravity_direction_bit(dir))
 			forward_coarse_masses(*grid_ptr, dir, *data.m, child_packets);
 		if (!data.near_masses.empty()) {
-			size_t i = 0;
-			for_open_children(dir.flip(), [&](auto, auto const & pairs) {
+			std::size_t i = 0;
+			for_open_children(dir.flip(), [&](auto, const auto& pairs) {
 				near_storage.push_back(std::move(data.near_masses.at(i++)));
 				assert(near_storage.back().size() == pairs.fine_cells.size());
 				near.push_back({&pairs, near_storage.back().data(), false});
@@ -839,19 +855,20 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 	}
 	all_neighbor_interaction_data.clear();
 
-	expansion_pass_type l_in;
 	if (my_location.level() != 0) {
-		l_in = parent_gravity_channel.get_future().get();
-		size_t i = 0;
-		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](auto const & pairs) {
-			auto const & masses = l_in.near_masses.at(i++);
+		auto l_in = parent_gravity_channel.get_future().get();
+		std::size_t i = 0;
+		for_gravity_aunts(gravity_aunts, my_location.get_child_index(), [&](const auto& pairs) {
+			const auto& masses = l_in.near_masses.at(i++);
 			assert(masses.size() == pairs.coarse_cells.size());
 			near.push_back({&pairs, masses.data(), true});
 		});
 		assert(i == l_in.near_masses.size());
 		if (!near.empty()) amr::apply_boundaries(near, grid_ptr->get_dx(), L);
+		grid_ptr->compute_expansions_in_place(type, &l_in);
+	} else {
+		grid_ptr->compute_expansions_in_place(type);
 	}
-	const expansion_pass_type ltmp = grid_ptr->compute_expansions(type, my_location.level() == 0 ? nullptr : &l_in);
 
 	if (is_refined) {
 		for (auto const &ci : geo::octant::full_set()) {
@@ -861,20 +878,14 @@ void node_server::compute_fmm(gsolve_type type, bool energy_account, bool aonly)
 			if (type == RHO) {
 				l_out.second.resize(INX * INX * INX / NCHILD);
 			}
-			const integer x0 = ci.get_side(XDIM) * INX / 2;
-			const integer y0 = ci.get_side(YDIM) * INX / 2;
-			const integer z0 = ci.get_side(ZDIM) * INX / 2;
-			for (integer i = 0; i != INX / 2; ++i) {
-				for (integer j = 0; j != INX / 2; ++j) {
-					for (integer k = 0; k != INX / 2; ++k) {
-						const integer io = i * INX * INX / 4 + j * INX / 2 + k;
-						const integer ii = (i + x0) * INX * INX + (j + y0) * INX + k + z0;
-						l_out.first[io] = ltmp.first[ii];
-						if (type == RHO) {
-							l_out.second[io] = ltmp.second[ii];
-						}
-					}
-				}
+			const integer offset = octant_offset(ci);
+			copy_octant<INX, INX / 2>(L, offset, l_out.first, 0);
+			if (opts().fmm_expansion_degree >= 4) {
+				l_out.higher.resize(G_N3 / NCHILD, opts().fmm_higher_components());
+				copy_octant<INX, INX / 2>(grid_ptr->higher_locals(), offset, l_out.higher, 0);
+			}
+			if (type == RHO) {
+				copy_octant<INX, INX / 2>(L_c, offset, l_out.second, 0);
 			}
 			children[ci].send_gravity_expansions(std::move(l_out));
 		}

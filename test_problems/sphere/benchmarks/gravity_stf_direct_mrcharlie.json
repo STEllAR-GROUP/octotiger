@@ -1,0 +1,791 @@
+{
+  "host": "MrCharlie",
+  "cpu": "Intel Xeon Gold 5118",
+  "workers": 12,
+  "cpu_affinity": "0-11 (one physical socket)",
+  "localities": 1,
+  "backend": "Kokkos Serial CPU, AVX SIMD",
+  "build": {
+    "compiler": "GCC 13.3, Release, -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off, application -ffast-math",
+    "fixture": "Same gravity-only build fixture as gravity_stf_mrcharlie.json, with checkout gravity sources and radiation disabled.",
+    "previous_octolib_sha256": "17e8619495b6924a0796bac5f32ad4e99ce347235ff59a5a01d0457301f9438c",
+    "direct_octolib_sha256": "8317131a9d63dc200ce91f37f671a4f7a9844454cfd9bb4e2ae8ea935eef489f"
+  },
+  "arguments": [
+    "--problem=solid_sphere",
+    "--solid_sphere_xcenter=0.197",
+    "--solid_sphere_ycenter=-0.123",
+    "--solid_sphere_zcenter=0.261",
+    "--hydro=off",
+    "--gravity=on",
+    "--radiation=off",
+    "--disable_output=true",
+    "--disable_analytic=true",
+    "--disable_diagnostics=true",
+    "--correct_am_grav=true",
+    "--theta=0.5",
+    "--monopole_host_kernel_type=KOKKOS",
+    "--multipole_host_kernel_type=KOKKOS",
+    "--stop_step=8",
+    "--hpx:threads=12",
+    "--hpx:use-process-mask"
+  ],
+  "measurements": "Full production RHO gravity solve, correction on. Median of four launch medians. The first two of eight iterations in each launch are warm-ups. Peak RSS is the median of the four process maxima from GNU time. The six recorded solves per launch exclude setup and output; RSS includes the complete process.",
+  "variants": {
+    "raw": "Direct-kernel build, gravity_stf=false (six quadrupole and ten octupole components).",
+    "expanded": "Previous binary, gravity_stf=true, 16 source coefficients expanded into 20 staged planes.",
+    "direct": "Direct-kernel build, gravity_stf=true, 16 source coefficients through staging and contraction."
+  },
+  "runs": [
+    {
+      "level": 3,
+      "round": 1,
+      "variant": "raw",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        853,
+        839,
+        870,
+        845,
+        845,
+        856,
+        851,
+        843
+      ],
+      "median_ms": 848.0,
+      "peak_rss_kib": 792132
+    },
+    {
+      "level": 3,
+      "round": 1,
+      "variant": "expanded",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        869,
+        873,
+        884,
+        863,
+        865,
+        870,
+        874,
+        869
+      ],
+      "median_ms": 869.5,
+      "peak_rss_kib": 795772
+    },
+    {
+      "level": 3,
+      "round": 1,
+      "variant": "direct",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        662,
+        662,
+        673,
+        658,
+        660,
+        665,
+        665,
+        658
+      ],
+      "median_ms": 662.5,
+      "peak_rss_kib": 792000
+    },
+    {
+      "level": 4,
+      "round": 1,
+      "variant": "raw",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4362,
+        4363,
+        4367,
+        4371,
+        4363,
+        4349,
+        4358,
+        4363
+      ],
+      "median_ms": 4363.0,
+      "peak_rss_kib": 3642452
+    },
+    {
+      "level": 4,
+      "round": 1,
+      "variant": "expanded",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4476,
+        4480,
+        4459,
+        4495,
+        4490,
+        4472,
+        4466,
+        4466
+      ],
+      "median_ms": 4469.0,
+      "peak_rss_kib": 3631948
+    },
+    {
+      "level": 4,
+      "round": 1,
+      "variant": "direct",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        3419,
+        3435,
+        3393,
+        3365,
+        3451,
+        3427,
+        3426,
+        3432
+      ],
+      "median_ms": 3426.5,
+      "peak_rss_kib": 3625848
+    },
+    {
+      "level": 4,
+      "round": 2,
+      "variant": "direct",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        3428,
+        3425,
+        3422,
+        3446,
+        3438,
+        3424,
+        3420,
+        3454
+      ],
+      "median_ms": 3431.0,
+      "peak_rss_kib": 3628804
+    },
+    {
+      "level": 4,
+      "round": 2,
+      "variant": "expanded",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4477,
+        4490,
+        4486,
+        4485,
+        4487,
+        4461,
+        4465,
+        4434
+      ],
+      "median_ms": 4475.0,
+      "peak_rss_kib": 3630252
+    },
+    {
+      "level": 4,
+      "round": 2,
+      "variant": "raw",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4351,
+        4363,
+        4349,
+        4370,
+        4366,
+        4333,
+        4385,
+        4362
+      ],
+      "median_ms": 4364.0,
+      "peak_rss_kib": 3640060
+    },
+    {
+      "level": 3,
+      "round": 2,
+      "variant": "direct",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        661,
+        668,
+        661,
+        669,
+        672,
+        671,
+        662,
+        669
+      ],
+      "median_ms": 669.0,
+      "peak_rss_kib": 796720
+    },
+    {
+      "level": 3,
+      "round": 2,
+      "variant": "expanded",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        877,
+        865,
+        887,
+        880,
+        871,
+        867,
+        871,
+        873
+      ],
+      "median_ms": 872.0,
+      "peak_rss_kib": 791348
+    },
+    {
+      "level": 3,
+      "round": 2,
+      "variant": "raw",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        857,
+        857,
+        838,
+        847,
+        843,
+        846,
+        848,
+        867
+      ],
+      "median_ms": 846.5,
+      "peak_rss_kib": 790772
+    },
+    {
+      "level": 3,
+      "round": 3,
+      "variant": "expanded",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        871,
+        867,
+        875,
+        884,
+        869,
+        873,
+        874,
+        882
+      ],
+      "median_ms": 874.5,
+      "peak_rss_kib": 790312
+    },
+    {
+      "level": 3,
+      "round": 3,
+      "variant": "direct",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        660,
+        651,
+        674,
+        659,
+        665,
+        680,
+        662,
+        662
+      ],
+      "median_ms": 663.5,
+      "peak_rss_kib": 791988
+    },
+    {
+      "level": 3,
+      "round": 3,
+      "variant": "raw",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        842,
+        850,
+        845,
+        836,
+        846,
+        851,
+        841,
+        853
+      ],
+      "median_ms": 845.5,
+      "peak_rss_kib": 794504
+    },
+    {
+      "level": 4,
+      "round": 3,
+      "variant": "expanded",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4453,
+        4503,
+        4469,
+        4459,
+        4488,
+        4489,
+        4466,
+        4460
+      ],
+      "median_ms": 4467.5,
+      "peak_rss_kib": 3631944
+    },
+    {
+      "level": 4,
+      "round": 3,
+      "variant": "direct",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        3435,
+        3457,
+        3452,
+        3448,
+        3471,
+        3431,
+        3433,
+        3296
+      ],
+      "median_ms": 3440.5,
+      "peak_rss_kib": 3627588
+    },
+    {
+      "level": 4,
+      "round": 3,
+      "variant": "raw",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4363,
+        4339,
+        4390,
+        4361,
+        4382,
+        4379,
+        4356,
+        4358
+      ],
+      "median_ms": 4370.0,
+      "peak_rss_kib": 3636424
+    },
+    {
+      "level": 4,
+      "round": 4,
+      "variant": "raw",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4355,
+        4393,
+        4356,
+        4380,
+        4362,
+        4352,
+        4353,
+        4367
+      ],
+      "median_ms": 4359.0,
+      "peak_rss_kib": 3636100
+    },
+    {
+      "level": 4,
+      "round": 4,
+      "variant": "direct",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        3436,
+        3415,
+        3448,
+        3429,
+        3444,
+        3432,
+        3434,
+        3431
+      ],
+      "median_ms": 3433.0,
+      "peak_rss_kib": 3629272
+    },
+    {
+      "level": 4,
+      "round": 4,
+      "variant": "expanded",
+      "nodes": 1673,
+      "leaves": 1464,
+      "iteration_ms": [
+        4480,
+        4487,
+        4472,
+        4477,
+        4458,
+        4466,
+        4469,
+        4461
+      ],
+      "median_ms": 4467.5,
+      "peak_rss_kib": 3635132
+    },
+    {
+      "level": 3,
+      "round": 4,
+      "variant": "raw",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        851,
+        847,
+        857,
+        855,
+        846,
+        846,
+        852,
+        855
+      ],
+      "median_ms": 853.5,
+      "peak_rss_kib": 794624
+    },
+    {
+      "level": 3,
+      "round": 4,
+      "variant": "direct",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        666,
+        659,
+        677,
+        662,
+        669,
+        672,
+        657,
+        659
+      ],
+      "median_ms": 665.5,
+      "peak_rss_kib": 798844
+    },
+    {
+      "level": 3,
+      "round": 4,
+      "variant": "expanded",
+      "nodes": 329,
+      "leaves": 288,
+      "iteration_ms": [
+        869,
+        874,
+        875,
+        882,
+        870,
+        864,
+        869,
+        867
+      ],
+      "median_ms": 869.5,
+      "peak_rss_kib": 793456
+    }
+  ],
+  "summary": {
+    "3": {
+      "raw": {
+        "median_ms": 847.25,
+        "median_peak_rss_mib": 774.724609375
+      },
+      "expanded": {
+        "median_ms": 870.75,
+        "median_peak_rss_mib": 773.830078125
+      },
+      "direct": {
+        "median_ms": 664.5,
+        "median_peak_rss_mib": 775.7421875
+      },
+      "direct_vs_expanded": {
+        "elapsed_reduction_percent": 23.686477174849262,
+        "peak_rss_saving_mib": -1.912109375
+      },
+      "direct_vs_raw": {
+        "elapsed_reduction_percent": 21.569784597226317,
+        "peak_rss_saving_mib": -1.017578125
+      }
+    },
+    "4": {
+      "raw": {
+        "median_ms": 4363.5,
+        "median_peak_rss_mib": 3552.970703125
+      },
+      "expanded": {
+        "median_ms": 4468.25,
+        "median_peak_rss_mib": 3546.822265625
+      },
+      "direct": {
+        "median_ms": 3432.0,
+        "median_peak_rss_mib": 3543.16015625
+      },
+      "direct_vs_expanded": {
+        "elapsed_reduction_percent": 23.191406031444075,
+        "peak_rss_saving_mib": 3.662109375
+      },
+      "direct_vs_raw": {
+        "elapsed_reduction_percent": 21.347542110690966,
+        "peak_rss_saving_mib": 9.810546875
+      }
+    }
+  },
+  "checkout_base": "c1aa429dc",
+  "grid": {
+    "3": {
+      "nodes": 329,
+      "leaves": 288,
+      "leaf_cells": 147456
+    },
+    "4": {
+      "nodes": 1673,
+      "leaves": 1464,
+      "leaf_cells": 749568
+    }
+  },
+  "allocation_sizes_bytes": {
+    "scope": "Source moments only, for 8 cubed cells per block, an 18 cubed padded grid, 19 padding entries per plane in the non-root staging buffer, and 8-byte coefficients.",
+    "stored_source_per_cell": {
+      "raw": 160,
+      "expanded": 128,
+      "direct": 128
+    },
+    "nonroot_multipole_halo_per_buffer": {
+      "expanded": 936160,
+      "direct": 748928,
+      "bytes_saved": 187232
+    },
+    "root_host_extra_source_expansion": {
+      "expanded": 81920,
+      "direct": 0
+    }
+  },
+  "validation": {
+    "setup": "Off-axis level-3 sphere as in the timing runs, two workers per locality. The comparison includes all three acceleration components and potential at every leaf cell.",
+    "definitions": {
+      "relative_l2": "L2 norm of the component-wise difference divided by the L2 norm of the reference field.",
+      "relative_linf": "Largest absolute component-wise difference divided by the largest absolute reference component.",
+      "relative_mass_weighted_rms": "sqrt(sum(m*|g_direct-g_raw|^2)/sum(m*|g_raw|^2))",
+      "relative_peak_acceleration": "max(|g_direct-g_raw|)/max(|g_raw|)",
+      "normalized_torque": "|sum(r cross m*g)|/sum(|r cross m*g|)"
+    },
+    "KOKKOS": {
+      "uncorrected": {
+        "expanded_reference_vs_direct": {
+          "g": {
+            "delta_max": 7.411538288475128e-22,
+            "n": 442368,
+            "bitwise_equal": 48026,
+            "relative_l2": 5.044590817228262e-16,
+            "relative_linf": 1.308140426473035e-15
+          },
+          "pot": {
+            "delta_max": 2.964615315390051e-21,
+            "n": 147456,
+            "bitwise_equal": 16102,
+            "relative_l2": 5.194327841019447e-16,
+            "relative_linf": 1.539803074521216e-15
+          }
+        },
+        "raw": {
+          "normalized_force": 1.54402e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "direct": {
+          "normalized_force": 1.14985e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "raw_reference_vs_direct": {
+          "relative_mass_weighted_rms": 6.11883e-16,
+          "relative_peak_acceleration": 2.22021e-15
+        }
+      },
+      "corrected": {
+        "expanded_reference_vs_direct": {
+          "g": {
+            "delta_max": 7.411538288475128e-22,
+            "n": 442368,
+            "bitwise_equal": 47969,
+            "relative_l2": 5.03637743295314e-16,
+            "relative_linf": 1.3082991426857217e-15
+          },
+          "pot": {
+            "delta_max": 2.964615315390051e-21,
+            "n": 147456,
+            "bitwise_equal": 16102,
+            "relative_l2": 5.194327841019447e-16,
+            "relative_linf": 1.539803074521216e-15
+          }
+        },
+        "raw": {
+          "normalized_force": 1.54393e-16,
+          "normalized_torque": 1.36444e-16
+        },
+        "direct": {
+          "normalized_force": 1.1508e-16,
+          "normalized_torque": 1.44869e-16
+        },
+        "raw_reference_vs_direct": {
+          "relative_mass_weighted_rms": 0.00134993,
+          "relative_peak_acceleration": 0.00327607
+        }
+      }
+    },
+    "LEGACY": {
+      "uncorrected": {
+        "expanded_reference_vs_direct": {
+          "g": {
+            "delta_max": 3.1763735522036263e-22,
+            "n": 442368,
+            "bitwise_equal": 209092,
+            "relative_l2": 1.611174066183423e-16,
+            "relative_linf": 5.606316113455865e-16
+          },
+          "pot": {
+            "delta_max": 8.470329472543003e-22,
+            "n": 147456,
+            "bitwise_equal": 122747,
+            "relative_l2": 7.111662091081774e-17,
+            "relative_linf": 4.3994373557749014e-16
+          }
+        },
+        "raw": {
+          "normalized_force": 1.10553e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "direct": {
+          "normalized_force": 1.11848e-16,
+          "normalized_torque": 9.32065e-07
+        },
+        "raw_reference_vs_direct": {
+          "relative_mass_weighted_rms": 1.43845e-16,
+          "relative_peak_acceleration": 4.61515e-16
+        }
+      },
+      "corrected": {
+        "expanded_reference_vs_direct": {
+          "g": {
+            "delta_max": 2.6469779601696886e-22,
+            "n": 442368,
+            "bitwise_equal": 208840,
+            "relative_l2": 1.6081028893724904e-16,
+            "relative_linf": 4.672496938163293e-16
+          },
+          "pot": {
+            "delta_max": 8.470329472543003e-22,
+            "n": 147456,
+            "bitwise_equal": 122747,
+            "relative_l2": 7.111662091081774e-17,
+            "relative_linf": 4.3994373557749014e-16
+          }
+        },
+        "raw": {
+          "normalized_force": 1.10113e-16,
+          "normalized_torque": 1.63971e-16
+        },
+        "direct": {
+          "normalized_force": 1.1176e-16,
+          "normalized_torque": 1.71109e-16
+        },
+        "raw_reference_vs_direct": {
+          "relative_mass_weighted_rms": 0.00134993,
+          "relative_peak_acceleration": 0.00327607
+        }
+      }
+    },
+    "default_before_after": {
+      "g": {
+        "delta_max": 0.0,
+        "n": 442368,
+        "bitwise_equal": 442368,
+        "relative_l2": 0.0,
+        "relative_linf": 0.0
+      },
+      "pot": {
+        "delta_max": 0.0,
+        "n": 147456,
+        "bitwise_equal": 147456,
+        "relative_l2": 0.0,
+        "relative_linf": 0.0
+      }
+    },
+    "vc_one_vs_two_localities": {
+      "g": {
+        "delta_max": 0.0,
+        "n": 442368,
+        "bitwise_equal": 442368,
+        "relative_l2": 0.0,
+        "relative_linf": 0.0
+      },
+      "pot": {
+        "delta_max": 0.0,
+        "n": 147456,
+        "bitwise_equal": 147456,
+        "relative_l2": 0.0,
+        "relative_linf": 0.0
+      }
+    },
+    "kernel_regression": "fmm.stf_kernel compares all components from compact and Cartesian contractions on the same STF inputs for RHO and DRHODT, M2L and P2M.",
+    "coupled_sod": {
+      "setup": "Level 2, 32768 leaf cells, Kokkos host, gravity and hydro on, expanded STF versus direct STF after two updates.",
+      "finite_values_checked": 557056,
+      "field_relative_l2": {
+        "egas": 4.535705896e-15,
+        "gx": 2.345575392e-15,
+        "gy": 1.988857241e-15,
+        "gz": 2.075828828e-15,
+        "lx": 6.525884158e-14,
+        "ly": 1.328367961e-14,
+        "lz": 1.307879249e-14,
+        "pot": 2.676361449e-15,
+        "rho_1": 2.955279759e-16,
+        "rho_2": 0.0,
+        "rho_3": 0.0,
+        "rho_4": 0.0,
+        "rho_5": 0.0,
+        "sx": 9.932336827e-15,
+        "sy": 1.446269587e-14,
+        "sz": 1.460595882e-14,
+        "tau": 2.74724728e-15
+      }
+    },
+    "VC_expanded_vs_direct_corrected": {
+      "g": {
+        "delta_max": 7.411538288475128e-22,
+        "n": 442368,
+        "bitwise_equal": 48053,
+        "relative_l2": 5.056183432017869e-16,
+        "relative_linf": 1.308299142685722e-15
+      },
+      "pot": {
+        "delta_max": 2.964615315390051e-21,
+        "n": 147456,
+        "bitwise_equal": 16247,
+        "relative_l2": 5.207208355377026e-16,
+        "relative_linf": 1.539803074521216e-15
+      }
+    },
+    "gpu_compile": {
+      "target": "NVIDIA sm_70, NVCC 12",
+      "native_cuda": "Compiled both native interaction device translation units for the 16 and 20 plane variants. Used a stream-executor shim because the installed HPX library is CPU only. Checked both host interface translation units against HPX CUDA headers.",
+      "kokkos_cuda": "Compiled all four compact interaction arithmetic entry points with Kokkos GPU scalar SIMD to PTX.",
+      "runtime_and_hip": "This CPU benchmark measured no GPU runtime and performed no HIP compilation. See gravity_stf_cuda_p400_mrcharlie.json for subsequent CUDA hardware validation.",
+      "mrcharlie_p400": {
+        "pci": "0000:73:00.0, NVIDIA GP107GL Quadro P400 [10de:1cb3]",
+        "target": "sm_61",
+        "compile_check": "NVCC 12.0 with the same stream-executor shim. cuobjdump verified 12 native sm_61 kernel entry points across the two source layouts.",
+        "runtime_check": "Before driver installation, cudaGetDeviceCount returned cudaErrorNoDevice (100). The later native P400 runs with driver 580.178.04 are recorded in gravity_stf_cuda_p400_mrcharlie.json."
+      }
+    }
+  }
+}

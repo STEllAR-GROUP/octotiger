@@ -5,14 +5,15 @@
 
 #pragma once
 
+#include "octotiger/common_kernel/multiindex.hpp"
+#include "octotiger/config/export_definitions.hpp"
+
+#include "octotiger/real.hpp"
+
 #include <array>
 #include <cstdint>
 #include <utility>
 #include <vector>
-
-#include "octotiger/common_kernel/multiindex.hpp"
-#include "octotiger/config/export_definitions.hpp"
-#include "octotiger/real.hpp"
 
 namespace octotiger {
 namespace fmm {

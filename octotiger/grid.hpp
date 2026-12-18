@@ -13,6 +13,7 @@
 #include "octotiger/defs.hpp"
 #include "octotiger/diagnostics.hpp"
 #include "octotiger/geometry.hpp"
+#include "octotiger/fmm_field.hpp"
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/io/silo.hpp"
 #include "octotiger/problem.hpp"
@@ -182,10 +183,11 @@ private:
 #else
 	std::vector<std::array<real, 4>> G;
 #endif
-	std::shared_ptr<std::vector<multipole>> M_ptr;
+	std::shared_ptr<multipole_field> M_ptr;
 	std::shared_ptr<std::vector<real>> mon_ptr;
-	std::vector<expansion> L;
-	std::vector<space_vector> L_c;
+	fmm_field<20> L;
+	fmm_field<0> L_higher;
+	fmm_field<NDIM> L_c;
 	std::vector<real> dphi_dt;
 #ifdef OCTOTIGER_HAVE_GRAV_PAR
 	std::unique_ptr<hpx::spinlock> L_mtx;
@@ -198,8 +200,10 @@ private:
 	std::array<real, NDIM> xmin;
 	std::vector<real> U_out;
 	std::vector<real> U_out0;
-	std::vector<std::shared_ptr<std::vector<space_vector>>> com_ptr;
+	std::vector<std::shared_ptr<fmm_field<NDIM>>> com_ptr;
 	static bool xpoint_eq(const xpoint &a, const xpoint &b);
+	void compute_stf_interactions(gsolve_type, const std::vector<interaction_type>&);
+	void compute_stf_boundary_interactions(gsolve_type, const geo::direction&, bool, const gravity_boundary_type&);
 	void compute_boundary_interactions_multipole_multipole(gsolve_type type, const std::vector<boundary_interaction_type> &,
 														   const gravity_boundary_type &);
 	void compute_boundary_interactions_monopole_monopole(gsolve_type type, const std::vector<boundary_interaction_type> &,
@@ -219,7 +223,7 @@ public:
 	static std::vector<std::string> get_field_names();
 	static std::vector<std::string> get_hydro_field_names();
 
-	std::vector<multipole> &get_M() {
+	multipole_field &get_M() {
 		return *M_ptr;
 	}
 
@@ -227,15 +231,15 @@ public:
 		return *mon_ptr;
 	}
 
-	std::vector<std::shared_ptr<std::vector<space_vector>>> &get_com_ptr() {
+	std::vector<std::shared_ptr<fmm_field<NDIM>>> &get_com_ptr() {
 		return com_ptr;
 	}
 
-	std::vector<expansion> &get_L() {
+	fmm_field<20> &get_L() {
 		return L;
 	}
 
-	std::vector<space_vector> &get_L_c() {
+	fmm_field<NDIM> &get_L_c() {
 		return L_c;
 	}
 
@@ -353,11 +357,14 @@ public:
 	void dual_energy_update();
 	void solve_gravity(gsolve_type = RHO);
 	multipole_pass_type compute_multipoles(gsolve_type, const multipole_pass_type * = nullptr);
+	multipole_pass_type compute_multipoles(gsolve_type, multipole_pass_type &&);
 	void compute_interactions(gsolve_type);
+	void compute_higher_order_interactions(gsolve_type, const std::vector<neighbor_gravity_type>&);
+	const fmm_field<0>& higher_locals() const { return L_higher; }
 	void rho_mult(real f0, real f1);
 	void rho_move(real x);
 	expansion_pass_type compute_expansions(gsolve_type, const expansion_pass_type * = nullptr);
-	expansion_pass_type compute_expansions_soa(gsolve_type, const expansion_pass_type * = nullptr);
+	void compute_expansions_in_place(gsolve_type, const expansion_pass_type * = nullptr);
 	integer get_step() const;
 	std::vector<real> conserved_sums(space_vector &com, space_vector &com_dot, const std::pair<space_vector, space_vector> &axis,
 									 const std::pair<real, real> &l1, integer frac, real rho_cut) const;

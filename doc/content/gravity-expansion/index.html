@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gravity expansion accuracy and cost · OctoTiger</title>
+<meta name="description" content="Direct and analytic tests of OctoTiger gravity on a uniform sphere and an n=1.5 polytrope, with measured CPU and CUDA timings.">
+<link rel="stylesheet" href="style.css"></head><body>
+<a class="skip" href="#main">Skip to results</a>
+<header><div class="wrap"><a class="brand" href="https://octotiger.org/">OctoTiger</a><nav aria-label="On this page"><a href="#accuracy">Force accuracy</a><a href="#profile">Stellar profile</a><a href="#timing">Timings</a><a href="#data">Methods &amp; data</a></nav></div></header>
+<main id="main"><div class="hero"><div class="wrap"><h1>Accuracy and cost of higher-order gravity</h1>
+<p>For a smooth <i>n</i> = 1.5 star, OctoTiger’s degree-5 fast multipole method (FMM) agrees with direct gravity to <strong>0.00189%</strong> at opening angle θ = 0.34. The direct cell sum itself differs from the continuum stellar force by <strong>0.95381%</strong> on this mesh.</p></div></div>
+<div class="wrap">
+<section id="accuracy"><h2>Force accuracy</h2>
+<p>The direct calculation sums the Newtonian force from every other leaf-cell mass at each cell center. It uses the same mass distribution as the FMM. The analytic field comes from a continuous sphere, so its comparison also measures how the mesh represents the star.</p>
+<div class="charts"><figure><figcaption>Uniform sphere</figcaption><a href="sphere-error.svg"><img src="sphere-error.svg" alt="Mass-weighted force error against direct summation. At opening angle 0.34, error falls from 0.06637 percent for legacy degree 3 to 0.00291 percent for degree 5." width="580" height="362"></a></figure><figure><figcaption>n = 1.5 polytrope</figcaption><a href="polytrope-error.svg"><img src="polytrope-error.svg" alt="Force error against the stellar direct sum. Degree 5 gives 0.03797 percent at opening angle 0.50 and 0.00189 percent at 0.34." width="580" height="362"></a></figure></div>
+<p class="note">Both plots use the same logarithmic scale. A smaller opening angle resolves more interactions. Each point is the mass-weighted relative vector RMS over every leaf cell.</p>
+<div class="scroll" tabindex="0" role="region" aria-label="Force accuracy table"><table><caption>Force error against each reference</caption>
+<thead><tr><th rowspan="2" scope="col">Expansion</th><th rowspan="2" scope="col">θ</th><th colspan="2" scope="colgroup">Uniform sphere</th><th colspan="2" scope="colgroup">Polytrope</th></tr>
+<tr><th scope="col">vs direct</th><th scope="col">vs analytic</th><th scope="col">vs direct</th><th scope="col">vs analytic</th></tr></thead>
+<tbody>
+<tr><th scope="row">Legacy 3</th><td>0.50</td><td>0.44093%</td><td>2.95886%</td><td>0.90469%</td><td>0.53068%</td></tr>
+<tr><th scope="row">Compact 3</th><td>0.50</td><td>0.40300%</td><td>3.04454%</td><td>0.34751%</td><td>0.90169%</td></tr>
+<tr><th scope="row">Degree 4</th><td>0.50</td><td>0.12031%</td><td>3.00260%</td><td>0.07968%</td><td>0.96086%</td></tr>
+<tr><th scope="row">Degree 5</th><td>0.50</td><td>0.05282%</td><td>3.00707%</td><td>0.03797%</td><td>0.95018%</td></tr>
+</tbody>
+<tbody>
+<tr><th scope="row">Legacy 3</th><td>0.34</td><td>0.06637%</td><td>2.98654%</td><td>0.14361%</td><td>0.83671%</td></tr>
+<tr><th scope="row">Compact 3</th><td>0.34</td><td>0.04855%</td><td>3.01733%</td><td>0.03780%</td><td>0.95377%</td></tr>
+<tr><th scope="row">Degree 4</th><td>0.34</td><td>0.00933%</td><td>3.00540%</td><td>0.00681%</td><td>0.95438%</td></tr>
+<tr><th scope="row">Degree 5</th><td>0.34</td><td>0.00291%</td><td>3.00588%</td><td>0.00189%</td><td>0.95391%</td></tr>
+</tbody>
+</table></div>
+<p>Direct summation differs from the analytic uniform sphere by <strong>3.00589%</strong>. On the polytrope, legacy degree 3 at θ = 0.50 gives the smallest error against the analytic field of the cases tested. Its FMM error partly cancels the cell-discretization error. Their mass-weighted vector cosine is −0.837, where −1 would mean the two error fields are exactly opposed.</p>
+</section>
+<section id="profile"><h2>Inside the polytrope</h2>
+<p>The enclosed mass from the Lane–Emden solution sets the inward acceleration, <i>GM</i>(<i>r</i>)/<i>r</i>². The direct sum tracks the continuum profile across the stellar surface. The residual plot resolves differences too small to see in the acceleration plot.</p>
+<div class="charts"><figure><figcaption>Inward radial acceleration</figcaption><a href="radial-force.svg"><img src="radial-force.svg" alt="The numerical direct sum and Lane–Emden inward force rise from the center, peak inside the stellar surface, and fall away outside it." width="580" height="362"></a></figure><figure><figcaption>Error against Lane–Emden</figcaption><a href="radial-residual.svg"><img src="radial-residual.svg" alt="Shell-by-shell relative vector force error for direct summation, legacy degree 3 and compact degree 5 at opening angle 0.50. The largest exterior shell error is 16.6 percent for legacy degree 3 and 6.05 percent for degree 5." width="580" height="362"></a></figure></div>
+<p class="note">Each point summarizes a spherical shell of width <i>R</i>/16 using leaf-cell volume as the weight. The dashed vertical line marks the stellar surface. The residual uses all three force components and the RMS analytic force in that shell. Both FMM curves use θ = 0.50.</p>
+<p>The atmosphere carries only 7.84 × 10⁻¹² of the stellar mass, so exterior cells contribute little to the global mass-weighted error. In the shells plotted here, the largest exterior RMS errors are 16.6% for legacy degree 3 near 1.66<i>R</i> and 6.05% for degree 5 near 1.72<i>R</i>.</p>
+</section>
+<section id="timing"><h2>Gravity solve time</h2>
+<p>On MrCharlie’s uniform-sphere benchmark, compact degree 3 is the fastest configuration on both backends. At θ = 0.34, moving from degree 4 to 5 cuts the force error against the direct sum by a factor of <strong>3.21</strong>. Solve time increases by <strong>53%</strong> on two CPU cores and <strong>48%</strong> on the Quadro P400.</p>
+<div class="charts"><figure><figcaption>Opening angle θ = 0.50</figcaption><a href="timing-50.svg"><img src="timing-50.svg" alt="Median seconds per sphere solve on CPU and P400. Compact degree 3 is fastest on both, at 0.481 and 0.377 seconds." width="580" height="362"></a></figure><figure><figcaption>Opening angle θ = 0.34</figcaption><a href="timing-34.svg"><img src="timing-34.svg" alt="Median seconds per sphere solve. On degree 5, two CPU cores take 2.490 seconds and a P400 takes 4.816 seconds." width="580" height="362"></a></figure></div>
+<div class="scroll" tabindex="0" role="region" aria-label="Timing table"><table><caption>Median seconds per uniform-sphere solve</caption><thead><tr><th scope="col">Expansion</th><th scope="col">θ</th><th scope="col">Xeon, 2 cores</th><th scope="col">Quadro P400</th></tr></thead>
+<tbody>
+<tr><th scope="row">Legacy 3</th><td>0.50</td><td>0.6050</td><td>0.4985</td></tr>
+<tr><th scope="row">Compact 3</th><td>0.50</td><td>0.4805</td><td>0.3770</td></tr>
+<tr><th scope="row">Degree 4</th><td>0.50</td><td>0.5535</td><td>1.1930</td></tr>
+<tr><th scope="row">Degree 5</th><td>0.50</td><td>0.8450</td><td>1.7795</td></tr>
+</tbody>
+<tbody>
+<tr><th scope="row">Legacy 3</th><td>0.34</td><td>1.3130</td><td>1.3055</td></tr>
+<tr><th scope="row">Compact 3</th><td>0.34</td><td>1.1310</td><td>0.9610</td></tr>
+<tr><th scope="row">Degree 4</th><td>0.34</td><td>1.6255</td><td>3.2605</td></tr>
+<tr><th scope="row">Degree 5</th><td>0.34</td><td>2.4900</td><td>4.8160</td></tr>
+</tbody>
+</table></div>
+<p>The CPU direct sum evaluated 21,743,124,480 ordered pairs in 74.50 and 74.87 seconds in two runs. These times cover the force and potential summation loop. FMM timings cover the complete gravity solve.</p>
+</section>
+<section id="data"><h2>Methods and data</h2>
+<h3>Mass distribution and reference forces</h3><p>Both objects have continuum mass 1, radius 1/3, and center (0.543, 0.517, 0.213). The uniform sphere crosses an AMR boundary on a 147,456-cell mesh. The stellar initializer uses density-based refinement and produced 75,776 leaf cells. Each object keeps its mesh and masses fixed across solver configurations.</p>
+<p>The stellar reference integrates the <i>n</i> = 1.5 Lane–Emden equation with fourth-order Runge–Kutta. Halving the dimensionless step from 1/2048 to 1/4096 changed the enclosed mass function by at most 1.06 × 10⁻¹¹ in its natural units. The exterior uses the total mass at the first zero, ξ₁ = 3.6537537362. The force-error metric is √(Σ <i>m</i> |<i>g</i> − <i>g</i><sub>ref</sub>|² / Σ <i>m</i> |<i>g</i><sub>ref</sub>|²).</p>
+<h3>Multipoles and conservation</h3><p>Legacy degree 3 carries 20 source coefficients, including six quadrupole and ten octupole components. Compact degree 3 carries 16, with five and seven independent trace-free components. Degrees 4 and 5 use the compact layout here and carry 25 and 36 source coefficients respectively. All cases use the same AMR boundary treatment and angular-momentum correction. The largest normalized net torque over both backends and both fixtures was 2.06 × 10⁻¹⁶.</p>
+<h3>Timing conditions</h3><p>Release builds ran on two pinned Intel Xeon Gold 5118 cores or on a 2 GB NVIDIA Quadro P400 with native CUDA interaction kernels and the same two host workers. Each configuration ran twice in an exclusive window. Each launch performed four solves. We discarded the first solve of each launch and used the median of the remaining six. Hydro and radiation were disabled.</p>
+<ul class="links"><li><a href="force-comparison.png" download>Force comparison figure (PNG)</a></li><li><a href="results.csv" download>Force errors and median timings (CSV)</a></li><li><a href="timing-samples.csv" download>All timing samples (CSV)</a></li><li><a href="radial.csv" download>Stellar radial profile (CSV)</a></li><li><a href="https://github.com/STEllAR-GROUP/octotiger/commit/c09d73c88">Solver revision</a></li></ul>
+</section></div></main><footer class="wrap"><a href="https://octotiger.org/">OctoTiger</a> · Computational astrophysics with HPX</footer></body></html>

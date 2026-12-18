@@ -151,7 +151,7 @@ namespace fmm {
             std::array<real, 4> four_constants_defaults = {0, 0, 0, 0};
             std::vector<std::uint8_t> stencil_masks(FULL_STENCIL_SIZE, outside_stencil);
             std::vector<std::array<real, 4>> four_constants_stencil(FULL_STENCIL_SIZE, four_constants_defaults);
-            real const theta = opts().theta;
+            const real theta = opts().theta;
             for (auto stencil_element : superimposed_stencil) {
                 const real x = stencil_element.x;
                 const real y = stencil_element.y;

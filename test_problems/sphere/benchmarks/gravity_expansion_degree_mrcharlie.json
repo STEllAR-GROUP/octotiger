@@ -1,0 +1,414 @@
+{
+  "host": "MrCharlie",
+  "gpu": "NVIDIA Quadro P400, native CUDA sm_61",
+  "baseline": "3866cf20a",
+  "opening_angles": [
+    0.5,
+    0.34
+  ],
+  "default_degree": 3,
+  "angular_momentum_correction": true,
+  "source_coefficients": {
+    "Cartesian lower moments": {
+      "3": 20,
+      "4": 29
+    },
+    "STF lower moments": {
+      "3": 16,
+      "4": 25
+    }
+  },
+  "mesh": {
+    "leaf_cells": 147456,
+    "fine_blocks": 256,
+    "coarse_blocks": 32,
+    "block_width": 8,
+    "face_interface_cells": 14784,
+    "face_interface_definition": "Leaf cells sharing a face with a leaf of different resolution."
+  },
+  "fixtures": {
+    "cross": {
+      "sphere_center": [
+        0.543,
+        0.517,
+        0.213
+      ],
+      "interface_mass_fraction": 0.22601321499725333
+    },
+    "standard": {
+      "sphere_center": [
+        0.197,
+        -0.123,
+        0.261
+      ]
+    }
+  },
+  "comparison": {
+    "reference": "Sum Newtonian point-mass force from every other leaf cell at its center; use each leaf's integrated mass. Reuse the reference only when every cell center, width and mass passes a bitwise input signature check.",
+    "analytic": "Uniform continuum sphere of unit mass and radius 1/3 at the specified center.",
+    "relative_L2": "sqrt(sum w*|g_solver-g_reference|^2 / sum w*|g_reference|^2), with w the mass or volume of the cell. All errors below are fractions.",
+    "relative_torque": "|sum m*x cross g| / sum m*|x cross g|.",
+    "cpu": "Kokkos CPU for degree three, shared quartic host kernel for degree four. Matched input reference from the CPU build.",
+    "cuda": "Both host kernel options set to DEVICE_ONLY, both device kernel options CUDA, number_gpus=1 and executors_per_gpu=1. Matched input reference from the native build.",
+    "common_arguments": "--problem=solid_sphere --max_level=3 --hydro=off --gravity=on --radiation=off --disable_analytic=true --disable_diagnostics=true --stop_step=1 --hpx:threads=2 --correct_am_grav=true; vary --solid_sphere_{x,y,z}center, --fmm_expansion_degree, --theta, and --gravity_stf as indicated."
+  },
+  "measurements": [
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0044092711473786,
+      "face_force_mass_L2": 0.0057261222872111,
+      "force_volume_L2": 0.018157275394969,
+      "potential_mass_L2": 0.00020543911101758,
+      "analytic_force_mass_L2": 0.029588589364965,
+      "net_force": 6.3192298714336e-17,
+      "net_torque": 1.7092996555242e-17
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.004030027680253,
+      "face_force_mass_L2": 0.0053511521428131,
+      "force_volume_L2": 0.018259430374465,
+      "potential_mass_L2": 0.00020543911101762,
+      "analytic_force_mass_L2": 0.030445398933351,
+      "net_force": 5.0744659790836e-17,
+      "net_torque": 3.7094687459301e-17
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0012031073209542,
+      "face_force_mass_L2": 0.0014911318038802,
+      "force_volume_L2": 0.012509515043424,
+      "potential_mass_L2": 5.9628379779021e-05,
+      "analytic_force_mass_L2": 0.03002599600942,
+      "net_force": 4.6824262726711e-17,
+      "net_torque": 6.1751966500596e-17
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 0.0012031073209542,
+      "face_force_mass_L2": 0.0014911318038802,
+      "force_volume_L2": 0.012509515043424,
+      "potential_mass_L2": 5.962837977902e-05,
+      "analytic_force_mass_L2": 0.03002599600942,
+      "net_force": 4.4619542088669e-17,
+      "net_torque": 5.9025560672984e-17
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.00066368361741211,
+      "face_force_mass_L2": 0.00072940825405374,
+      "force_volume_L2": 0.0033788148589077,
+      "potential_mass_L2": 1.8007472750537e-05,
+      "analytic_force_mass_L2": 0.029865375586535,
+      "net_force": 1.0962812688896e-16,
+      "net_torque": 1.4288271907219e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.00048554832937933,
+      "face_force_mass_L2": 0.00055058627119614,
+      "force_volume_L2": 0.0033860959327796,
+      "potential_mass_L2": 1.800747275054e-05,
+      "analytic_force_mass_L2": 0.030173269315291,
+      "net_force": 1.8082723922963e-16,
+      "net_torque": 2.0604949779922e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 9.3332250935162e-05,
+      "face_force_mass_L2": 0.00010487301847956,
+      "force_volume_L2": 0.0012770123038347,
+      "potential_mass_L2": 2.9493112218604e-06,
+      "analytic_force_mass_L2": 0.030054011509018,
+      "net_force": 1.0292878928423e-16,
+      "net_torque": 1.4503193988725e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 9.3332250935162e-05,
+      "face_force_mass_L2": 0.00010487301847956,
+      "force_volume_L2": 0.0012770123038347,
+      "potential_mass_L2": 2.9493112218603e-06,
+      "analytic_force_mass_L2": 0.030054011509018,
+      "net_force": 1.0296775581827e-16,
+      "net_torque": 1.4505480324063e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0054049219776004,
+      "face_force_mass_L2": 0.027425759787808,
+      "force_volume_L2": 0.018419824026817,
+      "potential_mass_L2": 0.0002655491625248,
+      "analytic_force_mass_L2": 0.016736065581185,
+      "net_force": 1.5440059722757e-16,
+      "net_torque": 1.3634695094058e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.00525012003044,
+      "face_force_mass_L2": 0.027471835201986,
+      "force_volume_L2": 0.018519210009582,
+      "potential_mass_L2": 0.00026554916252487,
+      "analytic_force_mass_L2": 0.017379677281103,
+      "net_force": 1.1640185974509e-16,
+      "net_torque": 1.4638927202333e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0015305420752896,
+      "face_force_mass_L2": 0.021633192813072,
+      "force_volume_L2": 0.014641388088941,
+      "potential_mass_L2": 8.4995588895453e-05,
+      "analytic_force_mass_L2": 0.01608156496937,
+      "net_force": 1.2390499907684e-16,
+      "net_torque": 1.8566064957138e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 0.0015305420752896,
+      "face_force_mass_L2": 0.021633192813072,
+      "force_volume_L2": 0.014641388088941,
+      "potential_mass_L2": 8.4995588895453e-05,
+      "analytic_force_mass_L2": 0.01608156496937,
+      "net_force": 1.2446036632604e-16,
+      "net_torque": 1.8791521416125e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.00066537701269297,
+      "face_force_mass_L2": 0.0067680508257986,
+      "force_volume_L2": 0.0039538675355831,
+      "potential_mass_L2": 2.2511138545823e-05,
+      "analytic_force_mass_L2": 0.015951640821741,
+      "net_force": 1.0691983493903e-16,
+      "net_torque": 1.0377487440812e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.00056977716462963,
+      "face_force_mass_L2": 0.0067626162285429,
+      "force_volume_L2": 0.0039600428516826,
+      "potential_mass_L2": 2.2511138545858e-05,
+      "analytic_force_mass_L2": 0.016228871429765,
+      "net_force": 2.3837452404242e-16,
+      "net_torque": 2.4261771937821e-16
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 0.00011043961914321,
+      "face_force_mass_L2": 0.0023669640764343,
+      "force_volume_L2": 0.001411597508995,
+      "potential_mass_L2": 3.6786697584548e-06,
+      "analytic_force_mass_L2": 0.016082998008998,
+      "net_force": 4.4865901380662e-17,
+      "net_torque": 3.5549666898608e-17
+    },
+    {
+      "platform": "cpu",
+      "fixture": "standard",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 0.00011043961914321,
+      "face_force_mass_L2": 0.0023669640764343,
+      "force_volume_L2": 0.001411597508995,
+      "potential_mass_L2": 3.6786697584549e-06,
+      "analytic_force_mass_L2": 0.016082998008998,
+      "net_force": 4.5259437510488e-17,
+      "net_torque": 3.5349354657427e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0044092711473509,
+      "face_force_mass_L2": 0.0057261222871602,
+      "force_volume_L2": 0.018157275394977,
+      "potential_mass_L2": 0.00020543911087858,
+      "analytic_force_mass_L2": 0.029588589364965,
+      "net_force": 2.6429419743488e-17,
+      "net_torque": 1.9959433338095e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.0040300276802441,
+      "face_force_mass_L2": 0.0053511521427835,
+      "force_volume_L2": 0.018259430374476,
+      "potential_mass_L2": 0.00020543911087858,
+      "analytic_force_mass_L2": 0.030445398933351,
+      "net_force": 1.8390373501014e-17,
+      "net_torque": 5.0942481909691e-18
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 0.0012031073209583,
+      "face_force_mass_L2": 0.0014911318038922,
+      "force_volume_L2": 0.012509515043385,
+      "potential_mass_L2": 5.9628379844035e-05,
+      "analytic_force_mass_L2": 0.03002599600942,
+      "net_force": 1.7574480483827e-17,
+      "net_torque": 1.6478294989886e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.5,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 0.0012031073209583,
+      "face_force_mass_L2": 0.0014911318038922,
+      "force_volume_L2": 0.012509515043385,
+      "potential_mass_L2": 5.9628379844036e-05,
+      "analytic_force_mass_L2": 0.03002599600942,
+      "net_force": 1.8335193895225e-17,
+      "net_torque": 1.6377295097304e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": false,
+      "force_mass_L2": 0.00066368361736674,
+      "face_force_mass_L2": 0.0007294082539632,
+      "force_volume_L2": 0.0033788148588918,
+      "potential_mass_L2": 1.800747284128e-05,
+      "analytic_force_mass_L2": 0.029865375586535,
+      "net_force": 2.7108643164483e-17,
+      "net_torque": 2.1018418743822e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 3,
+      "gravity_stf": true,
+      "force_mass_L2": 0.00048554832939008,
+      "face_force_mass_L2": 0.00055058627119966,
+      "force_volume_L2": 0.0033860959327701,
+      "potential_mass_L2": 1.8007472841276e-05,
+      "analytic_force_mass_L2": 0.030173269315291,
+      "net_force": 3.5315277269504e-17,
+      "net_torque": 1.4959445348436e-17
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": false,
+      "force_mass_L2": 9.3332250935734e-05,
+      "face_force_mass_L2": 0.00010487301849773,
+      "force_volume_L2": 0.0012770123038256,
+      "potential_mass_L2": 2.9493112497576e-06,
+      "analytic_force_mass_L2": 0.030054011509018,
+      "net_force": 1.3007378896314e-16,
+      "net_torque": 1.7919264143354e-16
+    },
+    {
+      "platform": "cuda",
+      "fixture": "cross",
+      "theta": 0.34,
+      "degree": 4,
+      "gravity_stf": true,
+      "force_mass_L2": 9.3332250935734e-05,
+      "face_force_mass_L2": 0.00010487301849773,
+      "force_volume_L2": 0.0012770123038256,
+      "potential_mass_L2": 2.9493112497575e-06,
+      "analytic_force_mass_L2": 0.030054011509018,
+      "net_force": 1.2966324061556e-16,
+      "net_torque": 1.7867741492177e-16
+    }
+  ],
+  "validation": {
+    "two_localities": {
+      "fixture": "cross",
+      "degree": 4,
+      "theta": 0.34,
+      "gravity_stf": true,
+      "fields": "gx, gy, gz and potential on all leaf cells, same bitwise hash as one locality",
+      "sha256": "c99696c4506a2e39a986747969f7e7cbdd690a3bd681f643fd587243b5cef3d9"
+    },
+    "native_degree_four_profile": {
+      "theta": 0.5,
+      "refined_target_launches": 174,
+      "leaf_target_launches": 1224
+    },
+    "signed_moment_translation_absolute_error": 3.33067e-16,
+    "other_backends": "HIP and Kokkos accelerator builds were not run on hardware.",
+    "single_root_leaf": {
+      "cells": 512,
+      "force_mass_L2": 8.5502481376062e-16
+    }
+  }
+}

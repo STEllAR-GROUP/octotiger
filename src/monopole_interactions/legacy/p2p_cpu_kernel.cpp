@@ -15,6 +15,7 @@
 #include "octotiger/interaction_types.hpp"
 #include "octotiger/options.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <vector>
@@ -31,13 +32,20 @@ namespace fmm {
         }
 
         void p2p_cpu_kernel::apply_stencil(const cpu_monopole_buffer_t& local_expansions,
-            cpu_expansion_result_buffer_t& potential_expansions_SoA,
+            fmm_field<20>& potential_expansions_SoA,
             const std::vector<bool>& stencil_masks, const std::vector<std::array<real, 4>>& four,
             real dx) {
             for (size_t i0 = 0; i0 < INNER_CELLS_PER_DIRECTION; i0++) {
                 for (size_t i1 = 0; i1 < INNER_CELLS_PER_DIRECTION; i1 += 2) {
-                    // for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2++) {
-                    for (size_t i2 = 0; i2 < INNER_CELLS_PER_DIRECTION; i2 += m2m_vector::size()) {
+                    for (size_t z = 0; z < INX; z += m2m_vector::size()) {
+                        // An incomplete final group overlaps the preceding one. Each group
+                        // independently computes and assigns its full stencil result.
+                        size_t i2 = z;
+                        if constexpr (INX % m2m_vector::size() != 0) {
+                            constexpr size_t last_group = INX >= m2m_vector::size() ?
+                                INX - m2m_vector::size() : 0;
+                            i2 = std::min(z, last_group);
+                        }
                         const multiindex<> cell_index(i0 + INNER_CELLS_PADDING_DEPTH,
                             i1 + INNER_CELLS_PADDING_DEPTH, i2 + INNER_CELLS_PADDING_DEPTH);
                         // BUG: indexing has to be done with uint32_t because of Vc limitation
@@ -66,7 +74,7 @@ namespace fmm {
         }
 
         void p2p_cpu_kernel::cell_interactions(const cpu_monopole_buffer_t& __restrict__ mons,
-            cpu_expansion_result_buffer_t& __restrict__ potential_expansions_SoA,
+            fmm_field<20>& __restrict__ potential_expansions_SoA,
             const multiindex<>& __restrict__ cell_index,
             const size_t cell_flat_index,    /// iii0
             const multiindex<m2m_int_vector>& __restrict__ cell_index_coarse,
@@ -75,20 +83,18 @@ namespace fmm {
             const std::vector<std::array<real, 4>>& __restrict__ four_constants,
             const size_t outer_stencil_index, real dx) {
             const m2m_vector d_components[2] = {1.0 / dx, -1.0 / sqr(dx)};
-            m2m_vector tmpstore1[4];
-            tmpstore1[0] = potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[1] = potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[2] = potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[3] = potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-            m2m_vector tmpstore2[4];
-            tmpstore1[0] = potential_expansions_SoA.value<0, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[1] = potential_expansions_SoA.value<1, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[2] = potential_expansions_SoA.value<2, m2m_vector>(cell_flat_index_unpadded);
-            tmpstore1[3] = potential_expansions_SoA.value<3, m2m_vector>(cell_flat_index_unpadded);
-
-            bool data_changed = true;
-            size_t skipped = 0;
-            size_t calculated = 0;
+            m2m_vector tmpstore1[4] = {0.0, 0.0, 0.0, 0.0};
+            m2m_vector tmpstore2[4] = {0.0, 0.0, 0.0, 0.0};
+            const auto load_masses = [](const real* p) {
+                if constexpr (INX >= m2m_vector::size()) {
+                    return m2m_vector(p);
+                } else {
+                    m2m_vector masses(0.0);
+                    for (size_t lane = 0; lane < INX; ++lane)
+                        masses[lane] = p[lane];
+                    return masses;
+                }
+            };
 
             for (int stencil_x = STENCIL_MIN; stencil_x <= STENCIL_MAX; stencil_x++) {
                 int x = stencil_x - STENCIL_MIN;
@@ -98,10 +104,8 @@ namespace fmm {
                         const size_t index = x * STENCIL_INX * STENCIL_INX + y * STENCIL_INX +
                             (stencil_z - STENCIL_MIN);
                         if (!stencil[index]) {
-                            skipped++;
                             continue;
                         }
-                        calculated++;
 
                         const multiindex<> stencil_element(stencil_x, stencil_y, stencil_z);
                         const multiindex<> interaction_partner_index(
@@ -145,12 +149,11 @@ namespace fmm {
                         if (Vc::none_of(mask) && Vc::none_of(mask2)) {
                             continue;
                         }
-                        data_changed = true;
                         m2m_vector monopole;
                         Vc::where(mask, monopole) =
-                            m2m_vector(mons.data() + interaction_partner_flat_index);
+                            load_masses(mons.data() + interaction_partner_flat_index);
                         m2m_vector monopole2;
-                        Vc::where(mask2, monopole2) = m2m_vector(
+                        Vc::where(mask2, monopole2) = load_masses(
                             mons.data() + interaction_partner_flat_index + INX + 2 * STENCIL_MAX);
 
                         const m2m_vector four[4] = {four_constants[index][0],
@@ -165,19 +168,17 @@ namespace fmm {
                 }
             }
 
-            if (data_changed) {
-                tmpstore1[0].store(potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded));
-                tmpstore1[1].store(potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded));
-                tmpstore1[2].store(potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded));
-                tmpstore1[3].store(potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded));
-                tmpstore2[0].store(
-                    potential_expansions_SoA.pointer<0>(cell_flat_index_unpadded + INX));
-                tmpstore2[1].store(
-                    potential_expansions_SoA.pointer<1>(cell_flat_index_unpadded + INX));
-                tmpstore2[2].store(
-                    potential_expansions_SoA.pointer<2>(cell_flat_index_unpadded + INX));
-                tmpstore2[3].store(
-                    potential_expansions_SoA.pointer<3>(cell_flat_index_unpadded + INX));
+            for (size_t c = 0; c < 4; ++c) {
+                real* first = potential_expansions_SoA.component(c) + cell_flat_index_unpadded;
+                if constexpr (INX >= m2m_vector::size()) {
+                    tmpstore1[c].store(first);
+                    tmpstore2[c].store(first + INX);
+                } else {
+                    for (size_t lane = 0; lane < INX; ++lane) {
+                        first[lane] = tmpstore1[c][lane];
+                        first[INX + lane] = tmpstore2[c][lane];
+                    }
+                }
             }
         }
     }    // namespace monopole_interactions

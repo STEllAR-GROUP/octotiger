@@ -1,0 +1,890 @@
+{
+  "baseline": "7d2b28ac430f2f998dc4b3c7a4cf5cb8aca56fb8",
+  "implementation": "4b6a59471",
+  "host": "mrcharlie",
+  "cpu": "Intel Xeon Gold 5118",
+  "architecture": "x86-64-v3",
+  "simd": "Kokkos AVX, four double lanes (AVX2 CPU target)",
+  "workers": 12,
+  "cpu_affinity": "0-11, one hardware thread per core on socket 0",
+  "scope": "Production single-locality RHO solve_gravity(true,false), solver-internal wall time in whole milliseconds. RSS is process high water measured with GNU time. Radiation-only units omitted identically for both builds.",
+  "aggregation": "Median of process medians; first two of twelve iterations discarded in each process. Four paired launches per layout per tree depth, alternating which layout runs first.",
+  "runs": [
+    {
+      "level": 3,
+      "pair": 1,
+      "layout": "aos",
+      "iteration_ms": [
+        849,
+        888,
+        865,
+        874,
+        878,
+        867,
+        868,
+        885,
+        879,
+        823,
+        873,
+        870
+      ],
+      "process_median_ms": 871.5,
+      "max_rss_kib": 802248,
+      "process_elapsed_s": 13.63
+    },
+    {
+      "level": 3,
+      "pair": 1,
+      "layout": "soa",
+      "iteration_ms": [
+        833,
+        839,
+        838,
+        848,
+        827,
+        839,
+        837,
+        848,
+        837,
+        855,
+        840,
+        841
+      ],
+      "process_median_ms": 839.5,
+      "max_rss_kib": 793884,
+      "process_elapsed_s": 13.19
+    },
+    {
+      "level": 4,
+      "pair": 1,
+      "layout": "aos",
+      "iteration_ms": [
+        4490,
+        4441,
+        4445,
+        4444,
+        4437,
+        4488,
+        4454,
+        4440,
+        4454,
+        4425,
+        4435,
+        4442
+      ],
+      "process_median_ms": 4443.0,
+      "max_rss_kib": 3651668,
+      "process_elapsed_s": 68.94
+    },
+    {
+      "level": 4,
+      "pair": 1,
+      "layout": "soa",
+      "iteration_ms": [
+        4318,
+        4327,
+        4324,
+        4325,
+        4351,
+        4318,
+        4320,
+        4328,
+        4331,
+        4320,
+        4311,
+        4305
+      ],
+      "process_median_ms": 4322.0,
+      "max_rss_kib": 3635828,
+      "process_elapsed_s": 67.02
+    },
+    {
+      "level": 4,
+      "pair": 2,
+      "layout": "soa",
+      "iteration_ms": [
+        4331,
+        4344,
+        4328,
+        4328,
+        4365,
+        4323,
+        4303,
+        4318,
+        4317,
+        4322,
+        4331,
+        4306
+      ],
+      "process_median_ms": 4322.5,
+      "max_rss_kib": 3637208,
+      "process_elapsed_s": 67.05
+    },
+    {
+      "level": 4,
+      "pair": 2,
+      "layout": "aos",
+      "iteration_ms": [
+        4469,
+        4453,
+        4424,
+        4451,
+        4439,
+        4462,
+        4433,
+        4466,
+        4467,
+        4432,
+        4452,
+        4437
+      ],
+      "process_median_ms": 4445.0,
+      "max_rss_kib": 3655920,
+      "process_elapsed_s": 68.95
+    },
+    {
+      "level": 3,
+      "pair": 2,
+      "layout": "soa",
+      "iteration_ms": [
+        843,
+        837,
+        839,
+        839,
+        841,
+        834,
+        839,
+        836,
+        848,
+        839,
+        842,
+        844
+      ],
+      "process_median_ms": 839.0,
+      "max_rss_kib": 800516,
+      "process_elapsed_s": 13.19
+    },
+    {
+      "level": 3,
+      "pair": 2,
+      "layout": "aos",
+      "iteration_ms": [
+        862,
+        865,
+        872,
+        871,
+        869,
+        867,
+        863,
+        869,
+        873,
+        864,
+        866,
+        867
+      ],
+      "process_median_ms": 868.0,
+      "max_rss_kib": 807112,
+      "process_elapsed_s": 13.59
+    },
+    {
+      "level": 3,
+      "pair": 3,
+      "layout": "aos",
+      "iteration_ms": [
+        870,
+        872,
+        873,
+        872,
+        865,
+        861,
+        870,
+        876,
+        857,
+        859,
+        868,
+        871
+      ],
+      "process_median_ms": 869.0,
+      "max_rss_kib": 809804,
+      "process_elapsed_s": 13.59
+    },
+    {
+      "level": 3,
+      "pair": 3,
+      "layout": "soa",
+      "iteration_ms": [
+        840,
+        851,
+        842,
+        844,
+        840,
+        825,
+        836,
+        841,
+        855,
+        840,
+        840,
+        841
+      ],
+      "process_median_ms": 840.5,
+      "max_rss_kib": 793852,
+      "process_elapsed_s": 13.17
+    },
+    {
+      "level": 4,
+      "pair": 3,
+      "layout": "aos",
+      "iteration_ms": [
+        4448,
+        4447,
+        4427,
+        4447,
+        4465,
+        4433,
+        4459,
+        4431,
+        4455,
+        4443,
+        4423,
+        4442
+      ],
+      "process_median_ms": 4442.5,
+      "max_rss_kib": 3648564,
+      "process_elapsed_s": 68.84
+    },
+    {
+      "level": 4,
+      "pair": 3,
+      "layout": "soa",
+      "iteration_ms": [
+        4330,
+        4326,
+        4335,
+        4333,
+        4345,
+        4321,
+        4314,
+        4327,
+        4321,
+        4323,
+        4311,
+        4317
+      ],
+      "process_median_ms": 4322.0,
+      "max_rss_kib": 3633672,
+      "process_elapsed_s": 67.06
+    },
+    {
+      "level": 4,
+      "pair": 4,
+      "layout": "soa",
+      "iteration_ms": [
+        4311,
+        4335,
+        4323,
+        4306,
+        4329,
+        4326,
+        4293,
+        4332,
+        4322,
+        4317,
+        4321,
+        4312
+      ],
+      "process_median_ms": 4321.5,
+      "max_rss_kib": 3646324,
+      "process_elapsed_s": 66.96
+    },
+    {
+      "level": 4,
+      "pair": 4,
+      "layout": "aos",
+      "iteration_ms": [
+        4466,
+        4483,
+        4478,
+        4475,
+        4452,
+        4463,
+        4429,
+        4478,
+        4442,
+        4447,
+        4467,
+        4442
+      ],
+      "process_median_ms": 4457.5,
+      "max_rss_kib": 3648336,
+      "process_elapsed_s": 69.07
+    },
+    {
+      "level": 3,
+      "pair": 4,
+      "layout": "soa",
+      "iteration_ms": [
+        847,
+        837,
+        859,
+        853,
+        831,
+        841,
+        842,
+        851,
+        833,
+        836,
+        846,
+        847
+      ],
+      "process_median_ms": 844.0,
+      "max_rss_kib": 793672,
+      "process_elapsed_s": 13.23
+    },
+    {
+      "level": 3,
+      "pair": 4,
+      "layout": "aos",
+      "iteration_ms": [
+        872,
+        868,
+        877,
+        864,
+        864,
+        853,
+        861,
+        879,
+        874,
+        876,
+        870,
+        863
+      ],
+      "process_median_ms": 867.0,
+      "max_rss_kib": 801928,
+      "process_elapsed_s": 13.61
+    }
+  ],
+  "arguments": [
+    "--problem=solid_sphere",
+    "--hydro=off",
+    "--gravity=on",
+    "--radiation=off",
+    "--disable_output=true",
+    "--disable_analytic=true",
+    "--disable_diagnostics=true",
+    "--monopole_host_kernel_type=KOKKOS",
+    "--multipole_host_kernel_type=KOKKOS",
+    "--stop_step=12",
+    "--hpx:threads=12",
+    "--hpx:use-process-mask"
+  ],
+  "compiler": "GCC 13.3.0, Release -O3 -DNDEBUG -march=x86-64-v3 -ffp-contract=off, project -ffast-math",
+  "kokkos": "4.5.01 Serial, Kokkos SIMD; HPX-Kokkos 0.4.1 and HPX 1.11.0",
+  "inputs": {
+    "mesh_nodes_and_leaves": {
+      "3": [
+        329,
+        288
+      ],
+      "4": [
+        1673,
+        1464
+      ]
+    },
+    "block_edge": 8,
+    "theta": 0.5,
+    "cases": "Built-in solid_sphere, default center, radius, density and refinement, maximum levels 3 and 4",
+    "localities": 1,
+    "gpu": false
+  },
+  "verification": {
+    "level": 3,
+    "blocks": 288,
+    "fields": [
+      "gx",
+      "gy",
+      "gz",
+      "pot"
+    ],
+    "finite_values_compared": 589824,
+    "bitwise_equal_values": 183864,
+    "maximum_absolute_difference": 1.2705494208814505e-21,
+    "identical_reported_norms": [
+      "L1",
+      "L2",
+      "Linf"
+    ]
+  },
+  "build_notes": "Both revisions used the same temporary gravity-only build. Unavailable pinned hpxfft and broken radiation-only sources/scenarios were excluded. A missing math header alias and primitive gas type spelling from the original checkout were resolved identically. The FMM sources match the stated commits.",
+  "summary": {
+    "3": {
+      "aos_median_ms": 868.5,
+      "soa_median_ms": 840.0,
+      "elapsed_reduction_percent": 3.2815198618307395,
+      "paired_elapsed_reduction_percent": [
+        3.6718301778542743,
+        3.3410138248847927,
+        3.2796317606444187,
+        2.6528258362168398
+      ],
+      "aos_process_median_range_ms": [
+        867.0,
+        871.5
+      ],
+      "soa_process_median_range_ms": [
+        839.0,
+        844.0
+      ],
+      "aos_median_peak_rss_mib": 785.8203125,
+      "soa_median_peak_rss_mib": 775.26171875
+    },
+    "4": {
+      "aos_median_ms": 4444.0,
+      "soa_median_ms": 4322.0,
+      "elapsed_reduction_percent": 2.7452745274527457,
+      "paired_elapsed_reduction_percent": [
+        2.723385100157551,
+        2.7559055118110236,
+        2.712436691052335,
+        3.051037577117218
+      ],
+      "aos_process_median_range_ms": [
+        4442.5,
+        4457.5
+      ],
+      "soa_process_median_range_ms": [
+        4321.5,
+        4322.5
+      ],
+      "aos_median_peak_rss_mib": 3564.56640625,
+      "soa_median_peak_rss_mib": 3551.287109375
+    }
+  },
+  "multipole_wrapper": {
+    "compiler": "GCC 13.3.0 -O3 -DNDEBUG -ffast-math -mavx2 -ffp-contract=off",
+    "warmup_calls_per_case": 3,
+    "scope": "Complete synchronous Kokkos multipole wrapper, including temporary buffers, halo assembly, kernel, synchronization, and output write-back. Excludes fixture setup, tree passes, HPX task dispatch and network. Single physical core, same exclusive window. Each seven-round alternating pair measured 24 calls per case and used four AVX2 double lanes.",
+    "neighbors": "Eight full and eight packed multipole neighbors, four full and four packed monopole neighbors, two empty directions. 328 sparse multipole cells and 296 sparse monopole cells.",
+    "source": "Same multipole wrapper sources as full application.",
+    "runs": [
+      {
+        "round": 1,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3944.31625
+      },
+      {
+        "round": 1,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3382.2930416667
+      },
+      {
+        "round": 1,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6652.442
+      },
+      {
+        "round": 1,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5620.93
+      },
+      {
+        "round": 1,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3586.2203333333
+      },
+      {
+        "round": 1,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3056.730125
+      },
+      {
+        "round": 1,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6722.1485416667
+      },
+      {
+        "round": 1,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5649.83575
+      },
+      {
+        "round": 2,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3722.5090416667
+      },
+      {
+        "round": 2,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3079.3944166667
+      },
+      {
+        "round": 2,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6726.5257916667
+      },
+      {
+        "round": 2,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5704.6946666667
+      },
+      {
+        "round": 2,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3962.322375
+      },
+      {
+        "round": 2,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3487.682
+      },
+      {
+        "round": 2,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6803.3129583333
+      },
+      {
+        "round": 2,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5747.9819583333
+      },
+      {
+        "round": 3,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3924.153625
+      },
+      {
+        "round": 3,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3408.6908333333
+      },
+      {
+        "round": 3,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6754.7428333333
+      },
+      {
+        "round": 3,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5679.5479166667
+      },
+      {
+        "round": 3,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3629.9398333333
+      },
+      {
+        "round": 3,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3080.7360833333
+      },
+      {
+        "round": 3,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6976.4603333333
+      },
+      {
+        "round": 3,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5697.4609583333
+      },
+      {
+        "round": 4,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3842.6714166667
+      },
+      {
+        "round": 4,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3197.4021666667
+      },
+      {
+        "round": 4,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 7842.6056666667
+      },
+      {
+        "round": 4,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 6852.0491666667
+      },
+      {
+        "round": 4,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3985.0749166667
+      },
+      {
+        "round": 4,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3424.6557916667
+      },
+      {
+        "round": 4,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6724.0354166667
+      },
+      {
+        "round": 4,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5684.1052083333
+      },
+      {
+        "round": 5,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 4006.151375
+      },
+      {
+        "round": 5,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3797.806375
+      },
+      {
+        "round": 5,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 7395.4116666667
+      },
+      {
+        "round": 5,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5910.9522916667
+      },
+      {
+        "round": 5,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 4068.24075
+      },
+      {
+        "round": 5,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3128.5723333333
+      },
+      {
+        "round": 5,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6911.4469166667
+      },
+      {
+        "round": 5,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5783.9431666667
+      },
+      {
+        "round": 6,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3588.2774583333
+      },
+      {
+        "round": 6,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3132.5939583333
+      },
+      {
+        "round": 6,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6816.8302083333
+      },
+      {
+        "round": 6,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 6388.9659583333
+      },
+      {
+        "round": 6,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3990.9929166667
+      },
+      {
+        "round": 6,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3534.480375
+      },
+      {
+        "round": 6,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 7003.1747083333
+      },
+      {
+        "round": 6,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 6395.65075
+      },
+      {
+        "round": 7,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3864.2696666667
+      },
+      {
+        "round": 7,
+        "layout": "aos",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3425.4154166667
+      },
+      {
+        "round": 7,
+        "layout": "aos",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 6952.4732083333
+      },
+      {
+        "round": 7,
+        "layout": "aos",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 5617.3780833333
+      },
+      {
+        "round": 7,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "RHO",
+        "microseconds_per_call": 3673.7611666667
+      },
+      {
+        "round": 7,
+        "layout": "soa",
+        "block": "nonroot",
+        "solve": "DRHODT",
+        "microseconds_per_call": 3237.7060416667
+      },
+      {
+        "round": 7,
+        "layout": "soa",
+        "block": "root",
+        "solve": "RHO",
+        "microseconds_per_call": 7036.3469583333
+      },
+      {
+        "round": 7,
+        "layout": "soa",
+        "block": "root",
+        "solve": "DRHODT",
+        "microseconds_per_call": 6007.8767916667
+      }
+    ],
+    "summary": {
+      "nonroot": {
+        "DRHODT": {
+          "aos_median_us": 3425.4154166667,
+          "soa_median_us": 3128.5723333333,
+          "elapsed_reduction_percent": 8.66590025516556
+        },
+        "RHO": {
+          "aos_median_us": 3962.322375,
+          "soa_median_us": 3673.7611666667,
+          "elapsed_reduction_percent": 7.282628242314592
+        }
+      },
+      "root": {
+        "DRHODT": {
+          "aos_median_us": 5684.1052083333,
+          "soa_median_us": 5783.9431666667,
+          "elapsed_reduction_percent": -1.7564410698632127
+        },
+        "RHO": {
+          "aos_median_us": 6803.3129583333,
+          "soa_median_us": 6911.4469166667,
+          "elapsed_reduction_percent": -1.589430899264288
+        }
+      }
+    }
+  },
+  "exclusive_benchmark_lock": "/tmp/mrcharlie-benchmark.lock"
+}

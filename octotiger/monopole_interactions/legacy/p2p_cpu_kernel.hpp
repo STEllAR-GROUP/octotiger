@@ -7,6 +7,7 @@
 
 #ifdef OCTOTIGER_HAVE_VC
 
+#include "octotiger/fmm_field.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
 #include "octotiger/common_kernel/kernel_simd_types.hpp"
 #include "octotiger/common_kernel/multiindex.hpp"
@@ -38,7 +39,7 @@ namespace fmm {
             m2m_int_vector offset_vector;
 
             void cell_interactions(const cpu_monopole_buffer_t& __restrict__ mons,
-                cpu_expansion_result_buffer_t& __restrict__ potential_expansions_SoA,    // L
+                fmm_field<20>& __restrict__ potential_expansions_SoA,    // L
                 const multiindex<>& __restrict__ cell_index,
                 const size_t cell_flat_index,    /// iii0
                 const multiindex<m2m_int_vector>& __restrict__ cell_index_coarse,
@@ -58,7 +59,7 @@ namespace fmm {
             p2p_cpu_kernel operator=(const p2p_cpu_kernel& other) = delete;
 
             void apply_stencil(const cpu_monopole_buffer_t& local_expansions,
-                cpu_expansion_result_buffer_t& potential_expansions_SoA,
+                fmm_field<20>& potential_expansions_SoA,
                 const std::vector<bool>& stencil, const std::vector<std::array<real, 4>>& four,
                 real dx);
         };

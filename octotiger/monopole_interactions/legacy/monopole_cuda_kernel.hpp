@@ -4,23 +4,27 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP)
-#include <cstdint>
-#include <memory>
-
-#include <stream_manager.hpp>
-
-#include "octotiger/common_kernel/amr_gravity_device.hpp"
 #include "octotiger/common_kernel/interaction_constants.hpp"
+#include "octotiger/common_kernel/amr_gravity_device.hpp"
 #include "octotiger/common_kernel/multiindex.hpp"
 #include "octotiger/cuda_util/cuda_helper.hpp"
 
+#include <stream_manager.hpp>
+
+#include <memory>
+
 namespace octotiger {
 namespace fmm {
+    namespace quartic {
+        struct contact;
+        void launch_native(stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& stream,
+            int degree, bool point, bool correct, const contact* blocks, unsigned count, const double* sources, double* output);
+    }
     namespace amr_gravity {
         void launch_native_boundaries(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            unsigned contacts, unsigned max_targets, device_boundary const *boundaries,
-            double const *weights, double const *masses, double inv_leaf_dx, double* output);
+            unsigned contacts, unsigned max_targets, const device_boundary* boundaries,
+            const double* weights, const double* masses, double inv_leaf_dx, double* output);
     }
     namespace monopole_interactions {
         // extern __constant__ bool device_stencil_masks[FULL_STENCIL_SIZE];
@@ -57,10 +61,10 @@ namespace fmm {
 
         void launch_p2m_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void *args[]);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]);
         void launch_p2m_non_rho_cuda_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,
-            dim3 const grid_spec, dim3 const threads_per_block, void *args[]);
+            dim3 const grid_spec, dim3 const threads_per_block, bool compact, void* args[]);
 #else
         void hip_p2p_interactions_kernel_post(
             stream_interface<hpx::cuda::experimental::cuda_executor, pool_strategy>& executor,

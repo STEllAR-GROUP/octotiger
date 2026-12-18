@@ -45,6 +45,14 @@ public:
 	bool rad_implicit;
 	bool rewrite_silo;
 	bool correct_am_grav;
+	bool gravity_stf = false;
+	int fmm_expansion_degree = 3;
+	int fmm_higher_components() const {
+		return (fmm_expansion_degree + 1) * (fmm_expansion_degree + 1) - 16;
+	}
+	int fmm_source_components() const {
+		return (gravity_stf ? 16 : 20) + fmm_higher_components();
+	}
 	bool correct_am_hydro;
 	bool rotating_star_amr;
 	bool idle_rates;
@@ -224,6 +232,8 @@ public:
 		arc & dual_energy_sw2;
 		arc & hard_dt;
 		arc & correct_am_grav;
+		arc & gravity_stf;
+		arc & fmm_expansion_degree;
 		arc & correct_am_hydro;
 		arc & rewrite_silo;
 		arc & rad_implicit;
