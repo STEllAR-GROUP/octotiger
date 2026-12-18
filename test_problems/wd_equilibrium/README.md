@@ -71,7 +71,13 @@ and is not itself a failure condition.
 
 ## Reference data
 
-The shared-potential reference update includes matched-time thermal energy profiles and the reason the stellar baselines changed. [Energy profile comparison](shared_potential.md)
+The [energy profile comparison](shared_potential.md) explains why the stellar baselines changed.
+
+The cold-WD reference used glibc 2.43. On MrCharlie, native glibc 2.39
+rounds `asinh` differently in the cold pressure calculation. This can cause
+`.diff` to fail even when `.physics` passes. To reproduce the field comparison,
+use the loader, `libc` and `libm` recorded in the
+[reference provenance](https://github.com/dmarce1/octotiger-testdata/blob/a5ba1b693e9163e94639a5caa01b181c062fdfc4/wd_equilibrium_provenance.json).
 
 The reference is the single-locality raw data file
 `run_grid8/final.silo.data/0.silo`, copied to the independent

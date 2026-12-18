@@ -21,7 +21,7 @@ The two grid-8 ideal-gas snapshots have the same 288 leaves and 147,456 cells. T
 
 The WD rows use the full values recorded in the historical CMake expectations. The current regression matches fewer trailing digits for this trace species. [Original WD norms](https://github.com/STEllAR-GROUP/octotiger/blob/4ca5886b22b7089a6361726964865f35e6812709/test_problems/rotating_star/CMakeLists.txt) · [PPM WD norms](https://github.com/STEllAR-GROUP/octotiger/blob/d80d0bc4d2bc4fe12a0fc6e5ce3460ff4d4fec1f/test_problems/rotating_star/CMakeLists.txt)
 
-The grid-8 ideal-gas rotating-star Silo snapshot was refreshed with PPM. Grid 16 tests printed norms and has no rotating-star Silo reference. The same data revision also added a separate large-Sod snapshot because that fixture has a different mesh from the small Sod test. The Sod file selection is a distinct correction. [Original test-data provenance](../../octotiger-testdata/reconstruct-ppm-provenance.json)
+The grid-8 ideal-gas rotating-star Silo snapshot was refreshed with PPM. Grid 16 tests printed norms and has no rotating-star Silo reference. The same data revision also added a separate large-Sod snapshot because that fixture has a different mesh from the small Sod test. The Sod file selection is a distinct correction. [Original test-data provenance](https://github.com/dmarce1/octotiger-testdata/blob/a5ba1b693e9163e94639a5caa01b181c062fdfc4/reconstruct-ppm-provenance.json)
 
 ## Accuracy against known interface values
 
