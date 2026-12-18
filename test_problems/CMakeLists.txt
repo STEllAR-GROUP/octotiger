@@ -6,6 +6,21 @@
 # *.diff tests fail when the output contains any .vals
 set(OCTOTIGER_SILODIFF_FAIL_PATTERN ".vals")
 
+add_executable(fmm_amr_gravity_test fmm_amr_gravity_test.cpp)
+target_link_libraries(fmm_amr_gravity_test PRIVATE octolib)
+add_test(NAME fmm.amr_gravity_pairs COMMAND fmm_amr_gravity_test 0.5)
+add_test(NAME fmm.amr_gravity_pairs_theta_min COMMAND fmm_amr_gravity_test ${OCTOTIGER_THETA_MINIMUM})
+
+# The eight-cell source and its coarse target use the level-3 mesh coordinates for INX=8.
+if(OCTOTIGER_WITH_GRIDDIM EQUAL 8)
+  add_executable(fmm_amr_gravity_probe fmm_amr_gravity_probe.cpp)
+  target_link_libraries(fmm_amr_gravity_probe PRIVATE Silo::silo)
+  add_test(NAME fmm.amr_gravity_probe COMMAND ${CMAKE_COMMAND}
+    -DSOLVER=$<TARGET_FILE:octotiger> -DCHECKER=$<TARGET_FILE:fmm_amr_gravity_probe>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/fmm_amr_gravity_probe.cmake)
+  set_tests_properties(fmm.amr_gravity_probe PROPERTIES PROCESSORS 2)
+endif()
+
 # Check whether testdata submodule is initialized by checking if the sphere file is in there
 if (EXISTS ${PROJECT_SOURCE_DIR}/octotiger-testdata/sphere.silo AND IS_DIRECTORY ${PROJECT_SOURCE_DIR}/octotiger-testdata/)
     if (OCTOTIGER_WITH_BLAST_TEST)

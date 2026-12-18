@@ -5,6 +5,15 @@
 
 #pragma once
 
+#include <cstdint>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <boost/core/noinit_adaptor.hpp>
+#include <hpx/serialization/vector.hpp>
+#include <hpx/synchronization/counting_semaphore.hpp>
+
 #include "octotiger/geometry.hpp"
 #if defined(OCTOTIGER_LEGACY_VC)
 #include "octotiger/simd_legacy.hpp"
@@ -12,15 +21,34 @@
 #include "octotiger/space_vector.hpp"
 #include "octotiger/taylor.hpp"
 
-#include <hpx/synchronization/counting_semaphore.hpp>
+// Boundary point masses travel with the existing upward, lateral, and downward
+// packets. Directions and cell indices are implicit in the shared tree geometry.
+using amr_mass_packet = std::vector<real, boost::noinit_adaptor<std::allocator<real>>>;
+using amr_mass_packets = std::vector<amr_mass_packet>;
 
-#include <cstdint>
-#include <memory>
-#include <utility>
-#include <vector>
+template <class Field>
+struct gravity_pass {
+    Field first;
+    std::vector<space_vector> second;
+    amr_mass_packets near_masses;
 
-using multipole_pass_type = std::pair<std::vector<multipole>, std::vector<space_vector>>;
-using expansion_pass_type = std::pair<std::vector<expansion>, std::vector<space_vector>>;
+    template <class Archive>
+    void serialize(Archive& arc, unsigned) { arc & first & second & near_masses; }
+};
+using multipole_pass_type = gravity_pass<std::vector<multipole>>;
+using expansion_pass_type = gravity_pass<std::vector<expansion>>;
+
+inline std::uint32_t gravity_direction_bit(geo::direction dir) {
+    return std::uint32_t{1} << dir.flat_index();
+}
+
+inline bool gravity_child_touches(geo::octant child, geo::direction outward) {
+    for (auto d : geo::dimension::full_set()) {
+        if ((outward[d] < 0 && child[d] != 0) || (outward[d] > 0 && child[d] != 1))
+            return false;
+    }
+    return true;
+}
 
 using semaphore = hpx::counting_semaphore_var<hpx::spinlock>;
 
@@ -29,6 +57,7 @@ struct gravity_boundary_type
     std::shared_ptr<std::vector<multipole>> M;
     std::shared_ptr<std::vector<real>> m;
     std::shared_ptr<std::vector<space_vector>> x;
+    amr_mass_packets near_masses;
     semaphore* local_semaphore;
     gravity_boundary_type()
       : M(nullptr)
@@ -49,6 +78,9 @@ struct gravity_boundary_type
         arc& M;
         arc& m;
         arc& x;
+        if (!M->empty()) {
+            arc & near_masses;
+        }
         arc& tmp;
         local_semaphore = reinterpret_cast<decltype(local_semaphore)>(tmp);
     }

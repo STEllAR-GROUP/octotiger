@@ -4,18 +4,20 @@
 //  file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
 
 #if defined(OCTOTIGER_HAVE_CUDA) || defined(OCTOTIGER_HAVE_HIP)
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <vector>
+
 #include "octotiger/cuda_util/cuda_scheduler.hpp"
 #include "octotiger/monopole_interactions/legacy/monopole_cuda_kernel.hpp"
 #include "octotiger/monopole_interactions/util/calculate_stencil.hpp"
 #include "octotiger/multipole_interactions/legacy/multipole_cuda_kernel.hpp"
 #include "octotiger/multipole_interactions/util/calculate_stencil.hpp"
-
 #include "octotiger/options.hpp"
 #include "octotiger/real.hpp"
-
-#include <cstddef>
-#include <memory>
-#include <vector>
 
 namespace octotiger {
 namespace fmm {
@@ -49,19 +51,20 @@ namespace fmm {
         for (std::size_t gpu_id = 0; gpu_id < gpu_count; ++gpu_id) {
             std::cout << "Init FMM GPU constants on device " << gpu_id << " ..." << std::endl;
             // Stuff to move to constant memory
-            std::unique_ptr<bool[]> stencil_masks = std::make_unique<bool[]>(FULL_STENCIL_SIZE);
-            std::unique_ptr<real[]> four_constants_tmp =
-                std::make_unique<real[]>(4 * FULL_STENCIL_SIZE);
+            std::unique_ptr<std::uint8_t[]> stencil_masks(new std::uint8_t[FULL_STENCIL_SIZE]);
+            std::unique_ptr<real[]> four_constants_tmp(new real[4 * FULL_STENCIL_SIZE]);
+#ifndef NDEBUG
+            std::fill_n(stencil_masks.get(), FULL_STENCIL_SIZE,
+                std::numeric_limits<std::uint8_t>::max());
+            std::fill_n(four_constants_tmp.get(), 4 * FULL_STENCIL_SIZE,
+                std::numeric_limits<real>::signaling_NaN());
+#endif
             for (auto i = 0; i < FULL_STENCIL_SIZE; ++i) {
                 four_constants_tmp[i * 4 + 0] = p2p_four_constants[i][0];
                 four_constants_tmp[i * 4 + 1] = p2p_four_constants[i][1];
                 four_constants_tmp[i * 4 + 2] = p2p_four_constants[i][2];
                 four_constants_tmp[i * 4 + 3] = p2p_four_constants[i][3];
-                if (p2p_stencil_mask[i]) {
-                    stencil_masks[i] = true;
-                } else {
-                    stencil_masks[i] = false;
-                }
+                stencil_masks[i] = p2p_stencil_mask[i];
             }
             monopole_interactions::init_stencil(
                 gpu_id, std::move(stencil_masks), std::move(four_constants_tmp));

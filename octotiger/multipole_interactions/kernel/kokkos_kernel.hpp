@@ -31,21 +31,10 @@ namespace fmm {
             static storage stencil_indicators(FULL_STENCIL_SIZE);
             static bool initialized = false;
             if (!initialized) {
-                auto superimposed_stencil = multipole_interactions::calculate_stencil();
-                for (auto i = 0; i < FULL_STENCIL_SIZE; i++) {
-                    stencil_masks[i] = false;
-                    stencil_indicators[i] = true;
-                }
-                auto inner_index = 0;
-                for (auto stencil_element : superimposed_stencil.stencil_elements) {
-                    const int x = stencil_element.x + STENCIL_MAX;
-                    const int y = stencil_element.y + STENCIL_MAX;
-                    const int z = stencil_element.z + STENCIL_MAX;
-                    size_t index = x * STENCIL_INX * STENCIL_INX + y * STENCIL_INX + z;
-                    stencil_masks[index] = true;
-                    if (!superimposed_stencil.stencil_phase_indicator[inner_index])
-                        stencil_indicators[index] = false;
-                    inner_index++;
+                auto const masks = calculate_stencil_masks(calculate_stencil());
+                for (size_t i = 0; i < FULL_STENCIL_SIZE; ++i) {
+                    stencil_masks[i] = masks.first[i];
+                    stencil_indicators[i] = masks.second[i];
                 }
                 initialized = true;
             }
@@ -254,7 +243,6 @@ namespace fmm {
                                 if (!SIMD_NAMESPACE::any_of(mask)) {
                                     continue;
                                 }
-                                const double mask_phase_one = indicators[index];
                                 const size_t partner_flat_index =
                                     to_flat_index_padded(partner_index);
 
@@ -272,11 +260,6 @@ namespace fmm {
                                 m_partner[0] =
                                     SIMD_NAMESPACE::choose(mask, m_partner[0], simd_t(0.0));
 
-                                // Checks whether we are currently handling monopoles (false) or
-                                // multipole (true) as interaction partners
-                                if (!indicators[index]) {
-                                    mask = simd_mask_t(false);
-                                }
                                 m_partner[0] += SIMD_NAMESPACE::choose(mask,
                                     simd_t(multipoles.data() + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{}),
@@ -579,7 +562,6 @@ namespace fmm {
                                 if (!SIMD_NAMESPACE::any_of(mask)) {
                                     continue;
                                 }
-                                const double mask_phase_one = indicators[index];
                                 const size_t partner_flat_index =
                                     to_flat_index_padded(partner_index);
 
@@ -597,11 +579,6 @@ namespace fmm {
                                 m_partner[0] =
                                     SIMD_NAMESPACE::choose(mask, m_partner[0], simd_t(0.0));
 
-                                // Checks whether we are currently handling monopoles (false) or
-                                // multipole (true) as interaction partners
-                                if (!indicators[index]) {
-                                    mask = simd_mask_t(false);
-                                }
                                 m_partner[0] += SIMD_NAMESPACE::choose(mask,
                                     simd_t(multipoles.data() + partner_flat_index,
                                         SIMD_NAMESPACE::element_aligned_tag{}),
