@@ -157,7 +157,7 @@ namespace octotiger { namespace radiation {
         std::vector<real> const& X_spc,
         std::vector<real> const& Z_spc,
         real dt,
-        real const clightinv, bool predictor = false, bool use_tracer = false)
+        real const clightinv, bool predictor = false, bool use_tracer = false, real* scratch = nullptr)
     {
 #if defined(OCTOTIGER_DUMP_RADIATION_CASES)
         static std::atomic_size_t next_index(0);
@@ -177,7 +177,7 @@ namespace octotiger { namespace radiation {
                 tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
         } else {
             source_batch({er_i, fx_i, fy_i, fz_i}, d, rho, sx, sy, sz, egas,
-                tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
+                tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer, scratch);
         }
 
 #if defined(OCTOTIGER_DUMP_RADIATION_CASES)

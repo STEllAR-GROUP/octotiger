@@ -15,5 +15,5 @@ void source_batch(std::array<integer, 4> fields, integer offset, const std::vect
     std::vector<real>& egas, std::vector<real>& tau, real fgamma,
     std::vector<std::vector<real>>& U, const std::vector<real>& mmw,
     const std::vector<real>& X, const std::vector<real>& Z, real dt, real clightinv,
-    bool predictor, bool use_tracer);
+    bool predictor, bool use_tracer, real* scratch = nullptr);
 } // namespace octotiger::radiation

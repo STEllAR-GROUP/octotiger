@@ -9,6 +9,58 @@ unchanged external file `octotiger-testdata/marshak.silo` still supplies
 the other fields and mesh. Its SHA-256 is
 `44ea1b592dccc4805f938f84fd43cf39d20d4152b994e7e9cb991396463eaa1f`.
 
+## Analytic Newton source solve
+
+The [implicit solver](PD-ARS.md#newton-solve-for-the-energy-exchange)
+now tries Newton before bisection. The previous Marshak run used pure
+bisection. Both accept a residual within 10⁻⁹ times the smaller energy
+reservoir. The two methods can stop at different iterates, and these
+small changes accumulate over many stages. We updated `profile.dat`
+and kept the criterion |new − ref| > 10⁻¹² (1 + |new| + |ref|).
+
+Both builds used `6c04fc67d` with CUDA source batching on MrCharlie.
+The scalar solver in the first build matches that commit. The second adds
+Newton. The SHA-256 prefixes of `cpu_kernel.hpp` and `source_solve.hpp`
+were `3312cfa48ef8` and `69318a630b18` before, `bfb2bbe736f4` and
+`7ca3bf675789` after. Both used GCC 13, Release, FP contraction off,
+the same `marshak.ini` and four HPX workers.
+
+Each entry gives the number of mismatches out of 32,768 cells and the
+maximum absolute error against the original profile where it failed.
+
+| Field | Bisection | Newton |
+| --- | ---: | ---: |
+| egas | 0 | 4,096 / 1.60808522e−9 |
+| tau | 0 | 5,120 / 7.91327892e−10 |
+| er | 0 | 4,096 / 1.17147070e−9 |
+| fx | 0 | 3,072 / 5.17726972e−11 |
+
+An independent single-cell check uses stationary material, E₀ = 2,
+e₀ = 1, q₀ = 0.2 and both dimensionless opacities equal to one.
+With q = q₀ (1 + 4E/3)/(2 + 4E/3) and β = q₀ − q, the root of
+3E − 5 + β²/2 − βq = 0 is 1.6687020900921371 by high-precision
+bisection. Newton gave 1.668702090092137. The old solver and the
+new solver with zero Newton steps both gave 1.6687020901590586.
+The [uniform relaxation check](imex.cpp) also passed against the
+backward Euler solution on scalar, SIMD and CUDA.
+
+To repeat the comparison, set `BUILD` to each build directory.
+The last command checks the output against the original profile even
+when CTest uses the updated reference.
+
+~~~sh
+git show 6c04fc67d:test_problems/marshak/profile.dat > old.dat
+cmake --build "$BUILD" --target radiation_tests
+OMP_NUM_THREADS=1 taskset -c 0-11 ctest --test-dir "$BUILD" \
+  --output-on-failure -R '^test_problems.cpu.marshak.diff$'
+run="$BUILD/test_problems/marshak"
+"$run/marshak_profile_test" old.dat "$run/final.silo.data/0.silo"
+~~~
+
+All transverse copies agreed exactly. We stored 17 significant digits
+per value. A fresh run passed the new profile check on all cells and
+the unchanged external SILO comparison.
+
 ## Conservative M1 face correction
 
 The profile in `ad2b43c48` differs from `862a71b51` because of the

@@ -35,8 +35,9 @@ inline void cuda_check(cudaError_t code, const char* operation) {
     }
 }
 
-// A synchronous host call owns the stream through download(). No HPX
-// suspension is permitted while holding a reference to this workspace.
+// Never suspend between upload() and download(), or while borrowing a
+// thread-local workspace. A queue slot can span HPX tasks outside that
+// interval because it is reserved for one batch until writeback finishes.
 // Stream ordering permits the same pinned slab to stage input and output.
 class cuda_buffer {
     cudaStream_t stream_ = nullptr;

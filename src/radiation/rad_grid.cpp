@@ -5,9 +5,7 @@
 
 #include <algorithm>
 #include <array>
-#include <exception>
 #include <iostream>
-#include <mutex>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -16,7 +14,7 @@
 #include <hpx/include/future.hpp>
 #include <hpx/modules/threading_base.hpp>
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
-#include <hpx/threading/thread.hpp>
+#include "octotiger/radiation/cuda_queue.hpp"
 #endif
 
 #include "octotiger/defs.hpp"
@@ -171,7 +169,7 @@ void rad_grid::rad_imp(std::vector<real> &egas, std::vector<real> &tau, std::vec
 	real const clightinv = INVERSE(physcon().c);
 	real const fgamma = grid::get_fgamma();
 	octotiger::radiation::radiation_kernel<er_i, fx_i, fy_i, fz_i>(
-		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer);
+		d, rho, sx, sy, sz, egas, tau, fgamma, U, mmw, X_spc, Z_spc, dt, clightinv, predictor, use_tracer, flux.get());
 }
 
 void rad_grid::set_dx(real _dx) {
@@ -461,100 +459,28 @@ void rad_grid::sanity_check() {
 	}
 }
 
-#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
-namespace {
-// Eager aggregation as in the hydro GPU executor. Two workers per locality
-// can overlap transfers and kernels. Additional HPX tasks lend their block
-// until completion, so no copies of the host fields or waiting for a full
-// batch are needed. Each active driver owns one CUDA stream and buffer.
-class transport_queue {
-	using block = octotiger::radiation::transport_block;
-	struct request {
-		const block* data;
-		hpx::promise<void> ready;
-		request* next;
-	};
-	std::mutex mutex;
-	request* head = nullptr;
-	request* tail = nullptr;
-	bool active[2] = {};
-
-public:
-	void submit(const block& b, int limit) {
-		using namespace octotiger::radiation;
-		std::unique_lock<std::mutex> lock(mutex);
-		if (active[0] && active[1]) {
-			// The queued request borrows this stack until the driver signals it.
-			hpx::this_thread::disable_interruption guard;
-			request item{&b, {}, nullptr};
-			auto done = item.ready.get_future();
-			if (tail) tail->next = &item;
-			else head = &item;
-			tail = &item;
-			lock.unlock();
-			done.get();
-			return;
-		}
-		const int driver = active[0] ? 1 : 0;
-		active[driver] = true;
-		lock.unlock();
-		std::exception_ptr failure;
-		try {
-			const block* first = &b;
-			cuda_transport_batch(&first, 1, driver);
-		} catch (...) {
-			failure = std::current_exception();
-		}
-		for (;;) {
-			request* jobs[cuda_transport_limit];
-			const block* blocks[cuda_transport_limit];
-			lock.lock();
-			if (!head) {
-				active[driver] = false;
-				break;
-			}
-			int count = 0;
-			while (head && count < limit) {
-				jobs[count] = head;
-				blocks[count++] = head->data;
-				head = head->next;
-			}
-			if (!head) tail = nullptr;
-			lock.unlock();
-			std::exception_ptr error;
-			try {
-				cuda_transport_batch(blocks, count, driver);
-			} catch (...) {
-				error = std::current_exception();
-			}
-			for (int i = 0; i < count; ++i) {
-				// The submitting task can return as soon as it is signaled.
-				auto ready = std::move(jobs[i]->ready);
-				if (error) ready.set_exception(error);
-				else ready.set_value();
-			}
-		}
-		lock.unlock();
-		if (failure) std::rethrow_exception(failure);
-	}
-};
-} // namespace
-#endif
-
 void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths, real dt) {
 	PROFILE();
 	const auto c = physcon().c / opts().clight_retard;
 	if (!flux) {
-		flux.reset(new face_fields[NDIM]);
+		// Reflux and advance consume all face fluxes before the source
+		// reuses this storage. Size it for either use even if a test
+		// switches backends on the same grid. At INX=8 no growth is needed.
+		constexpr integer face_size = NDIM * NRF * faces;
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+		constexpr auto size = std::max<integer>(face_size, octotiger::radiation::source::inputs * G_N3);
+#else
+		constexpr auto size = face_size;
+#endif
+		flux.reset(new real[size]);
 #ifndef NDEBUG
-		for (int d = 0; d < NDIM; ++d)
-			for (auto& field : flux[d]) field.fill(std::numeric_limits<real>::signaling_NaN());
+		std::fill_n(flux.get(), size, std::numeric_limits<real>::signaling_NaN());
 #endif
 	}
 	octotiger::radiation::transport_block b;
 	for (int d = 0; d < NDIM; ++d) {
 		for (int f = 0; f < NRF; ++f) {
-			b.flux[d][f] = flux[d][f].data();
+			b.flux[d][f] = face_flux(d, f);
 		}
 	}
 	for (int f = 0; f < NRF; ++f) b.u[f] = U[f].data();
@@ -571,7 +497,7 @@ void rad_grid::compute_flux(real omega, real uniform_chi, const real* depths, re
 		using namespace octotiger::radiation;
 		if (opts().max_kernels_fused > 1) {
 			// Uniform and variable-depth inputs have different byte strides.
-			static transport_queue queues[2];
+			static cuda_queue<transport_block, cuda_transport_batch, cuda_transport_limit> queues[2];
 			queues[depths != nullptr].submit(b,
 				std::min<std::size_t>(opts().max_kernels_fused, cuda_transport_limit));
 		} else {
@@ -614,7 +540,7 @@ void rad_grid::advance(real dt, real beta) {
 					real u1 = U[f][iii];
 					for (integer d = 0; d != NDIM; ++d) {
 						const auto a = octotiger::radiation::face_index(INX, d, xi - RAD_BW, yi - RAD_BW, zi - RAD_BW);
-						u1 -= l * (flux[d][f][a + stride[d]] - flux[d][f][a]);
+						u1 -= l * (face_flux(d, f)[a + stride[d]] - face_flux(d, f)[a]);
 					}
 					U[f][iii] = u0 * (1.0 - beta) + beta * u1;
 				}
@@ -802,7 +728,7 @@ void rad_grid::set_flux_restrict(const std::vector<real> &data, const std::array
 			for (integer j = lb[YDIM]; j < ub[YDIM]; ++j) {
 				for (integer k = lb[ZDIM]; k < ub[ZDIM]; ++k) {
 					const integer iii = octotiger::radiation::face_index(INX, dim, i - RAD_BW, j - RAD_BW, k - RAD_BW);
-					flux[dim][field][iii] = data[index];
+					face_flux(dim, field)[iii] = data[index];
 					++index;
 				}
 			}
@@ -832,10 +758,10 @@ std::vector<real> rad_grid::get_flux_restrict(const std::array<integer, NDIM> &l
 					const integer i01 = i00 + stride2;
 					const integer i11 = i00 + stride1 + stride2;
 					real value = ZERO;
-					value += flux[dim][field][i00];
-					value += flux[dim][field][i10];
-					value += flux[dim][field][i01];
-					value += flux[dim][field][i11];
+					value += face_flux(dim, field)[i00];
+					value += face_flux(dim, field)[i10];
+					value += face_flux(dim, field)[i01];
+					value += face_flux(dim, field)[i11];
 					value /= real(4);
 					data.push_back(value);
 				}

@@ -15,8 +15,8 @@ is also a standalone input to Octo-Tiger.
 
 The [static cases](STATIC.md) keep the material at rest. With zero
 velocity the implicit radiation flux update reduces to division by
-1 + c χ Δt. The spheres exchange heat through the same bracketed
-energy solver used for coupled M1. Static material has no recoil or
+1 + c χ Δt. The spheres use a dedicated bracketed heat exchange
+with stationary material. Static material has no recoil or
 mechanical work. This specialized source step runs on the host for
 all transport backends. The shocks evolve the gas and radiation
 together and use the selected backend for both kernels.

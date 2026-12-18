@@ -50,7 +50,7 @@ namespace octotiger { namespace radiation {
         // state. On return the most recent evaluation must be the accepted one.
         template <typename F>
         void solve_energy_exchange(real gas, real radiation, real heat, F const& residual,
-            bool interpolate = true)
+            bool local = true, bool bisect = false)
         {
             constexpr real tolerance = 1.0e-9;
             auto evaluate = [&](real energy) {
@@ -69,7 +69,7 @@ namespace octotiger { namespace radiation {
                 return;
             }
 
-            const real end = source::bracket_end(radiation, gas, initial, interpolate);
+            const real end = source::bracket_end(radiation, gas, initial, local);
             real lo = initial > 0. ? end : radiation;
             real hi = initial > 0. ? radiation : end;
             real flo = initial > 0. ? evaluate(lo) : initial;
@@ -92,7 +92,7 @@ namespace octotiger { namespace radiation {
             }
 
             for (int n = 0; ; ++n) {
-                const real mid = source::trial_energy(lo, hi, flo, fhi, n, interpolate);
+                const real mid = source::trial_energy(lo, hi, flo, fhi, n, !bisect);
                 if (mid == lo || mid == hi) {
                     // In stiff cells the residual can jump over the tolerance
                     // between adjacent floating-point values. Keep the better one.
@@ -185,7 +185,12 @@ namespace octotiger { namespace radiation {
                 }
                 return f;
             };
-            solve_energy_exchange(gas, a[energy], a[heat], evaluate, !marshak);
+            auto solve_stage = [&] {
+                E = source::solve<64>(a, con, y);
+                if (!(E > 0. && y.internal > 0.))
+                    solve_energy_exchange(gas, a[energy], a[heat], evaluate, !marshak, true);
+            };
+            solve_stage();
             if (!source::causal(E, y)) {
                 // The frozen, stationary bound can be insufficient as the
                 // gas moves or cools. Retry that cell from its unchanged input
@@ -193,7 +198,7 @@ namespace octotiger { namespace radiation {
                 const double common = a[kp] + scattering * (dt * c);
                 if (a[kf] < common) {
                     a[kf] = common;
-                    solve_energy_exchange(gas, a[energy], a[heat], evaluate, !marshak);
+                    solve_stage();
                 }
                 if (!source::causal(E, y)) {
                     const double q = std::hypot(y.F[0], y.F[1], y.F[2]);

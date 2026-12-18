@@ -64,22 +64,21 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   Covered blocks without a flux correction exchange only boundary
   data and restricted states. Their interiors are replaced at every stage.
 * CUDA assigns one thread to each face and launches all three axes together.
-  Each worker reuses a nonblocking stream, a device allocation and a
-  pinned host buffer for both kernels. Use one HPX locality per GPU.
+  Both kernels reuse nonblocking streams, device allocations and pinned
+  host buffers. Use one HPX locality per GPU.
   Bind its workers to GPU-local cores and restrict CUDA visibility to
   that GPU before the process starts. The standalone backend is independent
   of HPX GPU executor settings.
-* Set `--max_kernels_fused=8` to aggregate up to eight ready transport blocks
-  within a locality. The default of one launches immediately on the
-  calling worker. With aggregation enabled, two workers can drive
-  independent streams. Each depth layout retains at most two batch
-  buffers across the locality, even when different workers drive
-  successive batches. Additional callers suspend on HPX futures.
-  Each driver picks up queued blocks as soon as its preceding download
+* Set `--max_kernels_fused=8` to aggregate up to eight ready blocks per
+  locality for both transport and the implicit source solve. The default
+  of one launches immediately on the calling worker. With aggregation
+  enabled, each queue has two independent streams and retains at most
+  two batch buffers. The source solver has one queue and each transport
+  depth layout has its own. Additional callers suspend on HPX futures.
+  Each driver picks up queued blocks as soon as its preceding writeback
   finishes. It never waits to fill a batch. This follows the eager
   approach of [Daiß et al. (2022)](https://arxiv.org/pdf/2210.06438#page=6)
-  while retaining support for a CPU-only HPX build. The implicit solver
-  continues to operate on individual blocks.
+  while retaining support for a CPU-only HPX build.
 * With variable extinction and 8³ interiors, transport copies 48,272 bytes
   in and 55,296 out per block. The input includes two face layers of
   moments, one of optical depth and 18 geometry and speed values. Uniform
@@ -91,9 +90,18 @@ described in [PD-ARS](PD-ARS.md) and leaves the wave speeds unchanged.
   thread per interior cell.
   The host supplies the thermal energy, composition and opacities, and
   updates gas and radiation together after the solve. The source packet
-  transfers 53,248 bytes in and 20,480 out for 8³ cells. Failed brackets,
-  unconverged fluxes, invalid roots, acausal solutions and cells needing
-  more than 96 energy iterations retry the scalar solver. The [DWD notes](../dwd_m1/README.md)
+  transfers 53,248 bytes in and 20,480 out per 8³ block. HPX workers
+  reuse their block's face-flux storage after reflux and advance to
+  prepare the source inputs. At 8³, all 6,656 doubles fit in the 6,912
+  doubles already allocated for face fluxes. A driver gathers the ready
+  packets into one pinned buffer for one upload and one kernel launch.
+  One download replaces just the first five fields, preserving the old
+  thermal energy and density scale for writeback by each submitting
+  worker. Each block keeps its own timestep, tracer choice and PD-ARS
+  stage. Standalone solves with no preceding transport use the direct
+  single-block path. The host retries the scalar solver for failed
+  brackets, unconverged fluxes, invalid roots, acausal solutions and
+  cells needing more than 96 energy iterations. The [DWD notes](../dwd_m1/README.md)
   discuss the grey opacity model and atmosphere limitations.
 
 ## Reproduce the comparison
@@ -109,7 +117,10 @@ exe=build/test_problems/marshak/marshak_kernels_test
 ```
 
 Run the CUDA commands on one visible GPU per process. The CUDA test also
-checks full and partial batches with distinct coordinates and rotation rates. Tests compare every active face
+checks full and partial transport batches with distinct coordinates and
+rotation rates. For the source it compares batched outputs against
+single-block solves and checks that shrinking the batch preserves the
+inputs needed for writeback. Tests compare every active face
 including the outer interfaces in all three directions. They also compare
 gas and radiation after each implicit stage, mixing equilibrium cells
 with cold absorption and a zero-duration streaming beam. The IMEX test

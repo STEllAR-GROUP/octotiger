@@ -485,6 +485,8 @@ bool exchange() {
 
 int hpx_main(int argc, char** argv) {
     if (argc == 2) opts().rad_kernel = argv[1];
+    // Exercise the handoff from consumed face fluxes to CUDA source inputs.
+    if (opts().rad_kernel == "cuda") opts().max_kernels_fused = 8;
     opts().radiation = opts().rad_implicit = true;
     opts().eos = IDEAL;
     opts().clight_retard = 1.;

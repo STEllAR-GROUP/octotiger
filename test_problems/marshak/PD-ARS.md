@@ -70,19 +70,65 @@ original solve, backward Euler uses the endpoint velocity. Even for pure
 scattering this can introduce a local heat error of order |Δm|²/(2ρ)
 for a nonzero gas impulse Δm. The moving LTE test has zero impulse.
 
-SIMD and CUDA allow 16 iterations for the momentum coefficients per trial.
-If a trial fails to converge, that cell retries the entire bracket in the
-scalar solver with up to 64 momentum iterations per trial. The solver
-stops with a diagnostic if the scalar solve fails to converge.
+## Newton solve for the energy exchange
+
+[He et al., section 3.3](https://arxiv.org/pdf/2404.08247#page=6) use
+Newton iteration for the coupled matter and radiation energies. Here
+conservation eliminates the gas variables. The scalar, SIMD and CUDA
+kernels all apply Newton to a single radiation energy residual. The
+Jacobian includes the response of the converged flux and velocity to
+the trial energy. Each stage holds both opacity means fixed.
+
+For the following equations divide E, q, B, W and thermal energy e by
+ρc². Subscript 0 denotes the state entering this implicit stage, after
+explicit transport. Primes denote derivatives with respect to the trial
+E. Write kᵢ = c δt χᵢ, Γ = 1 + β²/2, K = k_F Γ t and A = KW + E − E₀.
+The momentum equation and its derivative are
+
+    (1 + K) q = q₀ + A β
+    β = β₀ + q₀ − q
+    (1 + K + A) q′ = (1 + K W′) β + K′ (W β − q).
+
+Only two projections of q′ enter the energy derivative. Let u = β·q′
+and x = q·q′/W. Then
+
+    W′ = W (2 − x) / √(4E² − 3|q|²)
+    g′ = u − Wx
+    Γ′ = −u
+    t′ = (g W′/W − g′)/W
+    K′ = k_F (Γ t′ − u t)
+    e′ = u − 1
+    B′ = 4B e′/e  for positive heat.
+
+Project the differentiated momentum equation onto β and q/W and solve
+the resulting two linear equations for u and x. With D from the
+mixed-frame equations above, the final derivative is
+
+    D′ = (1 + β²) [t′ (g − Wβ²) + t (g′ − W′β² + 2Wu)] − 2u t (g − Wβ²)
+    H = k_P (E − B − g − D) + k_F D
+    R = E − E₀ + Γ H
+    R′ = 1 − u H + Γ [k_P (1 − B′ − g′ − D′) + k_F D′].
+
+Start at E₀ and take up to eight Newton steps. The solver tracks signed
+bounds independently for each cell and defers the second endpoint
+evaluation until needed. In nearly complete absorption, subtracting
+the Newton correction can round a small positive root to zero. If
+the lower bound is zero and the correction consumes practically all
+of E, keep at least √ε E and re-evaluate. Here ε is double precision
+machine epsilon. Unsafe steps, singular derivatives, probes outside
+the streaming cone and exhausted Newton budgets switch to bisection.
+The residual threshold is 10⁻⁹ times the smaller of
+the incident heat and trial energy. If no representable number remains
+between signed endpoints, accept the endpoint with smaller residual.
 
 In thin gas with E ≫ ρ c², testing complete absorption can imply a
 relativistic trial velocity even when the physical exchange is tiny.
-Start the energy bracket within twice the initial residual, subject
-to floating-point resolution and available energy. The scalar solver
-expands this distance as needed. The first eight energy trials use
-bracketed linear interpolation where possible, followed by bisection.
-The prescribed stationary Marshak benchmark retains its full bracket
-and bisection sequence.
+The initial interval extends up to twice the initial residual, subject
+to available energy and floating-point resolution. The scalar fallback
+expands this interval as needed. SIMD and CUDA allow 16 momentum
+iterations per trial and retry failed cells on the host. The scalar
+solver allows 64 momentum iterations. The prescribed Marshak test has
+a separate derivative for its linear emission law.
 
 ## Flux mean in the material source
 

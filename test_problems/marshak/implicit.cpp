@@ -65,6 +65,104 @@ bool check_stiff_exchange() {
     return true;
 }
 
+// A direct E - R/R' rounds to zero. The solution is more than 20
+// decades below the incident energy, even at the post-absorption heat.
+bool check_deep_absorption() {
+    namespace src = octotiger::radiation::source;
+    constexpr src::constants pc{1., 1.e-6, false};
+    const double a[src::inputs] = {1.e-6, 0., 0., 0., 0., 0., 0.,
+        1.e-6, 1.e26, 1.e26, 1., 1., 1.};
+    src::trial<double> state;
+    const double E = src::solve(a, pc, state);
+    const double total = a[src::energy] + a[src::heat];
+    const double expected = (a[src::energy] +
+        a[src::kp] * pc.emission * std::pow(total, 4)) / (1. + a[src::kp]);
+    if (!(state.converged && std::abs(E / expected - 1.) < 1.e-12 &&
+          state.internal == total)) {
+        std::cerr << "Deep absorption E=" << E << " expected " << expected << '\n';
+        return false;
+    }
+    return true;
+}
+
+// The prescribed Marshak emission is linear in heat. For this cell the
+// residual reduces to 3E - 5 + beta^2/2 - beta*q (see REFERENCE.md).
+bool check_marshak_source() {
+    namespace src = octotiger::radiation::source;
+    constexpr src::constants pc{1., 1., true};
+    const double a[src::inputs] = {2., 0.2, 0., 0., 0., 0., 0.,
+        1., 1., 1., 1., 1., 1.};
+    src::trial<double> state;
+    double jac;
+    const double E = a[src::energy];
+    src::residual(a, pc, E, state, &jac);
+    const double den = 2. + (4. / 3.) * E;
+    const double beta = a[src::fx] / den;
+    const double dq = (4. / 3.) * beta / den;
+    const double exact = 3. + (a[src::fx] - 3. * beta) * dq;
+    const double result = src::solve(a, pc, state);
+    if (!(std::abs(jac - exact) < 1.e-14 && std::abs(result - 1.6687020900921371) < 1.e-12)) {
+        std::cerr << "Marshak Jacobian=" << jac << " solution=" << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+// Use non-unit scales and an oblique velocity and flux. Each residual
+// evaluation solves momentum again, including both finite-difference probes.
+bool check_source_jacobian(double f, double thermal, double kP, double kF) {
+    namespace src = octotiger::radiation::source;
+    constexpr double E0 = 0.0625, h = 1.e-5 * E0;
+    constexpr src::constants pc{2. * M_PI, 0.025 / M_PI, false};
+    const double a[src::inputs] = {E0, 0.8*f*E0, 0.48*f*E0, -0.36*f*E0,
+        0.05, 0.0125, -0.03, thermal, kP, kF, 0.8, 3.2, 2.};
+    src::trial<double> ref, result;
+    bool ok = true;
+    const auto evaluate = [&](double E, double* derivative = nullptr) {
+        const double r = src::residual<64>(a, pc, E, ref, derivative);
+        ok = ok && ref.converged && std::isfinite(r);
+        return r;
+    };
+    for (double E : {E0, 1.1 * E0}) {
+        double jac;
+        evaluate(E, &jac);
+        const double left = evaluate(E - h);
+        const double right = evaluate(E + h);
+        const double fd = (right - left) / (2. * h);
+        if (!(ok && std::abs(jac - fd) < 2.e-8 * std::abs(fd))) {
+            std::cerr << "Source Jacobian f=" << f << " E=" << E
+                      << " analytic=" << jac << " centered=" << fd << '\n';
+            return false;
+        }
+    }
+
+    // Use a fixed reference interval independent of the production bracket.
+    double lo = (f > 0.99 ? 0.995 : 0.5) * E0, hi = 1.5 * E0;
+    if (!(evaluate(lo) < 0. && evaluate(hi) > 0.)) return false;
+    for (int i = 0; i < 40; ++i) {
+        const double mid = 0.5 * (lo + hi);
+        if (evaluate(mid) < 0.) lo = mid;
+        else hi = mid;
+    }
+    const double expected = 0.5 * (lo + hi);
+    evaluate(expected);
+    // Also exhaust the Newton budget deliberately. Both early and
+    // partially refined brackets must give the same coupled state.
+    const auto check = [&](double E) {
+        constexpr double tol = 2.e-9 * E0;
+        ok = ok && result.converged && std::abs(E - expected) < tol &&
+            std::abs(result.internal - ref.internal) < tol;
+        for (int d = 0; d < NDIM; ++d)
+            ok = ok && std::abs(result.F[d] - ref.F[d]) < tol;
+        if (!ok) std::cerr << "Source solution f=" << f << " E=" << E
+                           << " bisection=" << expected << '\n';
+    };
+    check(src::solve(a, pc, result));
+    check(src::solve<64, 1>(a, pc, result));
+    check(src::solve<64, 0>(a, pc, result));
+    return ok;
+}
+
 using Vector = std::array<double, NDIM>;
 
 void set_uniform_radiation(rad_grid& block, double E, const Vector& flux) {
@@ -298,7 +396,10 @@ int hpx_main(int argc, char** argv) {
     grid::set_fgamma(1.5);
     physcon().mh = 2.;
     physcon().kb = 1.;
-    const bool ok = check_equilibrium() && check_stiff_exchange() &&
+    const bool ok = check_equilibrium() && check_stiff_exchange() && check_deep_absorption() &&
+        check_marshak_source() && check_source_jacobian(0.32, 0.125, 0.75, 0.35) &&
+        check_source_jacobian(0.65, 0.1875, 0.36, 0.9) &&
+        check_source_jacobian(0.99999, 0.165, 0.002, 0.01) &&
         check_mixed_frame({0.375, 0.25, -0.125}) && check_mixed_frame({1., 0., 0.}) &&
         check_momentum() && check_beam(1., 0., 0.) && check_beam(0.8, 0., 5.) &&
         check_beam(1., 0.5, 5., 0x1p25) && check_moving_absorber();

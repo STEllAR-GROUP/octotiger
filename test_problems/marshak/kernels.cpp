@@ -5,6 +5,9 @@
 #include "octotiger/grid.hpp"
 #include "octotiger/radiation/opacities.hpp"
 #include "octotiger/radiation/transport.hpp"
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+#include "octotiger/radiation/source_solve.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -96,6 +99,57 @@ void fill_depths(double* tau, int slice) {
 }
 
 #ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+void batched_sources() {
+    using namespace octotiger::radiation::source;
+    constexpr int cells = INX * INX * INX;
+    constexpr constants pc{4. * M_PI / c, 0.125 / M_PI, false};
+    double err = 0.;
+    // Grow one driver slot, then reuse it with a shorter field stride.
+    for (int count : {1, 2, cuda_source_limit, 3}) {
+        const auto batch = prepare_cuda(count, count == 1 ? 1 : 0);
+        const int n = batch.stride;
+        if (n != count * cells) throw std::runtime_error("Wrong CUDA source stride");
+        const auto fill = [=](double* a, int stride, int block) {
+            for (int q = 0; q < cells; ++q, ++a) {
+                const double x = (q + 0.5) / cells + block + 0.125 * count;
+                a[energy * stride] = 0.03 + 0.002 * x;
+                a[fx * stride] = 0.001 * x;
+                a[fy * stride] = -0.002;
+                a[fz * stride] = 0.003;
+                a[vx * stride] = 0.005;
+                a[vy * stride] = -0.01;
+                a[vz * stride] = 0.015;
+                a[heat * stride] = 0.75 + 0.05 * x;
+                a[kp * stride] = 0.1 * (block + 1);
+                a[kf * stride] = 0.05 + 0.01 * x;
+                a[density * stride] = 1. + 0.0625 * x;
+                a[rhoc2 * stride] = a[density * stride] * c * c;
+                a[temp * stride] = 1.;
+            }
+        };
+        for (int b = 0; b < count; ++b) fill(batch.host + b * cells, n, b);
+        solve_cuda(batch, pc);
+        // Reuse one independent single-block workspace for all references.
+        const auto ref = prepare_cuda();
+        for (int b = 0; b < count; ++b) {
+            fill(ref.host, cells, b);
+            const double* actual = batch.host + b * cells;
+            for (auto f : {heat, rhoc2})
+                if (!std::equal(actual + f * n, actual + f * n + cells, ref.host + f * cells))
+                    throw std::runtime_error("CUDA source overwrote retained host inputs");
+            solve_cuda(ref, pc);
+            for (int q = 0; q < cells; ++q)
+                if (!(actual[new_energy * n + q] > 0. && actual[new_heat * n + q] > 0.))
+                    throw std::runtime_error("Unexpected source retry in regular CUDA batch");
+            for (int f = 0; f < outputs; ++f)
+                for (int q = 0; q < cells; ++q)
+                    compare(actual[f * n + q], ref.host[f * cells + q], err,
+                            "source batch", count, b, f, q);
+        }
+    }
+    std::cout << "cuda batch source max scaled error " << err << '\n';
+}
+
 void batched_faces(const transport_block& seed, double* reference, int iterations) {
     // Reuse the rotating block and one scalar output for all comparisons.
     constexpr int stride = (NRF + 1) * RAD_N3 + 2 * INX + flux_size;
@@ -414,6 +468,9 @@ int hpx_main(int argc, char** argv) {
         opts().clight_retard = 1.;
         faces(mode, iterations);
         sources(mode, iterations);
+#ifdef OCTOTIGER_HAVE_RADIATION_CUDA
+        if (mode == "cuda") batched_sources();
+#endif
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         result = 1;

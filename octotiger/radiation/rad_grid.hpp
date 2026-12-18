@@ -50,9 +50,11 @@ private:
 	bool is_covered = false;
 	// One extra face in the normal direction only. Covered blocks that
 	// never perform transport need no flux scratch.
-	using face_field = std::array<real, (INX + 1) * INX * INX>;
-	using face_fields = std::array<face_field, NRF>;
-	std::unique_ptr<face_fields[]> flux;
+	static constexpr integer faces = (INX + 1) * INX * INX;
+	std::unique_ptr<real[]> flux;
+	real* face_flux(integer dim, integer field) const {
+		return flux.get() + (dim * NRF + field) * faces;
+	}
 	std::array<std::array<real, INX>, 2> X;
 	std::vector<real> mmw, X_spc, Z_spc;
 
