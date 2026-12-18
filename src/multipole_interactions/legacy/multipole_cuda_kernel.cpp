@@ -99,7 +99,6 @@ namespace fmm {
                 if (!device_constant_stencil_masks[index]) {
                     continue;
                 }
-                const double mask_phase_one = device_stencil_indicator_const[index];
                 const multiindex<> partner_index(
                     cell_index.x + stencil_x, cell_index.y + stencil_y, cell_index.z + stencil_z);
                 const size_t partner_flat_index = to_flat_index_padded(partner_index);
@@ -117,7 +116,6 @@ namespace fmm {
                 Y[1] = center_of_masses[1 * component_length + partner_flat_index];
                 Y[2] = center_of_masses[2 * component_length + partner_flat_index];
                 m_partner[0] = local_monopoles[partner_flat_index] * mask;
-                mask = mask * mask_phase_one;    // do not load multipoles outside the inner stencil
                 m_partner[0] += multipoles[partner_flat_index] * mask;
 #pragma unroll
                 for (size_t i = 1; i < 20; ++i)
@@ -378,7 +376,6 @@ namespace fmm {
                 if (!device_constant_stencil_masks[index]) {
                     continue;
                 }
-                const double mask_phase_one = device_stencil_indicator_const[index];
                 const multiindex<> partner_index(
                     cell_index.x + stencil_x, cell_index.y + stencil_y, cell_index.z + stencil_z);
 
@@ -398,7 +395,6 @@ namespace fmm {
                 Y[2] = center_of_masses[2 * component_length + partner_flat_index];
 
                 m_partner[0] = local_monopoles[partner_flat_index] * mask;
-                mask = mask * mask_phase_one;    // do not load multipoles outside the inner stencil
                 m_partner[0] += multipoles[partner_flat_index] * mask;
 #pragma unroll
                 for (size_t i = 1; i < 20; ++i)

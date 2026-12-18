@@ -624,11 +624,11 @@ void grid::compute_boundary_interactions(gsolve_type type, const geo::direction 
 		if (!is_monopole) {
 			compute_boundary_interactions_multipole_multipole(type, ilist_n_bnd[dir], mpoles);
 		} else {
-			compute_boundary_interactions_monopole_multipole(type, ilist_d_bnd[dir], mpoles);
+			compute_boundary_interactions_monopole_multipole(type, ilist_n_bnd[dir], mpoles);
 		}
 	} else {
 		if (!is_monopole) {
-			compute_boundary_interactions_multipole_monopole(type, ilist_d_bnd[dir], mpoles);
+			compute_boundary_interactions_multipole_monopole(type, ilist_n_bnd[dir], mpoles);
 		} else {
 			compute_boundary_interactions_monopole_monopole(type, ilist_d_bnd[dir], mpoles);
 		}

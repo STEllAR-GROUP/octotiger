@@ -47,8 +47,8 @@ namespace fmm {
             static thread_local std::vector<bool> stencil_masks_;
             static thread_local bool initialized = false;
             if (!initialized) {
-                stencil_masks_ =
-                    calculate_stencil_masks(monopole_interaction_interface::stencil()).first;
+                auto entries = calculate_stencil_masks(monopole_interaction_interface::stencil()).first;
+                stencil_masks_.assign(entries.begin(), entries.end());
                 initialized = true;
             }
             return stencil_masks_;

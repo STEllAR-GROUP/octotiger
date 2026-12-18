@@ -202,3 +202,5 @@ namespace fmm {
     }    // namespace monopole_interactions
 }    // namespace fmm
 }    // namespace octotiger
+
+#include "octotiger/monopole_interactions/kernel/amr_gravity_dispatch_impl.hpp"
