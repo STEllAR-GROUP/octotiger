@@ -426,17 +426,10 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 				for (integer l = H_BW; l != H_NX - H_BW; ++l) {
 					const integer iii = hindex(j, k, l);
 					accumulate_grid_center(iii);
-					if (std::abs(X[YDIM][iii]) < dx && std::abs(X[ZDIM][iii]) < dx) {
+					if (!opts().radiation && std::abs(X[YDIM][iii]) < dx && std::abs(X[ZDIM][iii]) < dx) {
 						rc.xline.push_back(std::make_pair(X[XDIM][iii], std::vector<real>()));
 						for (int fi = 0; fi < opts().n_fields; fi++) {
 							rc.xline.back().second.push_back(U[fi][iii]);
-						}
-						if (opts().radiation) {
-							for (int fi = 0; fi < NRF; fi++) {
-								auto tmp = rad_grid_ptr->get_field(fi, j - H_BW + R_BW, k - H_BW + R_BW, l - H_BW + R_BW);
-								rc.xline.back().second.push_back(tmp);
-								//			PRINT( "!!!!!!!!!!!1\n");
-							}
 						}
 						if (std::abs(X[XDIM][iii]) < dx) {
 							specie_state_t<> species;
@@ -447,9 +440,6 @@ diagnostics_t grid::diagnostics(const diagnostics_t &diags) {
 							real X;
 							real Z;
 							mean_ion_weight(species, mmw, X, Z);
-							rc.Trad0 = rad_grid_ptr->get_field(0, j-H_BW+R_BW, k-H_BW+R_BW, l-H_BW+R_BW);
-							rc.Trad0 /= 4.0 * physcon().sigma / physcon().c;
-							rc.Trad0 = pow(rc.Trad0, 0.25);
 							rc.Tgas0 = POWER(U[tau_i][iii], fgamma) / U[rho_i][iii] / physcon().kb * (physcon().mh * mmw) * (fgamma-1.0);
 
 						}
@@ -1784,12 +1774,7 @@ std::vector<std::pair<std::string, std::string>> grid::get_vector_expressions() 
 }
 
 analytic_t grid::compute_analytic(real t) {
-	analytic_t a;
-	if (opts().hydro) {
-		a = analytic_t(opts().n_fields);
-	} else {
-		a = analytic_t(opts().n_fields + NRF);
-	}
+	analytic_t a(opts().n_fields);
 	const auto func = get_analytic();
 	const real dv = dx * dx * dx;
 	for (integer i = H_BW; i != H_NX - H_BW; ++i)
@@ -1918,12 +1903,6 @@ grid::grid(const init_func_type &init_func, real _dx, std::array<real, NDIM> _xm
 					std::vector<real> this_u = init_func(X[XDIM][iii], X[YDIM][iii], X[ZDIM][iii], dx);
 					for (integer field = 0; field != opts().n_fields; ++field) {
 						U[field][iii] = this_u[field];
-					}
-					if (opts().radiation) {
-						for (integer field = opts().n_fields; field != opts().n_fields + NRF; ++field) {
-							rad_grid_ptr->set_field(this_u[field], field - opts().n_fields, i - H_BW + R_BW, j - H_BW + R_BW,
-									k - H_BW + R_BW);
-						}
 					}
 				} else {
           std::cerr <<"Error: No problem specified\n";

@@ -15,9 +15,6 @@
 #include "octotiger/unitiger/safe_real.hpp"
 #include "octotiger/test_problems/blast.hpp"
 #include "octotiger/test_problems/exact_sod.hpp"
-#include "octotiger/physcon.hpp"
-
-#define CHECK_FLUX( er, fx, fy, fz) if( ((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c) > 1 ) {printf( "flux exceded %s %i %e\n", __FILE__, __LINE__, sqrt(((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c))); abort();}
 
 template<int NDIM>
 int radiation_physics<NDIM>::field_count() {
@@ -52,26 +49,19 @@ void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std
 		}
 	}
 
-	const auto f2 = fedd * fedd;
-	const auto tmp2 = 4 - 3 * f2;
-	const auto tmp = sqrt(tmp2);
-	const auto tmp3 = (2.0 / 3.0) * (tmp2 - tmp) + 2 * n[dim] * n[dim] * (2 - f2 - tmp);
-//	if( tmp3 < 0.0 ) {
-//		printf( "%e %e %e\n",f2, (2.0 / 3.0) * (tmp2 - tmp) , 2 * n[dim] * n[dim] * (2 - f2 - tmp) );
-//	}
-	ap = (n[dim] * fedd + sqrt(tmp3)) / tmp;
-	am = (n[dim] * fedd - sqrt(tmp3)) / tmp;
-	ap *= physcon().c;
-	am *= physcon().c;
-	ap = std::max(ap, 0.0);
-	am = std::min(am, 0.0);
-	if (fabs(ap) > 1 || fabs(am) > 1) {
-		printf("Error %s %i\n", __FILE__, __LINE__);
-		abort();
-	}
-//	ap = physcon().c;
-//	am = -physcon().c;
-	const auto chi = (3 + 4 * fedd * fedd) / (5 + 2 * tmp);
+	auto const f2 = fedd * fedd;
+	auto const f3 = f2 * fedd;
+	auto const f4 = f2 * f2;
+	auto const f6 = f3 * f3;
+	auto const s4m3f2 = sqrt(4 - (3 * f2));
+	auto const den = (pow(5 + 2 * s4m3f2, 2) * s4m3f2);
+	auto const lam_s = (-12 * f3 + fedd * (41 + 20 * s4m3f2)) / den;
+	auto const tmp = std::max(-48 * f6 + 8 * f4 * (61 + 16 * s4m3f2) - f2 * (787 + 328 * s4m3f2) + (365 + 182 * s4m3f2), 0.0);
+	auto const lam_d = (2 * sqrt(3) * std::sqrt(tmp)) / den;
+	ap = lam_s * n[dim] + lam_d - vg[dim];
+	am = lam_s * n[dim] - lam_d - vg[dim];
+
+	auto const chi = (3 + 4 * fedd * fedd) / (5 + 2 * s4m3f2);
 	for (int d = 0; d < NDIM; d++) {
 		T[d] = (3 * chi - 1) / 2. * n[dim] * n[d];
 	}
@@ -79,16 +69,14 @@ void radiation_physics<NDIM>::physical_flux(const std::vector<safe_real> &U, std
 
 	F[er_i] = fr[dim] - vg[dim] * er;
 	for (int d = 0; d < NDIM; d++) {
-		if (fabs(T[dim] - .333) > 0.1) {
-		//	printf("%i %i %e\n", dim, d, T[d]);
-		}
 		F[fx_i + d] = er * T[d] - vg[dim] * fr[d];
 	}
 	for (int n = 0; n < geo.NANGMOM; n++) {
-#pragma ivdep
+		double angular_flux = 0.0;
 		for (int m = 0; m < NDIM; m++) {
-			F[wx_i + n] = 0.0;
+			angular_flux += levi_civita[n][m][dim] * x[m] * F[fx_i + m];
 		}
+		F[wx_i + n] = angular_flux;
 	}
 
 }
@@ -124,11 +112,18 @@ hydro::state_type const &radiation_physics<NDIM>::pre_recon(hydro::state_type co
 				const int i = geo.to_index(j, k, l);
 				const auto er = V[er_i][i];
 				const auto erinv = 1.0 / er;
-				CHECK_FLUX(V[er_i][i], V[fx_i][i], V[fy_i][i], V[fz_i][i]);
 				for (int dim = 0; dim < NDIM; dim++) {
 					V[fx_i + dim][i] *= erinv;
 				}
-				V[wx_i][i] = sqrt(V[fx_i][i] * V[fx_i][i] + V[fy_i][i] * V[fy_i][i] + V[fz_i][i] * V[fz_i][i]);
+				static constexpr auto lc = geo.levi_civita();
+				for (int n = 0; n < geo.NANGMOM; n++) {
+					V[wx_i + n][i] *= erinv;
+					for (int m = 0; m < NDIM; m++) {
+						for (int l = 0; l < NDIM; l++) {
+							V[wx_i + n][i] -= lc[n][m][l] * X[m][i] * V[fx_i + l][i];
+						}
+					}
+				}
 			}
 		}
 	}
@@ -152,18 +147,17 @@ void radiation_physics<NDIM>::post_recon(std::vector<std::vector<std::vector<saf
 						const int i = geo.to_index(j + 2, k + 2, l + 2);
 						const auto er = Q[er_i][d][i];
 						static constexpr auto lc = geo.levi_civita();
-						auto &nx = Q[fx_i][d][i];
-						auto &ny = Q[fy_i][d][i];
-						auto &nz = Q[fz_i][d][i];
-						double n2 = nx * nx + ny * ny + nz * nz;
-						if (n2 > 0) {
-							double ninv = 1.0 / sqrt(n2);
-							ninv *= Q[wx_i][d][i] * er;
-							nx *= ninv;
-							ny *= ninv;
-							nz *= ninv;
+						for (int n = 0; n < geo.NANGMOM; n++) {
+							for (int m = 0; m < NDIM; m++) {
+								for (int l = 0; l < NDIM; l++) {
+									Q[wx_i + n][d][i] += lc[n][m][l] * (X[m][i] + 0.5 * xloc[d][m] * dx) * Q[fx_i + l][d][i];
+								}
+							}
+							Q[wx_i + n][d][i] *= er;
 						}
-						CHECK_FLUX(Q[er_i][d][i], Q[fx_i][d][i], Q[fy_i][d][i], Q[fz_i][d][i]);
+						for (int dim = 0; dim < NDIM; dim++) {
+							Q[fx_i + dim][d][i] *= er;
+						}
 					}
 				}
 			}
@@ -260,7 +254,5 @@ void radiation_physics<NDIM>::enforce_outflows(hydro::state_type &U, const hydro
 		}
 	}
 }
-
-#define CHECK_FLUX( er, fx, fy, fz) if( ((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c) > 1 ) {printf( "flux exceded %s %i %e fx %e fy %e fz %e er %e\n", __FILE__, __LINE__, sqrt(((fx)*(fx)+(fy)*(fy)+(fz)*(fz))/(er*er*physcon().c*physcon().c)), fx, fy, fz, er*physcon().c); abort();}
 
 #endif /* OCTOTIGER_UNITIGER_radiation_physics_IMPL_HPP_ */
