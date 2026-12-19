@@ -1,0 +1,61 @@
+name: Publish individual CTest results
+
+on:
+  workflow_run:
+    workflows: [Octo-Tiger tests]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  statuses: write
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/octotiger-tests.yml' &&
+      (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ctest-statuses-${{ github.event.workflow_run.head_sha }}
+    env:
+      CTEST_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      CTEST_RUN_ID: ${{ github.event.workflow_run.id }}
+      CTEST_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/ci/publish_ctest_statuses.py
+          sparse-checkout-cone-mode: false
+      - name: Publish CTest results for the tested PR commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          CPU_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          artifacts="repos/$GITHUB_REPOSITORY/actions/runs/$CTEST_RUN_ID/artifacts"
+          artifact_id=$(gh api "$artifacts?name=ctest-cases-$CTEST_RUN_ATTEMPT" --jq '
+            .artifacts[0] | if . == null then empty
+            elif .size_in_bytes > 1048576 then error("CTest artifact exceeds 1 MiB")
+            else .id end')
+          if [[ -z $artifact_id && $CPU_CONCLUSION == failure ]]; then
+            echo "CPU job failed before it uploaded any test results."
+            exit 0
+          fi
+          test -n "$artifact_id"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$RUNNER_TEMP/ctest-cases.zip"
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import sys
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          directory = Path(sys.argv[1])
+          with ZipFile(directory / "ctest-cases.zip") as archive:
+              entry = archive.getinfo("ctest-cases.json")
+              if entry.file_size > 1024 * 1024:
+                  sys.exit("CTest result exceeds 1 MiB")
+              (directory / "ctest-cases.json").write_bytes(archive.read(entry))
+          PY
+          python3 .github/ci/publish_ctest_statuses.py "$RUNNER_TEMP/ctest-cases.json"

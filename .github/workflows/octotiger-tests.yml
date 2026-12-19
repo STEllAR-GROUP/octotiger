@@ -22,4 +22,12 @@ jobs:
           path: ~/.cache/octotiger-ci/cpu
           key: octotiger-cpu-ubuntu26-x64-${{ hashFiles('.github/ci/test_octotiger.sh') }}
       - name: Build and run CPU tests
+        id: tests
         run: bash .github/ci/test_octotiger.sh
+      - name: Upload CTest case results
+        if: ${{ !cancelled() && steps.tests.outputs.cases_ready == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ctest-cases-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ctest-cases.json
+          if-no-files-found: error
